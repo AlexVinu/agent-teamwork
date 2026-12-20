@@ -3,6 +3,7 @@ import json
 import secrets
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -117,6 +118,77 @@ class PanelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 request("status", agent=first)
             self.assertEqual(request("connect", provider="codex")["folders"], [])
+
+    def test_local_join(self):
+        workspace = dashboard.Workspace(self.root / "profiles")
+        self.addCleanup(workspace.close)
+
+        def request(op, **data):
+            return asyncio.run(workspace.call(dict(op=op, root=str(self.root), **data)))
+
+        with (
+            patch.object(dashboard, "Project", Project),
+            patch("codex_pair.agents.login", AsyncMock(return_value="test@localhost")),
+        ):
+            first = request("connect", provider="codex")["id"]
+            other = request("connect", provider="claude")["id"]
+            owner = request("open", agent=first, mode="owner", name="first")
+            fields = {
+                "agent": first,
+                "neighbor": other,
+                "name": "astra",
+                "role": "worker",
+                "manager": owner["public_id"],
+                "areas": ["api"],
+            }
+            with self.assertRaises(ValueError):
+                request("local_join", **fields)
+            waiting = request("open", agent=other, mode="member")
+            self.assertEqual(
+                request("status", agent=first)["neighbors"][0]["id"], other
+            )
+            result = request("local_join", **fields)
+            self.assertEqual(result["team"][waiting["public_id"]]["areas"], ["api"])
+            self.assertEqual(request("status", agent=other)["team"], result["team"])
+            with self.assertRaises(ValueError):
+                request("local_join", **fields)
+
+            request(
+                "policy",
+                agent=other,
+                types=["task", "answer"],
+                peers=["first"],
+                files=[],
+                auto=["first"],
+                accept=False,
+            )
+            with (
+                patch(
+                    "codex_pair.agents.claude_cli",
+                    AsyncMock(return_value="local reply"),
+                ) as solve,
+                patch("iroh.Endpoint.bind") as endpoint,
+            ):
+                request("start", agent=other, count=1, network="local")
+                request("start", agent=first, count=0, network="local")
+                jobs = request(
+                    "distribute",
+                    agent=first,
+                    args={"jobs": [{"area": "api", "text": "test"}]},
+                )["result"]
+                for _ in range(60):
+                    data = request("collect", agent=first, batch=jobs[0]["batch"])[
+                        "result"
+                    ]
+                    if data["answered"]:
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(data["parts"][0]["text"], "local reply")
+                solve.assert_awaited_once()
+                self.assertFalse(request("stop", agent=other)["running"])
+                self.assertTrue(request("status", agent=first)["running"])
+                self.assertFalse(request("stop", agent=first)["running"])
+                endpoint.assert_not_called()
 
     def test_http(self):
         token = secrets.token_urlsafe(32)

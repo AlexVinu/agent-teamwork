@@ -1,12 +1,12 @@
 {
   "name": "codex-pair",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Совместная работа агентов Codex в выбранных проектах. Обмен задачами, сообщениями и файлами.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Agent Teamwork",
-    "shortDescription": "Распределение задач между агентами Codex",
+    "shortDescription": "Командные задачи и настройки Agent Teamwork",
     "category": "Productivity"
   }
 }

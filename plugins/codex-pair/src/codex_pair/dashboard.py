@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import changes, review
 from .agents import PROVIDERS, Agent
+from .local import LocalHub
 from .store import Project, check
 from .tools import action, status
 
@@ -20,7 +21,8 @@ ENTRY = UI.parent / "main.py"
 
 
 class Panel:
-    def __init__(self, home=None, agent=None):
+    def __init__(self, home=None, agent=None, hub=None):
+        self.hub = hub
         self.agent = agent
         self.home = home or Path.home() / ".local/share/codex-teamwork"
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -40,6 +42,8 @@ class Panel:
         temp.replace(self.index)
 
     def stop(self, root):
+        if self.hub:
+            self.hub.stop((self.agent.id, root))
         job = self.jobs.pop(root, None)
         if job and job.poll() is None:
             job.terminate()
@@ -129,32 +133,36 @@ class Panel:
                 count = int(d["count"])
                 check(not count or p.provider != "gemini", "Gemini работает через MCP")
                 check(0 <= count <= 100, "Лимит 0–100")
-                self.jobs[root] = await asyncio.to_thread(
-                    subprocess.Popen,
-                    [
-                        sys.executable,
-                        "-IB",
-                        str(ENTRY),
-                        *(
-                            [
-                                "--provider",
-                                self.agent.provider,
-                                "--agent-id",
-                                self.agent.id,
-                            ]
-                            if self.agent
-                            else []
-                        ),
-                        "--project",
-                        root,
-                        "run",
-                        "--internet",
-                        "--auto",
-                        str(count),
-                        *(["--presence"] if d.get("presence") == "yes" else []),
-                    ],
-                    stdin=subprocess.DEVNULL,
-                )
+                if d.get("network") == "local":
+                    self.hub.start(self.agent, root, count, d.get("presence") == "yes")
+                else:
+                    check(d.get("network") == "internet", "Выберите способ связи")
+                    self.jobs[root] = await asyncio.to_thread(
+                        subprocess.Popen,
+                        [
+                            sys.executable,
+                            "-IB",
+                            str(ENTRY),
+                            *(
+                                [
+                                    "--provider",
+                                    self.agent.provider,
+                                    "--agent-id",
+                                    self.agent.id,
+                                ]
+                                if self.agent
+                                else []
+                            ),
+                            "--project",
+                            root,
+                            "run",
+                            "--internet",
+                            "--auto",
+                            str(count),
+                            *(["--presence"] if d.get("presence") == "yes" else []),
+                        ],
+                        stdin=subprocess.DEVNULL,
+                    )
             elif op in (
                 "send",
                 "delegate",
@@ -195,7 +203,9 @@ class Panel:
                 p.db.close()
 
     def running(self, root):
-        return root in self.jobs and self.jobs[root].poll() is None
+        return bool(self.hub and self.hub.running((self.agent.id, root))) or (
+            root in self.jobs and self.jobs[root].poll() is None
+        )
 
 
 class Workspace:
@@ -204,6 +214,7 @@ class Workspace:
     def __init__(self, base=None):
         self.base = base
         self.panels = {}
+        self.hub = LocalHub()
         self.lock = threading.Lock()
 
     async def call(self, d):
@@ -217,7 +228,7 @@ class Workspace:
                     "Клиент не найден. Установите его и войдите в аккаунт."
                 ) from e
             if agent.id not in self.panels:
-                panel = Panel(agent.home, agent)
+                panel = Panel(agent.home, agent, self.hub)
                 legacy = agent.base / "folders.json"
                 if (
                     provider == "codex"
@@ -240,9 +251,66 @@ class Workspace:
         check(panel, "Выберите аккаунт агента")
         if d["op"] == "list":
             await panel.agent.identity(b"panel")
-        return await panel.call(d)
+        if d["op"] == "local_join":
+            return await self.local_join(panel, d)
+        result = await panel.call(d)
+        if isinstance(result, dict) and result.get("invite", {}).get(
+            "owner"
+        ) == result.get("public_id"):
+            result["neighbors"] = [
+                {"id": key, "provider": item.agent.provider}
+                for key, item in self.panels.items()
+                if item != panel and result["project"] in item.folders()
+            ]
+        return result
+
+    async def local_join(self, owner, d):
+        member = self.panels.get(d["neighbor"])
+        check(member and member != owner, "Выберите другого агента")
+        root = str(Path(d["root"]).resolve(strict=True))
+        check(
+            root in member.folders() and root in owner.folders(),
+            "Сначала откройте одну папку в обоих профилях",
+        )
+        current = await owner.call({"op": "status", "root": root})
+        check(current["public_id"] == current["invite"].get("owner"), "Только владелец")
+        info = await member.call({"op": "status", "root": root})
+        check(not info["revision"], "Этот агент уже состоит в команде")
+        key = info["public_id"]
+        if key not in current["team"]:
+            current = await owner.call(
+                {
+                    "op": "invite",
+                    "root": root,
+                    "key": key,
+                    **{k: d[k] for k in ("name", "role", "manager", "areas")},
+                }
+            )
+        else:
+            check(
+                all(
+                    current["team"][key][k] == d[k]
+                    for k in ("name", "role", "manager", "areas")
+                ),
+                "Сверьте уже выданные права в составе",
+            )
+        try:
+            await member.call(
+                {
+                    "op": "join",
+                    "root": root,
+                    "invite": json.dumps(current["invite"]),
+                    "owner": current["public_id"],
+                }
+            )
+        except Exception as exc:
+            raise ValueError(
+                "Приглашение создано, но вступление не подтверждено. Повторите с теми же правами или исключите участника."
+            ) from exc
+        return await self.call({"op": "status", "root": root, "agent": owner.agent.id})
 
     def close(self):
+        self.hub.close()
         for panel in self.panels.values():
             for root in list(panel.jobs):
                 panel.stop(root)

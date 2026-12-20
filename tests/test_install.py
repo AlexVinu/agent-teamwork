@@ -27,6 +27,13 @@ class Install(unittest.TestCase):
                 commands = [call.args[0] for call in run.call_args_list]
                 self.assertIn("--require-hashes", commands[0])
                 self.assertTrue((base / "pair").is_file())
+                self.assertTrue((base / "Teamwork.command").is_file())
+                self.assertTrue(
+                    (
+                        base
+                        / "market/plugins/codex-pair/skills/teamwork-settings/SKILL.md"
+                    ).is_file()
+                )
                 if provider == "runtime":
                     self.assertEqual(len(commands), 1)
                     continue

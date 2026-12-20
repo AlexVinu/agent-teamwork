@@ -37,3 +37,5 @@
 !/plugins/claude/.claude-plugin/plugin.json
 !/plugins/claude/.mcp.json
 !/gemini-extension.json
+!/plugins/codex-pair/skills/teamwork-settings/
+!/plugins/codex-pair/skills/teamwork-settings/SKILL.md

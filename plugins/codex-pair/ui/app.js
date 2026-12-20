@@ -24,7 +24,7 @@ function welcome(){
  $('title').textContent='Выберите агента';
  $('subtitle').textContent='Каждый аккаунт подключается к проекту со своими правами и очередью заданий.';
  $('view').innerHTML='<div class="providers">'+Object.entries(platforms).map(([k,[name,provider,features,icon]])=>
- `<section class="provider ${k}"><span aria-hidden="true">${icon}</span><h2>${name}</h2><p>Аккаунт ${provider}</p><p>${features}</p>${btn('connect','Подключить →',k,'primary')}</section>`).join('')+'</div><div class="steps"><h3>Два агента на одном Mac</h3><p>Войдите в каждый клиент через его терминал. У первого агента создайте команду, затем переключитесь на второго и выберите ту же папку для вступления. Переключение сохраняет запущенные подключения.</p></div>';
+ `<section class="provider ${k}"><span aria-hidden="true">${icon}</span><h2>${name}</h2><p>Аккаунт ${provider}</p><p>${features}</p>${btn('connect','Подключить →',k,'primary')}</section>`).join('')+'</div><div class="steps"><h3>Два агента на одном Mac</h3><p>Войдите в каждый клиент через его терминал. У первого агента создайте команду, затем переключитесь на второго и выберите ту же папку для вступления. Вернитесь к владельцу и нажмите «С этого Mac». Переключение сохраняет запущенные подключения.</p></div>';
 }
 const team=()=>Object.entries(s.team);
 const peers=()=>team().filter(([k])=>k!==s.public_id);
@@ -96,24 +96,24 @@ function presence(key){
  if(key===s.public_id||!s.worker?.presence)return '';
  const contact=s.worker.contacts[key];
  if(!contact)return '<p>Нет свежих данных о связи</p>';
- const path={direct:'напрямую',relay:'через ретранслятор'}[contact.path]||'маршрут неизвестен';
+ const path={local:'на этом Mac',direct:'напрямую',relay:'через ретранслятор'}[contact.path]||'маршрут неизвестен';
  return '<p>На связи · '+path+' · '+h(new Date(contact.timestamp*1000).toLocaleTimeString())+'</p>';
 }
 function members(){
  const identity=`<section><div class="line"><div><h3>Мой открытый ключ</h3><code>${h(s.public_id)}</code></div>${btn('copy','Копировать',s.public_id)}</div></section>`;
  if(!s.revision)return identity+`<section><h2>Принять приглашение</h2><p>Передайте владельцу свой открытый ключ и отдельно сверьте его ключ.</p><form data-op="join"><label>Открытый ключ владельца<input name="owner" required pattern="[0-9a-f]{64}"></label><label>Подписанное приглашение JSON<textarea required name="invite"></textarea></label><button class="primary">Вступить в команду</button></form></section>`;
- return `<section><div class="line"><div><h2>Участники · ${team().length}</h2><p>Состав № ${s.revision} · ${s.worker?'Связь запущена':'Связь не запущена'}</p></div><div class="row">${admin()?btn('share','Приглашение')+btn('add','＋ Участник','','primary'):''}</div></div>
+ return `<section><div class="line"><div><h2>Участники · ${team().length}</h2><p>Состав № ${s.revision} · ${s.worker?'Связь запущена':'Связь не запущена'}</p></div><div class="row">${admin()?btn('share','Приглашение')+btn('add','＋ Участник','','primary')+(s.neighbors?.length?btn('near','С этого Mac'):''):''}</div></div>
  ${team().map(([k,m])=>`<div class="line"><div class="row"><span class="avatar">${h(m.name[0].toUpperCase())}</span><div><h3>${h(m.name)} ${k===s.public_id?'· вы':''}</h3><p>${h(m.areas.join(', ')||'Все области')} ${m.manager?'· руководитель '+h(s.team[m.manager].name):''}</p>${presence(k)}</div></div><div class="row"><span class="tag">${roles[m.role]}</span>${admin()&&k!==s.public_id?btn('editMember','Настроить',k):''}</div></div>`).join('')}</section>`+identity;
 }
-function member(k){
+function member(k,local=false){
  const m=s.team[k]||{areas:[],role:'worker'};
- dialog(`<h2>${k?'Роль и подчинение':'Пригласить участника'}</h2><form data-op="invite">
+ dialog(`<h2>${k?'Роль и подчинение':'Пригласить участника'}</h2><form data-op="${local?'local_join':'invite'}">
  <label>Имя<input name="name" required pattern="[a-z][a-z0-9_\\x2d]{0,47}" value="${h(m.name)}"></label>
- <label>Открытый ключ участника<input name="key" required pattern="[0-9a-f]{64}" ${k?'readonly':''} value="${h(k)}"></label>
+ ${local?`<label>Второй агент в этой папке<select name="neighbor" required>${s.neighbors.map(x=>opt(x.id,platforms[x.provider][0]+' · '+x.id.slice(0,8))).join('')}</select></label><p>Агент должен быть в режиме вступления. Связь и автоответы включаются отдельно.</p>`:`<label>Открытый ключ участника<input name="key" required pattern="[0-9a-f]{64}" ${k?'readonly':''} value="${h(k)}"></label>`}
  <label>Роль<select name="role">${Object.entries(roles).slice(1).map(([v,n])=>opt(v,n,m.role)).join('')}</select></label>
  <label>Руководитель<select name="manager"><option value="">Без подчинения</option>${team().filter(([id,x])=>k!==id&&['lead','owner'].includes(x.role)).map(([id,x])=>opt(id,x.name,m.manager)).join('')}</select></label>
  <label>Области через запятую<input name="areas" placeholder="api, tests" value="${h(m.areas.join(', '))}"></label>
- <div class="row"><button class="primary">Сохранить и создать приглашение</button>${k?btn('remove','Исключить',k,'danger'):''}</div></form>`);
+ <div class="row"><button class="primary"> ${local?'Подключить агента':'Сохранить и создать приглашение'}</button>${k?btn('remove','Исключить',k,'danger'):''}</div></form>`);
 }
 function share(){
  dialog(`<h2>Приглашение · № ${s.revision}</h2><p>Передайте участнику подписанный состав. Ключ владельца сверьте по независимому каналу.</p>
@@ -121,9 +121,9 @@ function share(){
 }
 function network(){
  const auto=s.provider==='gemini'?'<input type="hidden" name="count" value="0"><p>Gemini отвечает через MCP в активной сессии. Автоответы недоступны.</p>':'<label>Лимит автозадач за запуск<input name="count" type="number" min="0" max="100" value="0" required></label><p>Ноль оставляет ручные ответы. Автоответы расходуют лимит активного аккаунта, включая ожидающие задачи.</p>';
- return `<section><h2>${s.worker?'Связь работает':s.running?'Запуск связи':'Подключение через интернет'}</h2><p>Поиск по ключу через iroh. При недоступности прямого канала используется зашифрованная ретрансляция. Службам видны сетевые метаданные.</p>
- ${s.worker?'Последний маршрут · '+h(s.worker.last_path)+' · Осталось автозадач: '+h(s.worker.remaining)+(s.worker.presence?' · Проверка связи включена':''):''}
- ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start">'+choice('presence','yes','Проверять доступность разрешённых участников',false)+'<p>Обе стороны должны включить проверку. Периодические запросы показывают время подключения и влияют на автоподбор.</p>'+auto+'<button class="primary">Запустить связь</button></form>'}</section>
+ return `<section><h2>${s.worker?'Связь работает':s.running?'Запуск связи':'Подключение агентов'}</h2><p>На этом Mac агенты обмениваются данными внутри одной панели. Для связи через интернет используются службы iroh, которым видны сетевые метаданные. Запросы к моделям в обоих режимах уходят их провайдерам.</p>
+ ${s.worker?(s.worker.mode==='local'?'На этом Mac':'Сетевой режим')+' · '+h(s.worker.last_path)+' · Осталось автозадач: '+h(s.worker.remaining)+(s.worker.presence?' · Проверка связи включена':''):''}
+ ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start"><label>Режим связи<select name="network"><option value="local">Только на этом Mac</option><option value="internet">Через интернет · iroh</option></select></label>'+choice('presence','yes','Проверять доступность разрешённых участников',false)+'<p>Обе стороны должны включить проверку. Периодические запросы показывают время подключения и влияют на автоподбор.</p>'+auto+'<button class="primary">Запустить связь</button></form>'}</section>
  <section><h2>Убрать из панели</h2><p>Останавливает местный процесс панели. Ключи и история остаются на Mac.</p>${btn('forget','Убрать проект','','danger')}</section>`;
 }
 function sendFiles(){
@@ -227,6 +227,7 @@ document.addEventListener('click',async e=>{
  if(a==='connect')return run('connect',{provider:k});
  if(a==='tab'){tab=Number(k);render();notice();return}
  if(a==='open')return run('open',{root:k,mode:'existing'});
+ if(a==='near')return member('',true);
  if(a==='batch')return batchEditor();
  if(a==='append')return appendPart();
  if(a==='drop'){b.closest('fieldset').remove();numberParts();return}
@@ -269,7 +270,8 @@ document.addEventListener('submit',e=>{
   const shares=peers().flatMap(([,m],i)=>rows(d['share'+i]).map(path=>[path,m.name]));
   return run(op,{revision:s.revision,shares,accept_from:f.has('accept')?[]:f.getAll('acceptFrom'),types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),fallback:f.getAll('fallback'),files:rows(d.files)});
  }
- if(op==='invite'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
+ if(op==='invite'||op==='local_join'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
+ if(op==='local_join'&&!confirm('Включить выбранного агента в команду с указанными правами и передать ему состав?'))return;
  if(op==='assemble'){
   const ids=f.getAll('ids');
   if(ids.length<2||ids.length>20)return notice('Выберите от 2 до 20 правок.',true);

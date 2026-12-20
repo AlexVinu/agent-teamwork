@@ -13,6 +13,7 @@ EXPECTED = {
     "plugins/claude/.mcp.json",
     "gemini-extension.json",
     "tests/test_install.py",
+    PLUGIN + "skills/teamwork-settings/SKILL.md",
     ".agents/plugins/marketplace.json",
     "README.md",
     "LICENSE",
@@ -34,6 +35,7 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/changes.py",
     PLUGIN + "src/codex_pair/review.py",
     PLUGIN + "src/codex_pair/agents.py",
+    PLUGIN + "src/codex_pair/local.py",
 }
 EXPECTED.update(
     PLUGIN + path

@@ -52,6 +52,7 @@ for path in [".agents/plugins", "plugins/codex-pair"]:
         ignore=shutil.ignore_patterns("__pycache__", ".mcp.json"),
     )
 shutil.copy2(root / "pair", base / "pair")
+shutil.copy2(root / "Teamwork.command", base / "Teamwork.command")
 if target == "codex":
     mcp = {
         "command": str(python),
