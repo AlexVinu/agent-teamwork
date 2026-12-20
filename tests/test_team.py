@@ -1,0 +1,252 @@
+import asyncio
+import copy
+import hashlib
+import json
+import socket
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import iroh
+from codex_pair import account
+from codex_pair.link import Link
+from codex_pair.membership import wrap
+from codex_pair.store import Project
+from codex_pair.tools import action
+
+
+async def identity(salt):
+    return hashlib.sha256(salt).hexdigest()
+
+
+def member(name, role="lead", areas=None, manager=None):
+    return {"name": name, "role": role, "areas": areas or [], "manager": manager}
+
+
+class Team(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        mock = patch.object(account, "identity", identity)
+        mock.start()
+        self.addCleanup(mock.stop)
+        self.a, self.b, self.c, self.d = [
+            await self.new(n) for n in ("alpha", "beta", "gamma", "delta")
+        ]
+        a, b, c = self.a, self.b, self.c
+        for p, name in ((b, "beta"), (c, "gamma")):
+            a.edit(p.code, member(name))
+        for p in (b, c):
+            p.adopt(a.doc, a.code)
+
+    async def new(self, n):
+        root = self.root / n
+        root.mkdir()
+        p = Project(root, self.root / (n + "-state"))
+        await p.create("alpha" if n == "alpha" else None)
+        self.addCleanup(p.db.close)
+        return p
+
+    async def test_policy_scopes_routing_and_broadcast(self):
+        a, b, c = self.a, self.b, self.c
+        a.configure(["task", "message"], [], [], peers=["gamma"])
+        self.assertEqual(a.send("task", "one")[0]["to"], "gamma")
+        self.assertEqual(
+            [x["to"] for x in a.send("message", "approved", to="*")], ["gamma"]
+        )
+        with self.assertRaises(ValueError):
+            a.send("message", "forbidden", to="beta")
+        msg = b.send("message", "blocked", to="alpha")[0]
+        with self.assertRaises(ValueError):
+            a.receive(b.code, b.read(msg["id"]))
+        a.edit(c.code, None)
+        self.assertEqual(a.policy["peers"], [])
+        with self.assertRaises(ValueError):
+            a.send("task", "no fallback")
+
+    async def test_many(self):
+        import iroh
+
+        keys = [iroh.SecretKey.generate().public().to_bytes().hex() for _ in range(32)]
+        for idx, key in enumerate(keys):
+            self.a.edit(key, member("agent" + str(idx)))
+        self.assertEqual(len(self.a.team), 35)
+        result = self.a.distribute([{"text": str(i)} for i in range(34)])
+        self.assertEqual(len({entry["to"] for entry in result}), 34)
+
+    async def test_domains_and_permissions(self):
+        a, b, c = self.a, self.b, self.c
+        a.edit(c.code, member("gamma", "worker", ["docs"], b.code))
+        b.adopt(a.doc, a.code)
+        c.adopt(a.doc, a.code)
+        self.assertEqual(a.send("task", "one", area="docs")[0]["to"], "gamma")
+        self.assertEqual(a.send("task", "two", area="ui")[0]["to"], "beta")
+        b.send("task", "one", area="docs")
+        with self.assertRaises(ValueError):
+            c.send("task", "blocked", to="beta")
+        with self.assertRaises(ValueError):
+            a.edit(b.code, member("beta", manager=c.code))
+        with self.assertRaises(ValueError):
+            b.edit(c.code, None)
+        with self.assertRaises(ValueError):
+            a.edit(b.code, None)
+
+    async def test_atomic_distribution(self):
+        a = self.a
+        result = await action(
+            a, "distribute", {"jobs": [{"text": "first"}, {"text": "second"}]}
+        )
+        self.assertEqual({d["to"] for d in result}, {"beta", "gamma"})
+        with self.assertRaises(ValueError):
+            a.distribute([{"text": "one"}, {"text": "two", "to": "unknown"}])
+        self.assertEqual(len(a.history()), 2)
+        self.assertEqual(len(a.send("message", "shared", to="*")), 2)
+
+    async def test_private_and_replay(self):
+        a, b, c = self.a, self.b, self.c
+        item = a.read(a.send("task", "only beta", to="beta")[0]["id"])
+        with self.assertRaises(ValueError):
+            c.receive(a.code, item)
+        with self.assertRaises(ValueError):
+            b.receive(c.code, item)
+        b.receive(a.code, item)
+        b.receive(a.code, item)
+        self.assertEqual(len(b.history()), 1)
+        with self.assertRaises(ValueError):
+            b.receive(a.code, dict(item, project=c.code))
+        reply = b.read(b.send("answer", "ok", parent=item["id"])[0]["id"])
+        with self.assertRaises(ValueError):
+            a.receive(c.code, dict(reply, sender=c.code))
+        a.receive(b.code, reply)
+        self.assertEqual((await a.wait(item["id"], 0))["text"], "ok")
+
+    async def test_revocation(self):
+        a, b, c = self.a, self.b, self.c
+        prev = copy.deepcopy(a.doc)
+        forged = copy.deepcopy(prev)
+        forged["revision"] += 1
+        with self.assertRaises(ValueError):
+            b.adopt(forged, a.code)
+        b.configure(["task", "answer"], [], ["gamma"])
+        b.send("task", "pending", to="gamma")
+        a.edit(c.code, None)
+        b.adopt(a.doc, a.code)
+        self.assertEqual(b.policy["auto"], [])
+        self.assertEqual(b.history()[0]["status"], "revoked")
+        with self.assertRaises(ValueError):
+            b.adopt(prev, a.code)
+        with self.assertRaises(ValueError):
+            b.receive(c.code, {})
+        with self.assertRaises(ValueError):
+            c.adopt(a.doc, a.code)
+
+    async def test_files(self):
+        a, b = self.a, self.b
+        p = a.root / "data.txt"
+        p.write_text("test")
+        with self.assertRaises(ValueError):
+            a.send("message", "test", to="beta", file=p.name)
+        a.configure(["message"], [p.name], [])
+        data = a.read(a.send("message", "test", to="beta", file=p.name)[0]["id"])
+        with self.assertRaises(ValueError):
+            b.receive(a.code, data)
+        b.configure(["message"], [], [], True)
+        b.receive(a.code, data)
+        self.assertFalse((b.root / p.name).exists())
+        with self.assertRaises(ValueError):
+            a.send("task", "test", to="beta")
+        p.unlink()
+        p.symlink_to(a.config)
+        with self.assertRaises(OSError):
+            a.send("message", "test", to="beta", file=p.name)
+
+    async def test_transfer(self):
+        a = self.a
+        password = "example passphrase only"
+        blob = wrap(a.profile, a.doc, password)
+        self.assertNotIn(a.profile["secret"].encode(), blob)
+        p = Project(a.root, self.root / "restore")
+        with self.assertRaises(ValueError):
+            await p.create(backup=blob, password=password + "?")
+        with patch.object(account, "identity", AsyncMock(return_value="other")):
+            with self.assertRaises(ValueError):
+                await p.create(backup=blob, password=password)
+            with self.assertRaises(ValueError):
+                await a.verify()
+        await p.create(backup=blob, password=password)
+        self.addCleanup(p.db.close)
+        self.assertEqual(p.code, a.code)
+        self.assertEqual(p.doc, a.doc)
+        self.assertFalse(p.policy["auto"])
+
+    async def test_worker(self):
+        a, b = self.a, self.b
+        b.configure(["answer", "task"], [], ["alpha"])
+        for i in range(2):
+            b.receive(a.code, a.read(a.send("task", str(i), to="beta")[0]["id"]))
+        with patch.object(account, "solve", AsyncMock(return_value="answer")) as mock:
+            await Link(b, 1).worker()
+            mock.assert_awaited_once()
+        self.assertEqual(sum(m["status"] == "received" for m in b.history()), 1)
+
+    async def test_mcp(self):
+        cli = Path(__file__).resolve().parents[1] / "plugins/codex-pair/main.py"
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-IB", str(cli), "mcp", cwd=self.root, stdin=-1, stdout=-1
+        )
+        out, _ = await proc.communicate(
+            b'{"id":1,"method":"tools/list"}\n{"id":2,"method":"tools/call","params":{"name":"pair_status"}}\n'
+        )
+        items = [json.loads(line)["result"] for line in out.splitlines()]
+        self.assertEqual(len(items[0]["tools"]), 8)
+        self.assertTrue(items[1]["isError"])
+
+    async def test_loopback(self):
+        a, b, c = self.a, self.b, self.c
+        links = [Link(p, 1) for p in (a, b, c)]
+        socks = [socket.socket(type=socket.SOCK_DGRAM) for _ in links]
+        for s in socks:
+            s.bind(("127.0.0.1", 0))
+        routes = {
+            l.p.code: "127.0.0.1:" + str(s.getsockname()[1])
+            for l, s in zip(links, socks)
+        }
+        for s in socks:
+            s.close()
+        jobs = []
+        for l in links:
+            await l.start(listen=routes[l.p.code], routes=routes)
+            self.addAsyncCleanup(l.close)
+            jobs.extend(
+                [asyncio.create_task(l.listen()), asyncio.create_task(l.outgoing())]
+            )
+        for p in (b, c):
+            p.configure(["task", "answer", "message"], [], ["alpha"])
+        try:
+            a.send("message", "all", to="*")
+            req = a.distribute([{"text": "task1"}, {"text": "task2"}])
+            with patch.object(account, "solve", AsyncMock(return_value="ok")):
+                await asyncio.wait_for(
+                    asyncio.gather(*(l.worker() for l in links[1:])), 8
+                )
+                for item in req:
+                    self.assertEqual((await a.wait(item["id"], 6))["text"], "ok")
+            for p in (b, c):
+                self.assertIn("all", [m["text"] for m in p.history()])
+            a.edit(c.code, None)
+            for _ in range(40):
+                if c.code not in b.team:
+                    break
+                await asyncio.sleep(0.1)
+            self.assertNotIn(c.code, b.team)
+            self.assertEqual(links[0].last, "direct")
+            old = c.send("message", "late", to="beta")[0]
+            with self.assertRaises(iroh.IrohError):
+                await asyncio.wait_for(links[2].deliver(b.code, old["id"]), 5)
+        finally:
+            for t in jobs:
+                t.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)

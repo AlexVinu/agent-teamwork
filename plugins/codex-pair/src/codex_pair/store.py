@@ -1,0 +1,444 @@
+"""Local project authority and transactional, recipient-specific inbox/outbox."""
+
+import asyncio
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+from pathlib import Path
+
+import iroh
+
+from . import account
+from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
+from .membership import LABEL, eligible, encode, private_file, sign, unwrap, validate
+
+
+def secret_check(body):
+    check(
+        not re.search(
+            r"-----BEGIN [ A-Z]*PRIVATE KEY-----|\bsk-[a-zA-Z0-9_-]{20,}|\bgh[pousr]_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}",
+            body,
+        ),
+        "Возможный секрет",
+    )
+
+
+class Project:
+    def __init__(self, root, state=None):
+        self.root = Path(root).resolve(strict=True)
+        self.state = state or project_dir(self.root)
+        self.config = self.state / "profile.json"
+        self.db = None
+
+    async def create(self, name=None, backup=None, password=None):
+        check(
+            self.root.is_dir() and self.root not in (Path.home(), Path("/")),
+            "Выберите папку проекта",
+        )
+        if backup is not None:
+            profile, doc = unwrap(backup, password)
+            check(
+                hmac.compare_digest(
+                    profile["account"],
+                    await account.identity(bytes.fromhex(profile["secret"])),
+                ),
+                "Другой аккаунт",
+            )
+            validate(doc, doc["owner"])
+        else:
+            key = iroh.SecretKey.generate()
+            profile = {
+                "secret": key.to_bytes().hex(),
+                "account": await account.identity(key.to_bytes()),
+            }
+            doc = None
+            if name:
+                doc = sign(
+                    key,
+                    {
+                        key.public().to_bytes().hex(): {
+                            "name": name,
+                            "role": "owner",
+                            "areas": [],
+                            "manager": None,
+                        }
+                    },
+                    1,
+                )
+                validate(doc, doc["owner"])
+        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        check(
+            not self.state.is_symlink() and not self.state.stat().st_mode & 0o077,
+            "Нужна приватная папка",
+        )
+        private_file(self.config, encode(profile))
+        await self.verify()
+        if doc:
+            self.adopt(doc, doc["owner"])
+
+    async def verify(self):
+        check(
+            self.config.is_file() and not self.config.is_symlink(),
+            "Сначала выполните init в папке проекта",
+        )
+        check(
+            not (self.config.stat().st_mode | self.state.stat().st_mode) & 0o077,
+            "Нужны права 700/600",
+        )
+        profile = json.loads(self.config.read_bytes())
+        raw = bytes.fromhex(profile["secret"])
+        check(
+            hmac.compare_digest(await account.identity(raw), profile["account"]),
+            "Сменился аккаунт Codex",
+        )
+        if self.db:
+            check(profile == self.profile, "Профиль изменён")
+            return
+        self.profile = profile
+        self.key = iroh.SecretKey.from_bytes(raw)
+        self.code = self.key.public().to_bytes().hex()
+        self.db = sqlite3.connect(self.state / "team.sqlite", timeout=6)
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v BLOB);
+        CREATE TABLE IF NOT EXISTS q(id TEXT PRIMARY KEY,peer TEXT,side TEXT,kind TEXT,status TEXT,data BLOB,parent TEXT UNIQUE);
+        CREATE INDEX IF NOT EXISTS pending ON q(side,status,peer,kind);
+        """)
+
+    def get(self, k, default=None):
+        row = self.db.execute("SELECT v FROM state WHERE k=?", (k,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def save(self, k, v):
+        self.db.execute("INSERT OR REPLACE INTO state VALUES(?,?)", (k, encode(v)))
+
+    @property
+    def doc(self):
+        return self.get("roster", {})
+
+    @property
+    def team(self):
+        return self.doc.get("members", {})
+
+    @property
+    def policy(self):
+        return self.get(
+            "policy", {"types": ["message", "task", "answer"], "files": [], "auto": []}
+        )
+
+    def resolve(self, name):
+        for key, m in self.team.items():
+            if m["name"] == name:
+                return key
+        raise ValueError("Участник не найден")
+
+    def configure(self, types, files, auto, accept_files=False, peers=None):
+        for path in files:
+            read_file(self.root, path)
+        check(set(types) <= {"message", "task", "answer"}, "Неверный тип")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.save("accept_files", accept_files)
+            self.save(
+                "policy",
+                {
+                    "types": types,
+                    "files": files,
+                    "auto": [self.resolve(n) for n in auto],
+                    "peers": None
+                    if peers is None
+                    else [self.resolve(n) for n in peers],
+                },
+            )
+            self.db.execute(
+                "UPDATE q SET status='cancelled' WHERE side='out' AND status='queued' AND kind!='roster'"
+            )
+
+    def adopt(self, doc, owner):
+        team = validate(doc, owner)
+        check(self.code in team, "Вы не приглашены")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            prev = self.doc
+            check(not prev or prev["owner"] == owner, "Другой проект")
+            if prev == doc:
+                return
+            check(doc["revision"] > prev.get("revision", 0), "Устаревший состав")
+            self.save("roster", doc)
+            policy = self.policy
+            policy["auto"] = [k for k in policy["auto"] if k in team]
+            if policy.get("peers") is not None:
+                policy["peers"] = [k for k in policy["peers"] if k in team]
+            self.save("policy", policy)
+            for (key,) in self.db.execute(
+                "SELECT DISTINCT peer FROM q WHERE status IN ('queued','received','running')"
+            ).fetchall():
+                if key not in team:
+                    self.db.execute(
+                        "UPDATE q SET status='revoked' WHERE peer=? AND status IN ('queued','received','running')",
+                        (key,),
+                    )
+            if self.code == owner:
+                self.db.execute("DELETE FROM q WHERE kind='roster'")
+                check(
+                    len(encode(doc)) + 256 <= MAX_WIRE, "Состав превышает размер пакета"
+                )
+                for target in team:
+                    if target != owner:
+                        self.insert(
+                            target,
+                            "out",
+                            {"kind": "roster", "id": secrets.token_hex(16)},
+                        )
+
+    def edit(self, key, member):
+        doc = self.doc
+        check(doc.get("owner") == self.code, "Только владелец меняет состав")
+        members = doc["members"]
+        if member is None:
+            del members[key]
+        else:
+            members[key] = member
+        self.adopt(sign(self.key, members, doc["revision"] + 1), self.code)
+
+    def allowed(self, key):
+        peers = self.policy.get("peers")
+        return peers is None or key in peers
+
+    def authorize(self, sender, target, d):
+        team = self.team
+        check(
+            sender in team and target in team and sender != target,
+            "Неизвестный участник",
+        )
+        check(
+            d["project"] == self.doc["owner"]
+            and d["to"] == target
+            and d["sender"] == sender,
+            "Неверный маршрут",
+        )
+        check(
+            set(d)
+            <= {
+                "id",
+                "sender",
+                "to",
+                "project",
+                "kind",
+                "text",
+                "area",
+                "file",
+                "parent",
+                "group",
+            },
+            "Лишние поля",
+        )
+        check(
+            self.allowed(target if sender == self.code else sender),
+            "Обмен с участником запрещён",
+        )
+        kind = d["kind"]
+        check(
+            kind in self.policy["types"] and MSG_ID.fullmatch(d["id"]),
+            "Тип запрещён или неверный ID",
+        )
+        check(
+            isinstance(d["text"], str)
+            and d["text"].strip()
+            and len(d["text"]) <= 16000,
+            "Текст от 1 до 16000 символов",
+        )
+        if kind == "task":
+            check(not d.get("area") or LABEL.fullmatch(d["area"]), "Неверная область")
+            check(eligible(team, sender, target, d.get("area")), "Назначение запрещено")
+        if kind == "answer":
+            row = self.db.execute(
+                "SELECT peer,side,kind FROM q WHERE id=?", (d["parent"],)
+            ).fetchone()
+            expected = (
+                (target, "in", "task")
+                if sender == self.code
+                else (sender, "out", "task")
+            )
+            check(row == expected, "Ответ адресован чужой задаче")
+        else:
+            check("parent" not in d, "Лишняя ссылка")
+        if "file" in d:
+            f = d["file"]
+            check(
+                set(f) == {"name", "content"}
+                and isinstance(f["content"], str)
+                and len(f["content"].encode()) <= MAX_FILE,
+                "Неверное вложение",
+            )
+            safe_name(f["name"])
+            check(
+                f["name"] in self.policy["files"]
+                if sender == self.code
+                else self.get("accept_files", False),
+                "Передача файла запрещена",
+            )
+
+    def insert(self, peer, side, d):
+        data = encode(d)
+        check(len(data) <= MAX_WIRE, "Пакет слишком велик")
+        self.db.execute(
+            "INSERT INTO q VALUES(?,?,?,?,?,?,?)",
+            (
+                d["id"],
+                peer,
+                side,
+                d["kind"],
+                "queued" if side == "out" else "received",
+                data,
+                d.get("parent"),
+            ),
+        )
+        if "parent" in d:
+            self.db.execute("UPDATE q SET status='answered' WHERE id=?", (d["parent"],))
+
+    def receive(self, peer, d):
+        check(peer in self.team, "Чужой ключ")
+        if d["kind"] == "roster":
+            check(
+                peer == self.doc["owner"] and MSG_ID.fullmatch(d["id"]),
+                "Только владелец",
+            )
+            self.adopt(d["roster"], peer)
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.authorize(peer, self.code, d)
+            old = self.db.execute(
+                "SELECT data FROM q WHERE id=?", (d["id"],)
+            ).fetchone()
+            if old:
+                check(old[0] == encode(d), "Конфликт ID")
+                return
+            check(
+                self.db.execute(
+                    "SELECT count(*) FROM q WHERE side='in' AND peer=?", (peer,)
+                ).fetchone()[0]
+                < 2000,
+                "Лимит входящих",
+            )
+            self.insert(peer, "in", d)
+
+    def choose(self, area):
+        team = self.team
+        candidates = [
+            k for k in team if self.allowed(k) and eligible(team, self.code, k, area)
+        ]
+        check(candidates, "Нет доступного исполнителя в этой области")
+        loads = dict(
+            self.db.execute(
+                "SELECT peer,count(*) FROM q WHERE side='out' AND kind='task' AND status IN ('queued','delivered') GROUP BY peer"
+            )
+        )
+        return min(
+            candidates, key=lambda k: (not bool(team[k]["areas"]), loads.get(k, 0), k)
+        )
+
+    def enqueue(self, kind, text, to=None, area=None, file=None, parent=None):
+        secret_check(text)
+        team = self.team
+        if parent:
+            check(kind == "answer", "Нужен ответ")
+            targets = [self.read(parent)["sender"]]
+        elif to == "*":
+            check(kind == "message", "Групповая рассылка только для сообщений")
+            targets = [k for k in team if k != self.code and self.allowed(k)]
+        elif not to and kind == "task":
+            targets = [self.choose(area)]
+        else:
+            targets = [self.resolve(to)]
+        check(targets, "Нет адресатов")
+        attachment = None
+        if file:
+            check(file in self.policy["files"], "Файл не разрешён")
+            attachment = {"name": file, "content": read_file(self.root, file)}
+            secret_check(attachment["content"])
+        result = []
+        for key in targets:
+            d = {
+                "id": secrets.token_hex(16),
+                "kind": kind,
+                "text": text,
+                "sender": self.code,
+                "to": key,
+                "project": self.doc["owner"],
+            }
+            if area:
+                d["area"] = area
+            if parent:
+                d["parent"] = parent
+            if attachment:
+                d["file"] = attachment
+            if to == "*":
+                d["group"] = True
+            self.authorize(self.code, key, d)
+            self.insert(key, "out", d)
+            result.append({"id": d["id"], "to": team[key]["name"], "status": "queued"})
+        return result
+
+    def send(self, *args, **kw):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            return self.enqueue(*args, **kw)
+
+    def distribute(self, jobs):
+        check(
+            isinstance(jobs, list) and 1 <= len(jobs) <= 50, "Нужно от 1 до 50 частей"
+        )
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            result = []
+            for job in jobs:
+                check(
+                    isinstance(job, dict)
+                    and set(job) <= {"text", "area", "to", "file"},
+                    "Неверная часть",
+                )
+                result.extend(self.enqueue("task", **job))
+            return result
+
+    def read(self, key):
+        row = self.db.execute(
+            "SELECT data FROM q WHERE id=? AND kind!='roster'", (key,)
+        ).fetchone()
+        check(row, "Нет записи")
+        return json.loads(row[0])
+
+    def history(self):
+        return [
+            {
+                "id": i,
+                "peer": self.team.get(peer, {}).get("name", peer),
+                "side": s,
+                "kind": k,
+                "status": t,
+                "text": json.loads(d)["text"][:250],
+            }
+            for i, peer, s, k, t, d in self.db.execute(
+                "SELECT * FROM (SELECT id,peer,side,kind,status,data FROM q WHERE kind!='roster' ORDER BY rowid DESC LIMIT 25)"
+            )
+        ]
+
+    def change(self, key, old, new):
+        with self.db:
+            return self.db.execute(
+                "UPDATE q SET status=? WHERE id=? AND status=?", (new, key, old)
+            ).rowcount
+
+    async def wait(self, key, seconds):
+        check(type(seconds) is int and 0 <= seconds <= 90, "Тайм-аут 0–90")
+        for n in range(seconds + 1):
+            row = self.db.execute(
+                "SELECT data FROM q WHERE parent=? AND side='in'", (key,)
+            ).fetchone()
+            if row:
+                return json.loads(row[0])
+            if n < seconds:
+                await asyncio.sleep(1)
+        return {"status": "pending", "id": key}

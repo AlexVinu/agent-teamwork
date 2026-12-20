@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+umask 077
+BASE="$HOME/.local/share/codex-teamwork"
+APP="ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS"
+PATH="/opt/homebrew/bin:/usr/local/bin:$PATH:/Applications/$APP:$HOME/Applications/$APP:$HOME/Desktop/$APP:/Applications/Codex.app/Contents/Resources"
+export PATH
+if [ "${1-}" = install ]; then
+  exec python3 -I "$(dirname "$0")/scripts/install.py"
+fi
+if ! test -x "$BASE/venv/bin/python"; then
+  echo 'Сначала выполните ./pair install из папки CodexPair' >&2
+  exit 1
+fi
+exec "$BASE/venv/bin/python" -IB "$BASE/market/plugins/codex-pair/main.py" "$@"

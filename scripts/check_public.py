@@ -1,0 +1,82 @@
+"""Conservative checks for the exact staged release, without printing matches."""
+
+import re
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN = "plugins/codex-pair/"
+EXPECTED = {
+    ".gitignore",
+    ".agents/plugins/marketplace.json",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "Install.command",
+    "pair",
+    "requirements.txt",
+    "scripts/install.py",
+    "scripts/check_public.py",
+    "tests/test_team.py",
+}
+EXPECTED.update(
+    PLUGIN + path
+    for path in [
+        "main.py",
+        ".mcp.json",
+        ".codex-plugin/plugin.json",
+        "skills/pair/SKILL.md",
+    ]
+)
+EXPECTED.update(
+    PLUGIN + "src/codex_pair/" + name + ".py"
+    for name in ["__init__", "account", "files", "link", "membership", "store", "tools"]
+)
+
+PATTERNS = {
+    "local path": r"/(?:Users|home)/[^/\s]+/|[A-Za-z]:\\Users\\",
+    "email": r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+",
+    "private key": r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----",
+    "token": r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[a-zA-Z0-9_]{8,}\.eyJ)[\w.-]{16,}",
+    "credential URL": r"https?://[^/\s]+:[^/\s]+@",
+    "network address": r"\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\b",
+    "key or digest": r"(?<![\da-fA-F])[a-fA-F0-9]{64,}(?![\da-fA-F])",
+}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def main():
+    files = set(git("ls-files", "-z").decode().strip("\0").split("\0"))
+    if files != EXPECTED:
+        raise SystemExit(
+            f"Unexpected file list. Missing {len(EXPECTED - files)}, extra {len(files - EXPECTED)}."
+        )
+    errors = []
+    for path in sorted(files):
+        if not git("ls-files", "--stage", "--", path).startswith(
+            (b"100644 ", b"100755 ")
+        ):
+            errors.append((path, "unexpected mode"))
+        text = git("show", ":" + path).decode()
+        if path == "requirements.txt":
+            text = re.sub(r"--hash=sha256:[0-9a-f]{64}\b", "", text)
+        if path == "README.md" and "проект — полный вайбкод" not in text.lower():
+            errors.append((path, "missing notice"))
+        if "\x00" in text:
+            errors.append((path, "binary"))
+        for label, pattern in PATTERNS.items():
+            if re.search(pattern, text):
+                errors.append((path, label))
+    if errors:
+        raise SystemExit(str(errors))
+    git("diff", "--cached", "--check")
+    print(
+        f"OK: {len(files)} staged text files, expected paths, no matching secret or private data patterns."
+    )
+
+
+if __name__ == "__main__":
+    main()

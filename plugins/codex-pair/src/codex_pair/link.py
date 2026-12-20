@@ -1,0 +1,280 @@
+"""One authenticated iroh endpoint per project, with durable delivery acknowledgements."""
+
+import asyncio
+import fcntl
+import ipaddress
+import json
+import sqlite3
+import time
+
+import iroh
+
+from . import account
+from .files import MAX_WIRE, check
+from .membership import encode
+
+ALPN = b"codex-teamwork/2"
+
+
+def route(conn):
+    path = next((p for p in conn.paths() if p.is_selected), None)
+    if path and path.is_ip:
+        return "direct"
+    return "relay" if path and path.is_relay else "unknown"
+
+
+def address(value):
+    host, _, port = value.rpartition(":")
+    host = ipaddress.ip_address(host.strip("[]"))
+    check(
+        not host.is_multicast
+        and not host.is_unspecified
+        and 1024 <= int(port) <= 65535,
+        "Укажите unicast IP и порт 1024–65535.",
+    )
+    return f"[{host}]:{int(port)}" if host.version == 6 else f"{host}:{int(port)}"
+
+
+class Link:
+    def __init__(self, project, auto=0):
+        self.p = project
+        self.left = auto
+        self.endpoint = None
+        self.remote = None
+        self.active = set()
+        self.network = None
+        self.last = "waiting"
+        self.error = None
+        self.guard = asyncio.Lock()
+
+    async def verify(self):
+        async with self.guard:
+            await self.p.verify()
+
+    async def start(self, *, internet=False, listen=None, routes=None):
+        await self.verify()
+        check(self.p.code in self.p.team, "Нужно приглашение")
+        self.lock = (self.p.state / "active.lock").open("a")
+        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.network = "internet" if internet else "direct"
+        self.routes = routes or {}
+        opts = {"secret_key": self.p.key.to_bytes(), "alpns": [ALPN]}
+        if internet:
+            opts.update(preset=iroh.preset_n0())
+        else:
+            opts.update(
+                preset=iroh.preset_minimal(),
+                bind_addr=address(listen),
+                relay_mode=iroh.RelayMode.disabled(),
+            )
+        self.endpoint = await iroh.Endpoint.bind(iroh.EndpointOptions(**opts))
+        with self.p.db:
+            self.p.db.execute(
+                "UPDATE q SET status='interrupted' WHERE status='running'"
+            )
+
+    async def accept(self, incoming):
+        conn = None
+        try:
+            async with asyncio.timeout(90):
+                conn = await (await incoming.accept()).connect()
+                peer = conn.remote_id().to_bytes().hex()
+                check(
+                    conn.alpn() == ALPN and peer in self.p.team and peer != self.p.code,
+                    "Неизвестный участник",
+                )
+                stream = await conn.accept_bi()
+                raw = await stream.recv().read_to_end(MAX_WIRE)
+                await self.verify()
+                try:
+                    d = json.loads(raw)
+                    self.p.receive(peer, d)
+                    ack = d["id"].encode()
+                except (
+                    KeyError,
+                    ValueError,
+                    TypeError,
+                    sqlite3.IntegrityError,
+                    RecursionError,
+                ):
+                    ack = b"rejected"
+                self.last = route(conn)
+                send = stream.send()
+                await send.write_all(ack)
+                await send.finish()
+                await send.stopped()
+        except (
+            iroh.IrohError,
+            TimeoutError,
+            ValueError,
+            RuntimeError,
+            OSError,
+            sqlite3.Error,
+        ):
+            pass
+        finally:
+            if conn:
+                conn.close(0, b"done")
+
+    async def listen(self):
+        while incoming := await self.endpoint.accept_next():
+            if len(self.active) >= 12:
+                await incoming.refuse()
+                continue
+            task = asyncio.create_task(self.accept(incoming))
+            self.active.add(task)
+            task.add_done_callback(self.active.discard)
+
+    async def deliver(self, peer, item):
+        addresses = [] if self.network == "internet" else [address(self.routes[peer])]
+        dest = iroh.EndpointAddr(
+            iroh.EndpointId.from_bytes(bytes.fromhex(peer)), None, addresses
+        )
+        async with asyncio.timeout(100):
+            conn = await self.endpoint.connect(dest, ALPN)
+            try:
+                check(
+                    conn.remote_id().to_bytes().hex() == peer and conn.alpn() == ALPN,
+                    "Ошибка адресата",
+                )
+                for _ in range(25):
+                    if route(conn) == "direct":
+                        break
+                    await asyncio.sleep(0.1)
+                await self.verify()
+                row = self.p.db.execute(
+                    "SELECT data FROM q WHERE id=? AND status='queued' AND peer=? AND side='out'",
+                    (item, peer),
+                ).fetchone()
+                if not row:
+                    return
+                data = json.loads(row[0])
+                wire = row[0]
+                if data["kind"] == "roster":
+                    wire = encode(dict(data, roster=self.p.doc))
+                else:
+                    try:
+                        self.p.authorize(self.p.code, peer, data)
+                    except ValueError:
+                        self.p.change(item, "queued", "cancelled")
+                        return
+                stream = await conn.open_bi()
+                send = stream.send()
+                await send.write_all(wire)
+                await send.finish()
+                ack = await stream.recv().read_to_end(64)
+                check(ack in (item.encode(), b"rejected"), "Ошибка подтверждения")
+                self.last = route(conn)
+                self.p.change(
+                    item, "queued", "delivered" if ack == item.encode() else "rejected"
+                )
+            finally:
+                conn.close(0, b"done")
+
+    async def outgoing(self):
+        backoff = {}
+        pending = {}
+
+        async def try_one(peer, item):
+            try:
+                await self.deliver(peer, item)
+                backoff.pop(peer, None)
+            except (TimeoutError, iroh.IrohError, OSError, KeyError, ValueError):
+                delay = min(60, backoff.get(peer, (0, 1))[1] * 2)
+                backoff[peer] = (time.monotonic() + delay, delay)
+
+        async with asyncio.TaskGroup() as group:
+            while True:
+                pending = {k: t for k, t in pending.items() if not t.done()}
+                rows = self.p.db.execute("""SELECT peer,id FROM q WHERE side='out' AND status='queued'
+                    ORDER BY kind='roster' DESC,rowid""")
+                for peer, key in rows:
+                    if len(pending) >= 8:
+                        break
+                    if (
+                        peer not in pending
+                        and backoff.get(peer, (0,))[0] <= time.monotonic()
+                    ):
+                        pending[peer] = group.create_task(try_one(peer, key))
+                self.error = len(backoff)
+                await asyncio.sleep(0.5)
+
+    def permitted(self, task):
+        try:
+            self.p.authorize(task["sender"], self.p.code, task)
+            return (
+                task["sender"] in self.p.policy["auto"]
+                and "answer" in self.p.policy["types"]
+            )
+        except ValueError:
+            return False
+
+    async def worker(self):
+        while self.left:
+            rows = self.p.db.execute(
+                "SELECT data FROM q WHERE side='in' AND status='received' AND kind='task' ORDER BY rowid"
+            )
+            item = next(
+                (d for d in (json.loads(row[0]) for row in rows) if self.permitted(d)),
+                None,
+            )
+            if not item:
+                await asyncio.sleep(0.7)
+                continue
+            await self.verify()
+            if not self.permitted(item) or not self.p.change(
+                item["id"], "received", "running"
+            ):
+                continue
+            self.left -= 1
+            try:
+                answer = await account.solve(item)
+                await self.verify()
+                check(self.permitted(item), "Доступ изменился")
+                self.p.send("answer", answer, parent=item["id"])
+            except (
+                RuntimeError,
+                ValueError,
+                OSError,
+                TimeoutError,
+                sqlite3.IntegrityError,
+            ):
+                self.p.change(item["id"], "running", "failed")
+            finally:
+                self.p.change(item["id"], "running", "interrupted")
+
+    async def health(self):
+        path = self.p.state / "status.json"
+        while True:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "timestamp": time.time(),
+                        "mode": self.network,
+                        "last_path": self.last,
+                        "remaining": self.left,
+                        "retry": self.error,
+                    }
+                )
+            )
+            tmp.replace(path)
+            await asyncio.sleep(2)
+
+    async def run(self, **network):
+        await self.start(**network)
+        print("Codex Teamwork запущен. Для остановки нажмите Ctrl+C.", flush=True)
+        try:
+            async with asyncio.TaskGroup() as group:
+                for fn in (self.listen, self.outgoing, self.worker, self.health):
+                    group.create_task(fn())
+        finally:
+            await self.close()
+
+    async def close(self):
+        for task in list(self.active):
+            task.cancel()
+        await asyncio.gather(*self.active, return_exceptions=True)
+        await self.endpoint.close()
+        (self.p.state / "status.json").unlink(missing_ok=True)
+        self.lock.close()

@@ -1,0 +1,12 @@
+{
+  "name": "codex-pair",
+  "version": "0.2.0",
+  "description": "Группы Codex для разрешённых проектов. Обмен задачами, сообщениями и текстовыми файлами.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Codex Teamwork",
+    "shortDescription": "Обмен задачами в команде Codex",
+    "category": "Productivity"
+  }
+}

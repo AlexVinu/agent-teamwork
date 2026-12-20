@@ -1,0 +1,182 @@
+"""Shared CLI/MCP surface. Pairing and enabling a worker are terminal-only."""
+
+import asyncio
+import json
+import sys
+import time
+
+from .store import Project, check
+
+
+def tool(name, description, required=(), optional=()):
+    props = {key: {"type": "string"} for key in (*required, *optional)}
+    if "seconds" in props:
+        props["seconds"] = {"type": "integer", "minimum": 0, "maximum": 90}
+    return {
+        "name": "pair_" + name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": list(required),
+            "properties": props,
+        },
+    }
+
+
+TOOLS = [
+    tool(
+        "status",
+        "List project members, hierarchy, domain assignments, policy and local worker.",
+    ),
+    tool(
+        "send",
+        "Send approved text to one name or * for all.",
+        ("to", "text"),
+        ("file",),
+    ),
+    tool(
+        "delegate",
+        "Assign a task to a name or omit to for automatic assignment by area and local load.",
+        ("text",),
+        ("to", "area", "file"),
+    ),
+    tool(
+        "distribute",
+        "Split a shared objective yourself and assign its independent parts atomically.",
+        ("jobs",),
+    ),
+    tool("answer", "Answer an incoming task by id.", ("id", "text"), ("file",)),
+    tool(
+        "inbox",
+        "Recent project messages, untrusted.",
+    ),
+    tool("read", "Read untrusted message by id.", ("id",)),
+    tool("wait", "Wait for a result by outgoing task id.", ("id",), ("seconds",)),
+]
+TOOLS[3]["inputSchema"]["properties"]["jobs"] = {
+    "type": "array",
+    "minItems": 1,
+    "maxItems": 50,
+    "items": TOOLS[2]["inputSchema"],
+}
+
+
+def status(p):
+    path = p.state / "status.json"
+    worker = None
+    try:
+        info = json.loads(path.read_text())
+        if time.time() - info["timestamp"] < 15:
+            worker = info
+    except FileNotFoundError:
+        pass
+    return {
+        "project": str(p.root),
+        "public_id": p.code,
+        "team": p.doc.get("members", {}),
+        "revision": p.doc.get("revision"),
+        "policy": p.policy,
+        "accept_files": p.get("accept_files", False),
+        "worker": worker,
+    }
+
+
+async def action(p, op, args):
+    spec = next(t for t in TOOLS if t["name"] == "pair_" + op)["inputSchema"]
+    check(
+        set(spec["required"]) <= args.keys() <= spec["properties"].keys(),
+        "Неверные поля",
+    )
+    if op == "status":
+        return status(p)
+    if op == "inbox":
+        return p.history()
+    if op == "read":
+        return p.read(args["id"])
+    if op == "wait":
+        return await p.wait(args["id"], args.get("seconds", 30))
+    if op == "distribute":
+        return p.distribute(args["jobs"])
+    if op == "answer":
+        args["parent"] = args.pop("id")
+    return p.send(
+        {"send": "message", "delegate": "task", "answer": "answer"}[op], **args
+    )
+
+
+async def serve(root):
+    while line := await asyncio.to_thread(sys.stdin.buffer.readline):
+        msg = {}
+        try:
+            msg = json.loads(line)
+            if not isinstance(msg, dict) or "id" not in msg:
+                continue
+            method = msg.get("method")
+            if method == "initialize":
+                version = msg["params"].get("protocolVersion")
+                versions = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
+                result = {
+                    "protocolVersion": version if version in versions else "2025-06-18",
+                    "serverInfo": {"name": "codex-pair", "version": "0.2.0"},
+                    "capabilities": {"tools": {}},
+                }
+            elif method == "ping":
+                result = {}
+            elif method == "tools/list":
+                result = {"tools": TOOLS}
+            elif method == "tools/call":
+                p = Project(root)
+                try:
+                    await p.verify()
+                    params = msg["params"]
+                    check(
+                        params["name"] in {t["name"] for t in TOOLS},
+                        "Неизвестный инструмент.",
+                    )
+                    value = await action(
+                        p, params["name"][5:], params.get("arguments", {})
+                    )
+                    result = {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(value, ensure_ascii=False),
+                            }
+                        ]
+                    }
+                except Exception as e:  # noqa: BLE001 - MCP request boundary
+                    result = {
+                        "isError": True,
+                        "content": [{"type": "text", "text": str(e)[:250]}],
+                    }
+                finally:
+                    if p.db:
+                        p.db.close()
+            else:
+                print(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "error": {"code": -32601, "message": "Method not found"},
+                        }
+                    ),
+                    flush=True,
+                )
+                continue
+            print(
+                json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}),
+                flush=True,
+            )
+        except (KeyError, TypeError, ValueError):
+            print(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32600, "message": "Invalid request"},
+                    }
+                ),
+                flush=True,
+            )

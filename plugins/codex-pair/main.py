@@ -1,0 +1,166 @@
+"""Codex Teamwork CLI. Owner operations are deliberately absent from MCP."""
+
+import argparse
+import asyncio
+import fcntl
+import getpass
+import json
+import os
+import secrets
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from codex_pair.link import Link
+from codex_pair.membership import encode, private_file, wrap
+from codex_pair.store import Project, check
+from codex_pair.tools import action, serve
+
+
+def parse():
+    cli = argparse.ArgumentParser(description="Codex Teamwork")
+    cli.add_argument("--project", type=Path, default=Path.cwd())
+    sub = cli.add_subparsers(dest="op", required=True)
+    sub.add_parser("init").add_argument("--owner", metavar="NAME")
+    add = sub.add_parser("invite")
+    add.add_argument("name")
+    add.add_argument("key")
+    add.add_argument("--role", choices=["worker", "lead", "observer"], default="lead")
+    add.add_argument("--area", action="append", default=[])
+    add.add_argument("--manager")
+    sub.add_parser("remove").add_argument("name")
+    sub.add_parser("roster").add_argument("output")
+    join = sub.add_parser("join")
+    join.add_argument("input", type=Path)
+    join.add_argument("--owner-key", required=True)
+    policy = sub.add_parser("policy")
+    policy.add_argument(
+        "--types",
+        nargs="*",
+        choices=["message", "task", "answer"],
+        default=["message", "task", "answer"],
+    )
+    policy.add_argument("--file", action="append", default=[])
+    policy.add_argument("--auto-from", action="append", default=[])
+    policy.add_argument("--peer", action="append")
+    policy.add_argument("--accept-files", action="store_true")
+    run = sub.add_parser("run")
+    mode = run.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--internet", action="store_true")
+    mode.add_argument("--listen")
+    run.add_argument("--route", action="append", default=[], metavar="NAME=IP:PORT")
+    run.add_argument("--auto", type=int, default=0)
+    for name in ("backup", "restore"):
+        sub.add_parser(name).add_argument("path", type=Path)
+    for name in ("send", "delegate", "answer"):
+        cmd = sub.add_parser(name)
+        if name == "answer":
+            cmd.add_argument("id")
+        else:
+            cmd.add_argument("--to", required=name == "send")
+        if name == "delegate":
+            cmd.add_argument("--area")
+        cmd.add_argument("text")
+        cmd.add_argument("--file")
+    sub.add_parser("distribute").add_argument("jobs", type=json.loads)
+    sub.add_parser("read").add_argument("id")
+    sub.add_parser("wait").add_argument("id")
+    for name in ("status", "inbox", "revoke", "mcp"):
+        sub.add_parser(name)
+    return vars(cli.parse_args())
+
+
+async def main():
+    args = parse()
+    root = args.pop("project").resolve(strict=True)
+    op = args.pop("op")
+    if op == "mcp":
+        return await serve(root)
+    p = Project(root)
+    try:
+        if op == "init":
+            await p.create(args["owner"])
+            print(p.code)
+            return
+        if op == "restore":
+            await p.create(
+                backup=args["path"].read_bytes(), password=getpass.getpass("Пароль: ")
+            )
+            print(p.code)
+            return
+        if op == "revoke":
+            check(p.config.is_file(), "Нет проекта")
+            with (p.state / "active.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                p.state.rename(
+                    p.state.with_name(p.state.name + ".revoked-" + secrets.token_hex(4))
+                )
+            print("Проект отключён локально, архив сохранён")
+            return
+        await p.verify()
+        if op == "invite":
+            member = {
+                "name": args["name"],
+                "role": args["role"],
+                "areas": args["area"],
+                "manager": p.resolve(args["manager"]) if args["manager"] else None,
+            }
+            p.edit(args["key"], member)
+        elif op == "remove":
+            p.edit(p.resolve(args["name"]), None)
+        elif op == "roster":
+            check(p.doc, "Нет состава")
+            private_file(args["output"], encode(p.doc))
+        elif op == "join":
+            p.adopt(json.loads(args["input"].read_bytes()), args["owner_key"])
+        elif op == "policy":
+            p.configure(
+                args["types"],
+                args["file"],
+                args["auto_from"],
+                args["accept_files"],
+                args["peer"],
+            )
+        elif op == "backup":
+            check(p.doc, "Сначала войдите в команду")
+            check(
+                not args["path"].resolve().is_relative_to(root),
+                "Храните ключ вне проекта",
+            )
+            pw = getpass.getpass("Пароль (от 14 символов): ")
+            check(pw == getpass.getpass("Повторите пароль: "), "Пароли различаются")
+            private_file(args["path"], wrap(p.profile, p.doc, pw))
+        elif op == "run":
+            check(0 <= args["auto"] <= 100, "Лимит от 0 до 100")
+            routes = {}
+            for route in args["route"]:
+                name, addr = route.split("=", 1)
+                routes[p.resolve(name)] = addr
+            check(
+                args["internet"] != bool(routes),
+                "Нужен --internet или --listen с --route",
+            )
+            await Link(p, args["auto"]).run(
+                internet=args["internet"], listen=args["listen"], routes=routes
+            )
+        else:
+            result = await action(
+                p, op, {k: v for k, v in args.items() if v is not None}
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+    finally:
+        if p.db:
+            p.db.close()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:  # noqa: BLE001 - command boundary
+        while isinstance(exc, ExceptionGroup):
+            exc = exc.exceptions[0]
+        print("Codex Teamwork:", str(exc) or type(exc).__name__, file=sys.stderr)
+        sys.exit(1)
