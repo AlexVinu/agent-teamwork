@@ -1,0 +1,13 @@
+{
+  "name": "agent-teamwork",
+  "version": "0.7.0",
+  "mcpServers": {
+    "agent_teamwork": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "exec \"$HOME/.local/share/codex-teamwork/pair\" --provider gemini mcp"
+      ]
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "agent-teamwork",
+  "owner": {"name": "AlexVinu"},
+  "plugins": [{
+    "name": "agent-teamwork",
+    "source": "./plugins/claude",
+    "description": "Coordinate project work with account-scoped agents over P2P."
+  }]
+}

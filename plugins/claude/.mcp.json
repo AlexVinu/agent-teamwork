@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agent_teamwork": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "exec \"$HOME/.local/share/codex-teamwork/pair\" --provider claude mcp"
+      ]
+    }
+  }
+}

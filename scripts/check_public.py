@@ -8,6 +8,11 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "plugins/codex-pair/"
 EXPECTED = {
     ".gitignore",
+    ".claude-plugin/marketplace.json",
+    "plugins/claude/.claude-plugin/plugin.json",
+    "plugins/claude/.mcp.json",
+    "gemini-extension.json",
+    "tests/test_install.py",
     ".agents/plugins/marketplace.json",
     "README.md",
     "LICENSE",

@@ -20,9 +20,12 @@ if (
     or platform.machine() != "arm64"
 ):
     sys.exit("Требуются macOS Apple Silicon и Python 3.11+ для arm64.")
-codex = shutil.which("codex")
-if not codex:
-    sys.exit("Добавьте codex в PATH и войдите через ChatGPT.")
+target = sys.argv[1] if len(sys.argv) > 1 else "codex"
+if target not in ("codex", "claude", "gemini", "runtime") or len(sys.argv) > 2:
+    sys.exit("Выберите codex, claude, gemini или runtime.")
+cli = shutil.which(target) if target != "runtime" else None
+if target != "runtime" and not cli:
+    sys.exit(f"Добавьте {target} в PATH и войдите в клиент.")
 os.umask(0o077)
 base.mkdir(parents=True, exist_ok=True)
 if not python.is_file():
@@ -46,22 +49,32 @@ for path in [".agents/plugins", "plugins/codex-pair"]:
         root / path,
         market / path,
         dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("__pycache__"),
+        ignore=shutil.ignore_patterns("__pycache__", ".mcp.json"),
     )
 shutil.copy2(root / "pair", base / "pair")
-mcp = {
-    "command": str(python),
-    "args": ["-IB", str(plugin / "main.py"), "mcp"],
-    "env": {
-        "PATH": str(Path(codex).parent)
-        + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-    },
-    "tool_timeout_sec": 130,
-}
-(plugin / ".mcp.json").write_text(json.dumps({"mcpServers": {"codex_pair": mcp}}))
-subprocess.run([codex, "plugin", "marketplace", "add", str(market)], check=True)
-subprocess.run([codex, "plugin", "add", "codex-pair@codex-pair-local"], check=True)
-print(
-    "Agent Teamwork установлен. Откройте новый чат в папке проекта. Команда для терминала:",
-    base / "pair",
-)
+if target == "codex":
+    mcp = {
+        "command": str(python),
+        "args": ["-IB", str(plugin / "main.py"), "--provider", "codex", "mcp"],
+        "env": {
+            "PATH": str(Path(cli).parent)
+            + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        },
+        "tool_timeout_sec": 130,
+    }
+    (plugin / ".mcp.json").write_text(json.dumps({"mcpServers": {"codex_pair": mcp}}))
+    subprocess.run([cli, "plugin", "marketplace", "add", str(market)], check=True)
+    subprocess.run([cli, "plugin", "add", "codex-pair@codex-pair-local"], check=True)
+elif target == "claude":
+    for path in [".claude-plugin", "plugins/claude"]:
+        shutil.copytree(root / path, market / path, dirs_exist_ok=True)
+    subprocess.run([cli, "plugin", "marketplace", "add", str(market)], check=True)
+    subprocess.run(
+        [cli, "plugin", "install", "agent-teamwork@agent-teamwork"], check=True
+    )
+elif target == "gemini":
+    extension = base / "gemini"
+    extension.mkdir(exist_ok=True)
+    shutil.copy2(root / "gemini-extension.json", extension)
+    subprocess.run([cli, "extensions", "install", str(extension)], check=True)
+print("Agent Teamwork установлен. Откройте Teamwork.command и выберите аккаунт.")

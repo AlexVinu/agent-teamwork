@@ -13,7 +13,7 @@ let s=null,tab=0,busy=false,active=null;
 const platforms={
  codex:['Codex','ChatGPT','Задачи, файлы и автоответы','C'],
  claude:['Claude Code','Claude','Задачи, файлы и автоответы','✳'],
- gemini:['Gemini CLI','Google','Обмен через MCP в активной сессии','✦']
+ gemini:['Gemini CLI','Google','MCP · локальная запись Google, без проверки входа','✦']
 };
 function agentMenu(){
  $('agents').innerHTML=Object.entries(platforms).map(([k,[name]])=>btn('connect',name+(active?.provider===k?' · '+active.id.slice(0,6):''),k,active?.provider===k?'selected':'')).join('');
@@ -79,7 +79,7 @@ function home(folders){
  <form data-op="open"><label for="root">Локальный путь</label><div class="row"><input id="root" name="root" required placeholder="Выберите папку или введите путь">${btn('choose','Выбрать папку…')}</div>
  <label>Как подключиться<select id="mode" name="mode"><option value="owner">Создать команду</option><option value="member">Вступить по приглашению</option><option value="existing">Открыть настроенный проект</option></select></label>
  <label id="nameField">Ваше имя в команде<input name="name" placeholder="Например, alex" pattern="[a-z][a-z0-9_\\x2d]{0,47}"></label>
- <div class="steps" id="hint">Папка будет связана с активным аккаунтом ${platforms[active.provider][1]}. Вложения и автоматические ответы изначально выключены.</div>
+ <div class="steps" id="hint">Папка будет связана с аккаунтом ${platforms[active.provider][1]}. ${active.provider==="gemini"?"Сверьте аккаунт в Gemini CLI. Запись о входе может устареть.":""} Вложения и автоматические ответы изначально выключены.</div>
  <button class="primary">Продолжить →</button></form></section>`;
  $('mode').onchange=()=>{
  $('nameField').hidden=$('mode').value!=='owner';

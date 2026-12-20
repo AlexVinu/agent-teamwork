@@ -65,7 +65,7 @@ async def codex_login():
         async with asyncio.timeout(18):
             await rpc(
                 "initialize",
-                {"clientInfo": {"name": "codex_pair", "version": "0.6.2"}},
+                {"clientInfo": {"name": "codex_pair", "version": "0.7.0"}},
                 1,
             )
             await rpc("initialized", {})
