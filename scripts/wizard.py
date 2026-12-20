@@ -7,8 +7,9 @@ import subprocess
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from socketserver import TCPServer
 
 
 def launch(install, preflight, clients, python, entry, intel):
@@ -41,6 +42,8 @@ def launch(install, preflight, clients, python, entry, intel):
             )
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 4
+
         def log_message(self, *args):
             pass
 
@@ -90,9 +93,10 @@ def launch(install, preflight, clients, python, entry, intel):
                 return self.send_error(409)
             self.respond(json.dumps(state).encode(), "application/json")
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    # HTTPServer performs a blocking reverse DNS lookup even for loopback.
+    with TCPServer(("127.0.0.1", 0), Handler) as server:
         server.timeout = 1
-        host = f"127.0.0.1:{server.server_port}"
+        host = f"127.0.0.1:{server.server_address[1]}"
         origin = "http://" + host
         url = origin + "/#" + token
         print("Оставьте терминал открытым до завершения установки.", flush=True)

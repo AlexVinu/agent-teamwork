@@ -200,6 +200,10 @@ async def main():
 
 
 if __name__ == "__main__":
+    if os.name == "nt":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     os.umask(0o077)
     try:
         asyncio.run(main())

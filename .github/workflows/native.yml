@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: native-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
   test:
+    concurrency:
+      group: verify-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -19,16 +19,16 @@ jobs:
     env:
       PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - name: Validate release files
         run: python scripts/check_public.py
       - name: Install runtime without connecting any client
-        run: python -I scripts/install.py runtime
+        run: python -I -X utf8 scripts/install.py runtime
       - name: Exercise Windows launcher and tests
         if: runner.os == 'Windows'
         shell: pwsh

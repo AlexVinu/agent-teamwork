@@ -10,6 +10,7 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 from . import changes, review
 from .agents import PROVIDERS, Agent
@@ -167,6 +168,8 @@ class Panel:
                         [
                             sys.executable,
                             "-IB",
+                            "-X",
+                            "utf8",
                             str(ENTRY),
                             *(
                                 [
@@ -399,7 +402,12 @@ def server(panel, token):
                     code=400,
                 )
 
-    return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class LoopbackServer(ThreadingHTTPServer):
+        def server_bind(self):
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address
+
+    return LoopbackServer(("127.0.0.1", 0), Handler)
 
 
 def launch():

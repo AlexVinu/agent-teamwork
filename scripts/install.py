@@ -183,6 +183,10 @@ def install(selected, progress=print):
 
 
 def main():
+    if os.name == "nt":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     os.umask(0o077)
     args = sys.argv[1:] or ["codex"]
     if args == ["wizard"]:
