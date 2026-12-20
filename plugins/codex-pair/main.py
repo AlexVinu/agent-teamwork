@@ -74,6 +74,7 @@ def parse():
         cmd.add_argument("text")
         cmd.add_argument("--file")
     sub.add_parser("distribute").add_argument("jobs", type=json.loads)
+    sub.add_parser("progress").add_argument("batch", nargs="?")
     sub.add_parser("read").add_argument("id")
     sub.add_parser("wait").add_argument("id")
     for name in ("status", "inbox", "revoke", "mcp"):

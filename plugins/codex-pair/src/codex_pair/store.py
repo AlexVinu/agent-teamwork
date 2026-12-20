@@ -104,6 +104,7 @@ class Project:
         CREATE TABLE IF NOT EXISTS edits(id TEXT PRIMARY KEY,path TEXT,base TEXT,state TEXT,detail TEXT);
         CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v BLOB);
         CREATE TABLE IF NOT EXISTS q(id TEXT PRIMARY KEY,peer TEXT,side TEXT,kind TEXT,status TEXT,data BLOB,parent TEXT UNIQUE);
+        CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
         CREATE INDEX IF NOT EXISTS pending ON q(side,status,peer,kind);
         """)
 
@@ -398,11 +399,56 @@ class Project:
             for job in jobs:
                 check(
                     isinstance(job, dict)
+                    and isinstance(job.get("text"), str)
+                    and job["text"].strip()
                     and set(job) <= {"text", "area", "to", "file"},
                     "Неверная часть",
                 )
                 result.extend(self.enqueue("task", **job))
-            return result
+            batch = result[0]["id"]
+            self.db.executemany(
+                "INSERT INTO batches VALUES(?,?)",
+                [(batch, item["id"]) for item in result],
+            )
+            return [dict(item, batch=batch) for item in result]
+
+    def progress(self, batch=None):
+        """Keep group metadata local. Fetch full content separately by ID."""
+        if batch is None:
+            rows = self.db.execute("""
+                WITH recent AS (SELECT batch FROM batches WHERE batch=task ORDER BY rowid DESC LIMIT 10)
+                SELECT b.batch,count(*),sum(q.status='answered')
+                FROM batches b JOIN q ON q.id=b.task
+                WHERE b.batch IN (SELECT batch FROM recent)
+                GROUP BY b.batch ORDER BY max(b.rowid) DESC LIMIT 10
+            """)
+            return [
+                {"batch": key, "total": total, "answered": done}
+                for key, total, done in rows
+            ]
+        check(
+            isinstance(batch, str) and MSG_ID.fullmatch(batch), "Неверный номер группы"
+        )
+        team = self.team
+        rows = self.db.execute(
+            """
+            SELECT q.id,q.peer,q.status,a.id FROM batches b
+            JOIN q ON b.task=q.id LEFT JOIN q a ON a.parent=q.id
+            WHERE b.batch=? ORDER BY b.rowid
+        """,
+            (batch,),
+        )
+        parts = [
+            {
+                "id": key,
+                "to": team.get(peer, {}).get("name", peer),
+                "status": state,
+                "answer": answer,
+            }
+            for key, peer, state, answer in rows
+        ]
+        check(parts, "Группа заданий не найдена")
+        return parts
 
     def read(self, key):
         row = self.db.execute(

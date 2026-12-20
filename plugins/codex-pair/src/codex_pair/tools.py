@@ -47,6 +47,12 @@ TOOLS = [
         "Split a shared objective yourself and assign its independent parts atomically.",
         ("jobs",),
     ),
+    tool(
+        "progress",
+        "List recent task groups or check each task and answer ID by batch.",
+        (),
+        ("batch",),
+    ),
     tool("answer", "Answer an incoming task by id.", ("id", "text"), ("file",)),
     tool(
         "inbox",
@@ -102,6 +108,8 @@ async def action(p, op, args):
         return changes.assign(p, **args)
     if op == "status":
         return status(p)
+    if op == "progress":
+        return p.progress(**args)
     if op == "inbox":
         return p.history()
     if op == "read":

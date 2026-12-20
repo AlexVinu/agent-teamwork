@@ -105,6 +105,34 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(a.history()), 2)
         self.assertEqual(len(a.send("message", "shared", to="*")), 2)
 
+    async def test_group_progress(self):
+        a, b = self.a, self.b
+        result = a.distribute([{"text": str(i), "to": "beta"} for i in range(50)])
+        batch = result[0]["batch"]
+        self.assertEqual({item["batch"] for item in result}, {batch})
+        task = a.read(result[0]["id"])
+        self.assertNotIn("batch", task)
+        b.receive(a.code, task)
+        reply = b.send("answer", "ok", parent=task["id"])[0]["id"]
+        a.receive(b.code, b.read(reply))
+        self.assertEqual(
+            await action(a, "progress", {}),
+            [{"batch": batch, "total": 50, "answered": 1}],
+        )
+        parts = await action(a, "progress", {"batch": batch})
+        self.assertEqual([x["id"] for x in parts], [x["id"] for x in result])
+        self.assertEqual(parts[0]["answer"], reply)
+        self.assertIsNone(parts[1]["answer"])
+        with self.assertRaises(ValueError):
+            b.progress(batch)
+        with self.assertRaises(ValueError):
+            a.distribute([{"text": "ok"}, {"text": " "}])
+        self.assertEqual(len(a.progress()), 1)
+        for i in range(11):
+            a.distribute([{"text": str(i)}])
+        self.assertEqual(len(a.progress()), 10)
+        self.assertEqual(a.progress(batch), parts)
+
     async def test_private_and_replay(self):
         a, b, c = self.a, self.b, self.c
         item = a.read(a.send("task", "only beta", to="beta")[0]["id"])
@@ -201,7 +229,7 @@ class Team(unittest.IsolatedAsyncioTestCase):
             b'{"id":1,"method":"tools/list"}\n{"id":2,"method":"tools/call","params":{"name":"pair_status"}}\n'
         )
         items = [json.loads(line)["result"] for line in out.splitlines()]
-        self.assertEqual(len(items[0]["tools"]), 9)
+        self.assertEqual(len(items[0]["tools"]), 10)
         self.assertTrue(items[1]["isError"])
 
     async def test_loopback(self):
