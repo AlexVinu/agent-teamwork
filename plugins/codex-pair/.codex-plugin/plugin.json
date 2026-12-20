@@ -1,6 +1,6 @@
 {
   "name": "codex-pair",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Совместная работа агентов Codex в выбранных проектах. Обмен задачами, сообщениями и файлами.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

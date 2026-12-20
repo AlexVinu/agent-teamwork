@@ -357,6 +357,11 @@ class Team(unittest.IsolatedAsyncioTestCase):
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-IB",
+            "-c",
+            "import runpy,sys; from pathlib import Path; "
+            "sys.argv.pop(0); sys.path.insert(0,str(Path(sys.argv[0]).parent/'src')); "
+            "from codex_pair import account; account.find_client=lambda name:None; "
+            "runpy.run_path(sys.argv[0],run_name='__main__')",
             str(cli),
             "mcp",
             env={**account.child_env(), "PATH": str(self.root)},

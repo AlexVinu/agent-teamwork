@@ -12,12 +12,13 @@ from pathlib import Path
 from socketserver import TCPServer
 
 
-def launch(install, preflight, clients, python, entry, intel):
+def launch(install, preflight, scan, python, entry, intel):
     token = secrets.token_urlsafe(32)
     state = {
         "phase": "ready",
         "message": "",
-        "clients": clients,
+        "clients": scan(),
+        "registered": [],
         "intel": intel,
         "upgrade": entry.is_file(),
     }
@@ -30,13 +31,21 @@ def launch(install, preflight, clients, python, entry, intel):
         print(line, flush=True)
         state.update(message=line)
 
+    def registered(name):
+        state["registered"] = [*state["registered"], name]
+
     def worker(names):
         try:
             if not isinstance(names, dict) or not isinstance(
                 names.get("shortcut"), bool
             ):
                 raise TypeError("Неверные параметры установки")
-            install(names.get("clients"), progress, create_shortcut=names["shortcut"])
+            install(
+                names.get("clients"),
+                progress,
+                create_shortcut=names["shortcut"],
+                registered=registered,
+            )
             state.update(phase="done")
         except (
             TypeError,
@@ -92,7 +101,9 @@ def launch(install, preflight, clients, python, entry, intel):
                 data = json.loads(self.rfile.read(n) or b"null")
             except (ValueError, UnicodeError):
                 return self.send_error(400)
-            if self.path == "/start" and state["phase"] in ("ready", "error"):
+            if self.path == "/scan" and state["phase"] in ("ready", "error"):
+                state.update(clients=scan())
+            elif self.path == "/start" and state["phase"] in ("ready", "error"):
                 state.update(phase="running")
                 threading.Thread(target=worker, args=(data,)).start()
             elif self.path == "/open" and state["phase"] == "done":

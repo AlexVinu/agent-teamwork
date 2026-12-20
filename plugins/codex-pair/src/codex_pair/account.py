@@ -5,22 +5,17 @@ import hashlib
 import hmac
 import json
 import os
-import shutil
 import tempfile
 from pathlib import Path
 
+from .discovery import find_client
+
 
 def executable(name):
-    if os.name != "nt":
-        return name
-    # Search only absolute PATH entries, never the active project.
-    for folder in os.get_exec_path():
-        if os.path.isabs(folder):
-            for suffix in (".exe", ".cmd"):
-                candidate = os.path.join(folder, name + suffix)
-                if shutil.which(candidate):
-                    return candidate
-    raise FileNotFoundError(name)
+    command = find_client(name)
+    if not command:
+        raise FileNotFoundError(name)
+    return command
 
 
 def child_env():
@@ -93,7 +88,7 @@ async def codex_login():
         async with asyncio.timeout(18):
             await rpc(
                 "initialize",
-                {"clientInfo": {"name": "codex_pair", "version": "0.8.0"}},
+                {"clientInfo": {"name": "codex_pair", "version": "0.8.1"}},
                 1,
             )
             await rpc("initialized", {})

@@ -28,7 +28,7 @@ class Install(unittest.TestCase):
                 args=(
                     install,
                     lambda: None,
-                    {"codex": True},
+                    lambda: {"codex": True},
                     "python",
                     Path("main.py"),
                     False,
@@ -61,6 +61,7 @@ class Install(unittest.TestCase):
                     post(*args)
                 self.assertIn(caught.exception.code, (403, 409))
                 caught.exception.close()
+            self.assertEqual(post("/scan"), "ready")
             install.assert_not_called()
             post("/start")
             for _ in range(20):
@@ -73,6 +74,38 @@ class Install(unittest.TestCase):
             self.assertEqual(install.call_args.args[0], ["codex"])
             self.assertTrue(install.call_args.kwargs["create_shortcut"])
             self.assertEqual(run.call_args.args[0][-1], "ui")
+
+    def test_discovery_without_path(self):
+        from codex_pair.discovery import find_client
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("os.get_exec_path", return_value=["."]),
+            patch.dict("os.environ", {"APPDATA": tmp}),
+        ):
+            home = Path(tmp)
+            for system, name, relative in [
+                ("win32", "gemini", "npm/gemini.cmd"),
+                ("darwin", "codex", "Applications/Codex.app/Contents/Resources/codex"),
+                ("linux", "claude", ".local/bin/claude"),
+            ]:
+                path = home / relative
+                path.parent.mkdir(parents=True)
+                path.touch(mode=0o700)
+                with (
+                    patch("os.access", return_value=True),
+                    patch.object(
+                        Path,
+                        "is_file",
+                        autospec=True,
+                        side_effect=lambda value, expected=path: value == expected,
+                    ),
+                ):
+                    self.assertEqual(
+                        find_client(name, home=home, system=system), str(path)
+                    )
+            with self.assertRaises(ValueError):
+                find_client("../client")
 
     def test_clients(self):
         for system, arch in [
@@ -113,6 +146,14 @@ class Install(unittest.TestCase):
                     install(["codex", "claude", "gemini"], Mock())
                     commands = [call.args[0] for call in run.call_args_list]
                     self.assertIn("--require-hashes", commands[0])
+                    self.assertEqual(
+                        commands[-5][1:],
+                        ["plugin", "marketplace", "add", str(app["market"])],
+                    )
+                    self.assertEqual(
+                        commands[-4][1:],
+                        ["plugin", "add", "codex-pair@codex-pair-local"],
+                    )
                     self.assertEqual(
                         any("intel.py" in str(cmd) for cmd in commands), app["intel"]
                     )

@@ -47,16 +47,13 @@ def preflight():
         raise ValueError("Нужны Rust 1.91+, Xcode Command Line Tools и OpenSSL 3")
 
 
-def find_client(name):
-    if windows and os.name == "nt":
-        for folder in os.get_exec_path():
-            if os.path.isabs(folder):
-                for ext in (".exe", ".cmd"):
-                    path = Path(folder) / (name + ext)
-                    if path.is_file():
-                        return str(path)
-        return None
-    return shutil.which(name)
+find_client = runpy.run_path(
+    str(root / "plugins/codex-pair/src/codex_pair/discovery.py")
+)["find_client"]
+
+
+def scan():
+    return {name: bool(find_client(name)) for name in clients}
 
 
 def register(target, cli):
@@ -151,7 +148,7 @@ def shortcut():
     return dest
 
 
-def install(selected, progress=print, *, create_shortcut=False):
+def install(selected, progress=print, *, create_shortcut=False, registered=None):
     preflight()
     if (
         not isinstance(selected, list)
@@ -216,6 +213,8 @@ def install(selected, progress=print, *, create_shortcut=False):
     for target, cli in paths.items():
         progress("Регистрация " + target + ". Проверьте запросы в терминале")
         register(target, cli)
+        if registered is not None:
+            registered(target)
     if create_shortcut:
         try:
             shortcut()
@@ -238,7 +237,7 @@ def main():
         wizard["launch"](
             install,
             preflight,
-            {name: bool(find_client(name)) for name in clients},
+            scan,
             python,
             plugin / "main.py",
             intel,
