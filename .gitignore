@@ -43,3 +43,6 @@
 !/Teamwork.cmd
 !/pair.cmd
 !/scripts/setup.html
+!/.github/
+!/.github/workflows/
+!/.github/workflows/native.yml
