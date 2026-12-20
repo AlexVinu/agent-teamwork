@@ -75,6 +75,49 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(len(self.call("remove", key=b["public_id"])["team"]), 1)
         self.assertEqual(len(self.call("forget", "work")), 1)
 
+    def test_two_agents_in_one_folder(self):
+        # Use the actual project path resolver rather than the single-agent fixture.
+        workspace = dashboard.Workspace(self.root / "profiles")
+        self.addCleanup(workspace.close)
+        root = str(self.root)
+
+        def request(op, **data):
+            return asyncio.run(workspace.call(dict(op=op, root=root, **data)))
+
+        with (
+            patch.object(dashboard, "Project", Project),
+            patch(
+                "codex_pair.agents.login", AsyncMock(return_value="test@localhost")
+            ) as login,
+        ):
+            first = request("connect", provider="codex")["id"]
+            owner = request("open", agent=first, mode="owner", name="first")
+            second = request("connect", provider="claude")["id"]
+            self.assertNotEqual(first, second)
+            self.assertEqual(request("list", agent=second), [])
+            member = request("open", agent=second, mode="member")
+            invited = request(
+                "invite",
+                agent=first,
+                name="second",
+                key=member["public_id"],
+                role="worker",
+                manager=None,
+                areas=[],
+            )
+            joined = request(
+                "join",
+                agent=second,
+                invite=json.dumps(invited["invite"]),
+                owner=owner["public_id"],
+            )
+            self.assertEqual(len(joined["team"]), 2)
+            self.assertNotEqual(owner["public_id"], joined["public_id"])
+            login.return_value = "different@localhost"
+            with self.assertRaises(ValueError):
+                request("status", agent=first)
+            self.assertEqual(request("connect", provider="codex")["folders"], [])
+
     def test_http(self):
         token = secrets.token_urlsafe(32)
         with dashboard.server(self.panel, token) as srv:

@@ -56,3 +56,12 @@ fieldset textarea{margin-bottom:10px}
 fieldset .row input{flex:1 1 190px}
 details{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;overflow-wrap:anywhere}
 summary{cursor:pointer;color:var(--green);font-weight:550}
+
+.providers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr));gap:16px}
+.provider{display:flex;flex-direction:column;align-items:flex-start;min-height:240px;padding:20px}
+.provider>span{display:grid;place-items:center;width:44px;height:44px;border-radius:14px;background:#d9f3e7;color:#07563e;font-size:25px;font-weight:650;margin-bottom:16px}
+.provider.claude>span{background:#ffeadf;color:#a3431a}
+.provider.gemini>span{background:#e8eaff;color:#454bbb}
+.provider button{margin-top:auto;width:100%}
+#agents{margin-bottom:20px}
+#agents .selected{box-shadow:inset 3px 0 #88efc1}

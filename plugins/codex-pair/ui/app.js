@@ -9,7 +9,23 @@ const rows=t=>t.split('\n').map(s=>s.trim()).filter(Boolean);
 const opt=(k,v,chosen)=>`<option value="${h(k)}" ${k===chosen?'selected':''}>${h(v)}</option>`;
 const btn=(a,t,k='',cls='')=>`<button type="button" class="${cls}" data-action="${a}" data-key="${h(k)}">${h(t)}</button>`;
 const choice=(name,key,label,checked)=>`<label><input type="checkbox" name="${name}" value="${h(key)}" ${checked?'checked':''}> ${h(label)}</label>`;
-let s=null,tab=0,busy=false;
+let s=null,tab=0,busy=false,active=null;
+const platforms={
+ codex:['Codex','ChatGPT','Задачи, файлы и автоответы','C'],
+ claude:['Claude Code','Claude','Задачи, файлы и автоответы','✳'],
+ gemini:['Gemini CLI','Google','Обмен через MCP в активной сессии','✦']
+};
+function agentMenu(){
+ $('agents').innerHTML=Object.entries(platforms).map(([k,[name]])=>btn('connect',name+(active?.provider===k?' · '+active.id.slice(0,6):''),k,active?.provider===k?'selected':'')).join('');
+ $('new').hidden=!active;
+}
+function welcome(){
+ agentMenu();
+ $('title').textContent='Выберите агента';
+ $('subtitle').textContent='Каждый аккаунт подключается к проекту со своими правами и очередью заданий.';
+ $('view').innerHTML='<div class="providers">'+Object.entries(platforms).map(([k,[name,provider,features,icon]])=>
+ `<section class="provider ${k}"><span aria-hidden="true">${icon}</span><h2>${name}</h2><p>Аккаунт ${provider}</p><p>${features}</p>${btn('connect','Подключить →',k,'primary')}</section>`).join('')+'</div><div class="steps"><h3>Два агента на одном Mac</h3><p>Войдите в каждый клиент через его терминал. У первого агента создайте команду, затем переключитесь на второго и выберите ту же папку для вступления. Переключение сохраняет запущенные подключения.</p></div>';
+}
 const team=()=>Object.entries(s.team);
 const peers=()=>team().filter(([k])=>k!==s.public_id);
 const admin=()=>s.invite.owner===s.public_id;
@@ -25,10 +41,11 @@ async function run(op,data={}){
  if(busy)return;
  busy=true;notice('Выполняется…');
  try{
-  const res=await fetch('/api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({root:s?.project,op,...data})});
+  const res=await fetch('/api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({root:s?.project,agent:active?.id,op,...data})});
   const obj=await res.json();
   if(!res.ok)throw Error(obj.error);
   notice();
+  if(op==='connect'){active=obj;agentMenu();home(obj.folders);return}
   if(op==='choose'){if(obj)$('root').value=obj;return}
   if(op==='list'||op==='forget'){home(obj);return}
   if(op==='review'){
@@ -55,14 +72,14 @@ function sidebar(folders){
  [...$('projects').children].forEach(b=>b.title=b.dataset.key);
 }
 function home(folders){
- s=null;sidebar(folders);$('refresh').hidden=true;$('title').textContent='Подключение проекта';
+ s=null;sidebar(folders);$('refresh').hidden=true;$('title').textContent=platforms[active.provider][0]+' · Подключение проекта';
  $('subtitle').textContent='У каждого проекта свой ключ, состав команды и правила доступа.';
  $('tabs').innerHTML='';
- $('view').innerHTML=`<section class="intro"><h2>Папка на этом Mac</h2><p>Откройте корень проекта, с которым будет работать Codex.</p>
+ $('view').innerHTML=`<section class="intro"><h2>Папка на этом Mac</h2><p>Откройте корень проекта, с которым будет работать выбранный агент.</p>
  <form data-op="open"><label for="root">Локальный путь</label><div class="row"><input id="root" name="root" required placeholder="Выберите папку или введите путь">${btn('choose','Выбрать папку…')}</div>
  <label>Как подключиться<select id="mode" name="mode"><option value="owner">Создать команду</option><option value="member">Вступить по приглашению</option><option value="existing">Открыть настроенный проект</option></select></label>
  <label id="nameField">Ваше имя в команде<input name="name" placeholder="Например, alex" pattern="[a-z][a-z0-9_\\x2d]{0,47}"></label>
- <div class="steps" id="hint">Плагин свяжет эту папку с текущим профилем Codex CLI. Вложения и автоматические ответы изначально выключены.</div>
+ <div class="steps" id="hint">Папка будет связана с активным аккаунтом ${platforms[active.provider][1]}. Вложения и автоматические ответы изначально выключены.</div>
  <button class="primary">Продолжить →</button></form></section>`;
  $('mode').onchange=()=>{
  $('nameField').hidden=$('mode').value!=='owner';
@@ -71,7 +88,7 @@ function home(folders){
 }
 function render(){
  sidebar(s.folders);$('refresh').hidden=false;
- $('title').textContent=s.project.split('/').pop();$('subtitle').textContent=s.project;
+ $('title').textContent=s.project.split('/').pop();$('subtitle').textContent=platforms[active.provider][0]+' · '+active.id.slice(0,8)+' · '+s.project;
  $('tabs').innerHTML=names.map((n,i)=>btn('tab',n,i,i===tab?'selected':'')).join('');
  $('view').innerHTML=[members,network,policy,tasks,git][tab]();
 }
@@ -103,9 +120,10 @@ function share(){
  <textarea readonly rows="6" id="json">${h(JSON.stringify(s.invite))}</textarea><div class="row">${btn('shareCopy','Копировать приглашение','','primary')}${btn('copy','Ключ владельца',s.invite.owner)}</div>`)
 }
 function network(){
+ const auto=s.provider==='gemini'?'<input type="hidden" name="count" value="0"><p>Gemini отвечает через MCP в активной сессии. Автоответы недоступны.</p>':'<label>Лимит автозадач за запуск<input name="count" type="number" min="0" max="100" value="0" required></label><p>Ноль оставляет ручные ответы. Автоответы расходуют лимит активного аккаунта, включая ожидающие задачи.</p>';
  return `<section><h2>${s.worker?'Связь работает':s.running?'Запуск связи':'Подключение через интернет'}</h2><p>Поиск по ключу через iroh. При недоступности прямого канала используется зашифрованная ретрансляция. Службам видны сетевые метаданные.</p>
  ${s.worker?'Последний маршрут · '+h(s.worker.last_path)+' · Осталось автозадач: '+h(s.worker.remaining)+(s.worker.presence?' · Проверка связи включена':''):''}
- ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start">'+choice('presence','yes','Проверять доступность разрешённых участников',false)+'<p>Обе стороны должны включить проверку. Периодические запросы показывают время подключения и влияют на автоподбор.</p><label>Лимит автозадач за запуск<input name="count" type="number" min="0" max="100" value="0" required></label><p>Ноль оставляет ручные ответы. Автоответы используют лимит подписки для доверенных отправителей, включая ожидающие задачи.</p><button class="primary">Запустить связь</button></form>'}</section>
+ ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start">'+choice('presence','yes','Проверять доступность разрешённых участников',false)+'<p>Обе стороны должны включить проверку. Периодические запросы показывают время подключения и влияют на автоподбор.</p>'+auto+'<button class="primary">Запустить связь</button></form>'}</section>
  <section><h2>Убрать из панели</h2><p>Останавливает местный процесс панели. Ключи и история остаются на Mac.</p>${btn('forget','Убрать проект','','danger')}</section>`;
 }
 function sendFiles(){
@@ -206,6 +224,7 @@ $('refresh').onclick=()=>run('status');
 document.addEventListener('click',async e=>{
  const b=e.target.closest('[data-action]');if(!b||busy)return;
  const {key:k,action:a}=b.dataset;
+ if(a==='connect')return run('connect',{provider:k});
  if(a==='tab'){tab=Number(k);render();notice();return}
  if(a==='open')return run('open',{root:k,mode:'existing'});
  if(a==='batch')return batchEditor();
@@ -272,4 +291,4 @@ document.addEventListener('submit',e=>{
  }
  return run(op,d);
 });
-run('list');
+welcome();

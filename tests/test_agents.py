@@ -19,9 +19,7 @@ class Accounts(unittest.IsolatedAsyncioTestCase):
         self.home = self.root / "data"
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        fake = patch.object(
-            agents, "login", AsyncMock(return_value="one@localhost")
-        )
+        fake = patch.object(agents, "login", AsyncMock(return_value="one@localhost"))
         self.login = fake.start()
         self.addCleanup(fake.stop)
 

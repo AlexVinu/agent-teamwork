@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import changes, review
+from .agents import PROVIDERS, Agent
 from .store import Project, check
 from .tools import action, status
 
@@ -19,7 +20,8 @@ ENTRY = UI.parent / "main.py"
 
 
 class Panel:
-    def __init__(self, home=None):
+    def __init__(self, home=None, agent=None):
+        self.agent = agent
         self.home = home or Path.home() / ".local/share/codex-teamwork"
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.index = self.home / "folders.json"
@@ -72,7 +74,7 @@ class Panel:
             self.stop(root)
             self.forget(root)
             return self.folders()
-        p = Project(root)
+        p = Project(root, agent=self.agent) if self.agent else Project(root)
         try:
             if op == "open":
                 if not p.config.exists():
@@ -125,6 +127,7 @@ class Panel:
                     "Связь уже запущена",
                 )
                 count = int(d["count"])
+                check(not count or p.provider != "gemini", "Gemini работает через MCP")
                 check(0 <= count <= 100, "Лимит 0–100")
                 self.jobs[root] = await asyncio.to_thread(
                     subprocess.Popen,
@@ -132,6 +135,16 @@ class Panel:
                         sys.executable,
                         "-IB",
                         str(ENTRY),
+                        *(
+                            [
+                                "--provider",
+                                self.agent.provider,
+                                "--agent-id",
+                                self.agent.id,
+                            ]
+                            if self.agent
+                            else []
+                        ),
                         "--project",
                         root,
                         "run",
@@ -183,6 +196,56 @@ class Panel:
 
     def running(self, root):
         return root in self.jobs and self.jobs[root].poll() is None
+
+
+class Workspace:
+    """One dashboard, one independent controller per signed-in provider account."""
+
+    def __init__(self, base=None):
+        self.base = base
+        self.panels = {}
+        self.lock = threading.Lock()
+
+    async def call(self, d):
+        if d["op"] == "connect":
+            provider = d["provider"]
+            check(provider in PROVIDERS, "Неизвестный агент")
+            try:
+                agent = await Agent.connect(provider, self.base)
+            except FileNotFoundError as e:
+                raise ValueError(
+                    "Клиент не найден. Установите его и войдите в аккаунт."
+                ) from e
+            if agent.id not in self.panels:
+                panel = Panel(agent.home, agent)
+                legacy = agent.base / "folders.json"
+                if (
+                    provider == "codex"
+                    and legacy.is_file()
+                    and not panel.index.exists()
+                ):
+                    roots = []
+                    for path in json.loads(legacy.read_text()):
+                        root = Path(path)
+                        if root.is_dir() and agent.owns(agent.state(root)):
+                            roots.append(path)
+                    panel.remember(roots)
+                self.panels[agent.id] = panel
+            return {
+                "id": agent.id,
+                "provider": provider,
+                "folders": self.panels[agent.id].folders(),
+            }
+        panel = self.panels.get(d.get("agent"))
+        check(panel, "Выберите аккаунт агента")
+        if d["op"] == "list":
+            await panel.agent.identity(b"panel")
+        return await panel.call(d)
+
+    def close(self):
+        for panel in self.panels.values():
+            for root in list(panel.jobs):
+                panel.stop(root)
 
 
 def server(panel, token):
@@ -247,7 +310,7 @@ def server(panel, token):
 
 
 def launch():
-    panel = Panel()
+    panel = Workspace()
     token = secrets.token_urlsafe(32)
     with server(panel, token) as srv:
         url = f"http://127.0.0.1:{srv.server_port}/#{token}"
@@ -257,5 +320,4 @@ def launch():
         try:
             srv.serve_forever()
         finally:
-            for root in list(panel.jobs):
-                panel.stop(root)
+            panel.close()
