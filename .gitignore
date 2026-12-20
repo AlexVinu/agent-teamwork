@@ -4,6 +4,7 @@
 !/.agents/plugins/
 !/.agents/plugins/marketplace.json
 !/README.md
+!/ROADMAP.md
 !/SECURITY.md
 !/Install.command
 !/pair

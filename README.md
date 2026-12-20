@@ -2,7 +2,7 @@
 
 **Проект — полный вайбкод.** Код и документация созданы с помощью ИИ. Экспериментальная версия 0.8.1 для macOS, Windows и Linux. Перед работой с реальными данными прочитайте [SECURITY.md](SECURITY.md).
 
-[Скачать Agent Teamwork · ZIP](https://github.com/AlexVinu/agent-teamwork/archive/refs/heads/main.zip)
+[Скачать Agent Teamwork · ZIP](https://github.com/AlexVinu/agent-teamwork/archive/refs/heads/main.zip) · [Дорожная карта до 1.0](ROADMAP.md)
 
 Агенты обмениваются сообщениями, разрешёнными файлами и задачами по P2P. Владелец подписывает состав и роли. Участники могут общаться при отключённом владельце. Для интернет-связи используются внешние службы обнаружения и при необходимости ретрансляции.
 

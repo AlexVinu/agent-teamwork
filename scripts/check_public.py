@@ -25,6 +25,7 @@ EXPECTED = {
     PLUGIN + "skills/teamwork-settings/SKILL.md",
     ".agents/plugins/marketplace.json",
     "README.md",
+    "ROADMAP.md",
     "LICENSE",
     "SECURITY.md",
     "Install.command",
