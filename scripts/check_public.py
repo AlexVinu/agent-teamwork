@@ -19,6 +19,7 @@ EXPECTED = {
     PLUGIN + "ui/app.css",
     PLUGIN + "ui/app.js",
     "tests/test_panel.py",
+    "tests/test_agents.py",
     "pair",
     "requirements.txt",
     "scripts/install.py",
@@ -27,6 +28,7 @@ EXPECTED = {
     "tests/test_git.py",
     PLUGIN + "src/codex_pair/changes.py",
     PLUGIN + "src/codex_pair/review.py",
+    PLUGIN + "src/codex_pair/agents.py",
 }
 EXPECTED.update(
     PLUGIN + path

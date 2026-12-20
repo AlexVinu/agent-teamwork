@@ -308,7 +308,14 @@ class Team(unittest.IsolatedAsyncioTestCase):
     async def test_mcp(self):
         cli = Path(__file__).resolve().parents[1] / "plugins/codex-pair/main.py"
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-IB", str(cli), "mcp", cwd=self.root, stdin=-1, stdout=-1
+            sys.executable,
+            "-IB",
+            str(cli),
+            "mcp",
+            env={"PATH": str(self.root)},
+            cwd=self.root,
+            stdin=-1,
+            stdout=-1,
         )
         out, _ = await proc.communicate(
             b'{"id":1,"method":"tools/list"}\n{"id":2,"method":"tools/call","params":{"name":"pair_status"}}\n'

@@ -27,6 +27,11 @@ def child_env():
 
 
 async def identity(salt):
+    email = await codex_login()
+    return hmac.new(salt, email.encode(), hashlib.sha256).hexdigest()
+
+
+async def codex_login():
     """Match the signed-in CLI profile locally. Never expose an email or token."""
     proc = await asyncio.create_subprocess_exec(
         "codex",
@@ -69,7 +74,7 @@ async def identity(salt):
             email = (account.get("email") or "").strip().lower()
             if account.get("type") != "chatgpt" or not email:
                 raise RuntimeError("Нужен вход через ChatGPT в Codex CLI.")
-            return hmac.new(salt, email.encode(), hashlib.sha256).hexdigest()
+            return email
     finally:
         if proc.returncode is None:
             try:
@@ -83,7 +88,7 @@ async def identity(salt):
             await proc.wait()
 
 
-async def solve(task):
+def prompt_for(task):
     """Run a fresh read-only CLI session on explicitly submitted text only."""
     data = {k: task[k] for k in ("text", "file") if k in task}
     prompt = (
@@ -103,6 +108,11 @@ async def solve(task):
             "Если выполнить задачу нельзя, верни {}. Вход: "
             + json.dumps(data, ensure_ascii=False)
         )
+    return prompt
+
+
+async def solve(task):
+    prompt = prompt_for(task)
     with tempfile.TemporaryDirectory(prefix="codex-pair-") as tmp:
         result = Path(tmp) / "answer.txt"
         args = [

@@ -27,11 +27,19 @@ def secret_check(body):
 
 
 class Project:
-    def __init__(self, root, state=None):
+    def __init__(self, root, state=None, *, agent=None):
         self.root = Path(root).resolve(strict=True)
-        self.state = state or project_dir(self.root)
+        self.agent = agent
+        self.provider = agent.provider if agent else "codex"
+        self.state = state or (
+            agent.state(self.root) if agent else project_dir(self.root)
+        )
         self.config = self.state / "profile.json"
         self.db = None
+
+    async def identity(self, secret):
+        identify = self.agent.identity if self.agent else account.identity
+        return await identify(secret)
 
     async def create(self, name=None, backup=None, password=None):
         check(
@@ -40,10 +48,11 @@ class Project:
         )
         if backup is not None:
             profile, doc = unwrap(backup, password)
+            check(profile.get("provider", "codex") == self.provider, "Другой провайдер")
             check(
                 hmac.compare_digest(
                     profile["account"],
-                    await account.identity(bytes.fromhex(profile["secret"])),
+                    await self.identity(bytes.fromhex(profile["secret"])),
                 ),
                 "Другой аккаунт",
             )
@@ -52,7 +61,8 @@ class Project:
             key = iroh.SecretKey.generate()
             profile = {
                 "secret": key.to_bytes().hex(),
-                "account": await account.identity(key.to_bytes()),
+                "provider": self.provider,
+                "account": await self.identity(key.to_bytes()),
             }
             doc = None
             if name:
@@ -89,9 +99,10 @@ class Project:
             "Нужны права 700/600",
         )
         profile = json.loads(self.config.read_bytes())
+        check(profile.get("provider", "codex") == self.provider, "Другой провайдер")
         raw = bytes.fromhex(profile["secret"])
         check(
-            hmac.compare_digest(await account.identity(raw), profile["account"]),
+            hmac.compare_digest(await self.identity(raw), profile["account"]),
             "Сменился аккаунт Codex",
         )
         if self.db:

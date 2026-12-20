@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from codex_pair import changes, review
+from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, private_file, wrap
 from codex_pair.store import Project, check
@@ -20,6 +21,8 @@ from codex_pair.tools import action, serve
 
 def parse():
     cli = argparse.ArgumentParser(description="Agent Teamwork")
+    cli.add_argument("--provider", choices=PROVIDERS, default="codex")
+    cli.add_argument("--agent-id", help=argparse.SUPPRESS)
     cli.add_argument("--project", type=Path, default=Path.cwd())
     sub = cli.add_subparsers(dest="op", required=True)
     sub.add_parser("ui")
@@ -98,13 +101,17 @@ async def main():
     args = parse()
     root = args.pop("project").resolve(strict=True)
     op = args.pop("op")
+    provider = args.pop("provider")
+    expected = args.pop("agent_id")
     if op == "ui":
         from codex_pair.dashboard import launch
 
         return launch()
     if op == "mcp":
-        return await serve(root)
-    p = Project(root)
+        return await serve(root, provider)
+    agent = await Agent.connect(provider)
+    check(not expected or expected == agent.id, "Сменился аккаунт")
+    p = Project(root, agent=agent)
     try:
         if op == "init":
             await p.create(args["owner"])

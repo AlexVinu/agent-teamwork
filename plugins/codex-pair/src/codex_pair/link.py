@@ -55,6 +55,10 @@ class Link:
             await self.p.verify()
 
     async def start(self, *, internet=False, listen=None, routes=None, presence=False):
+        check(
+            not self.left or self.p.provider != "gemini",
+            "Gemini поддерживает только ответы через MCP",
+        )
         await self.verify()
         check(self.p.code in self.p.team, "Нужно приглашение")
         self.lock = (self.p.state / "active.lock").open("a")
@@ -285,7 +289,8 @@ class Link:
                 continue
             self.left -= 1
             try:
-                answer = await account.solve(item)
+                solve = self.p.agent.solve if self.p.agent else account.solve
+                answer = await solve(item)
                 await self.verify()
                 check(self.permitted(item), "Доступ изменился")
                 self.p.send("answer", answer, parent=item["id"])

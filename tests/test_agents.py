@@ -1,0 +1,120 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from codex_pair import account, agents
+from codex_pair.agents import Agent
+from codex_pair.files import project_dir
+from codex_pair.membership import wrap
+from codex_pair.store import Project
+
+
+class Accounts(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "data"
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        fake = patch.object(
+            agents, "login", AsyncMock(return_value="one@localhost")
+        )
+        self.login = fake.start()
+        self.addCleanup(fake.stop)
+
+    def project(self, agent):
+        p = Project(self.repo, agent=agent)
+        self.addCleanup(lambda: p.db and p.db.close())
+        return p
+
+    async def test_same_folder_independent_accounts(self):
+        a, b = [
+            self.project(await Agent.connect(k, self.home)) for k in ("codex", "claude")
+        ]
+        await a.create("alex")
+        await b.create()
+        self.assertNotEqual(a.state, b.state)
+        self.assertNotEqual(a.code, b.code)
+        a.edit(
+            b.code, {"name": "astra", "role": "worker", "areas": [], "manager": None}
+        )
+        b.adopt(a.doc, a.code)
+        job = a.send("task", "check")[0]
+        self.assertFalse(b.history())
+        b.receive(a.code, a.read(job["id"]))
+        reply = b.send("answer", "done", parent=job["id"])[0]
+        a.receive(b.code, b.read(reply["id"]))
+        self.assertEqual((await a.wait(job["id"], 0))["text"], "done")
+        a.configure(["message"], [], [])
+        self.assertIn("task", b.policy["types"])
+        self.assertNotIn("one@localhost", a.config.read_text())
+        self.assertEqual(a.agent.id, (await Agent.connect("codex", self.home)).id)
+        self.login.return_value = "two@localhost"
+        with self.assertRaises(ValueError):
+            await a.verify()
+        c = self.project(await Agent.connect("codex", self.home))
+        await c.create()
+        self.assertFalse(c.history())
+        self.assertNotEqual(a.state, c.state)
+
+    async def test_legacy_and_backup(self):
+        state = self.home / "projects" / project_dir(self.repo).name
+        old = Project(self.repo, state)
+        with patch.object(account, "codex_login", self.login):
+            await old.create("alex")
+        old.db.close()
+        profile = json.loads(old.config.read_bytes())
+        del profile["provider"]
+        old.config.write_text(json.dumps(profile))
+        p = self.project(await Agent.connect("codex", self.home))
+        await p.verify()
+        self.assertEqual(p.code, old.code)
+        password = "demo local profile only"
+        archive = wrap(profile, p.doc, password)
+        with self.assertRaises(ValueError):
+            await self.project(await Agent.connect("claude", self.home)).create(
+                backup=archive, password=password
+            )
+        restored = self.project(await Agent.connect("codex", self.root / "another"))
+        await restored.create(backup=archive, password=password)
+        self.assertEqual(restored.code, p.code)
+
+
+class Providers(unittest.IsolatedAsyncioTestCase):
+    async def test_claude(self):
+        with patch.object(agents, "claude_cli", AsyncMock()) as cli:
+            cli.return_value = json.dumps(
+                {
+                    "loggedIn": True,
+                    "authMethod": "claude.ai",
+                    "email": "Alex@Localhost",
+                }
+            )
+            self.assertEqual(await agents.login("claude"), "alex@localhost")
+            cli.return_value = '{"loggedIn": true, "authMethod":"api_key"}'
+            with self.assertRaises(ValueError):
+                await agents.login("claude")
+            cli.return_value = "ok"
+            with tempfile.TemporaryDirectory() as tmp:
+                agent = Agent("claude", "test", Path(tmp))
+                self.assertEqual(await agent.solve({"text": "test"}), "ok")
+            args, prompt = cli.call_args.args
+            self.assertEqual(args[args.index("--tools") + 1], "")
+            self.assertIn("--strict-mcp-config", args)
+            self.assertIn("test", prompt)
+
+    async def test_gemini_metadata(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+        ):
+            path = Path(tmp) / ".gemini/google_accounts.json"
+            path.parent.mkdir()
+            path.write_text('{"active":"Alex@Localhost"}')
+            self.assertEqual(await agents.login("gemini"), "alex@localhost")
+            path.write_text('{"active":null}')
+            with self.assertRaises(ValueError):
+                await agents.login("gemini")

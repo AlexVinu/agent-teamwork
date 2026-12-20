@@ -5,6 +5,7 @@ import json
 import sys
 
 from . import changes, review
+from .agents import Agent
 from .store import Project, check
 
 
@@ -91,6 +92,7 @@ def status(p):
     return {
         "git": p.get("git", {"mode": "off"}),
         "project": str(p.root),
+        "provider": p.provider,
         "public_id": p.code,
         "team": p.doc.get("members", {}),
         "revision": p.doc.get("revision"),
@@ -131,7 +133,8 @@ async def action(p, op, args):
     )
 
 
-async def serve(root):
+async def serve(root, provider="codex"):
+    agent = None
     while line := await asyncio.to_thread(sys.stdin.buffer.readline):
         msg = {}
         try:
@@ -152,8 +155,11 @@ async def serve(root):
             elif method == "tools/list":
                 result = {"tools": TOOLS}
             elif method == "tools/call":
-                p = Project(root)
+                p = None
                 try:
+                    if agent is None:
+                        agent = await Agent.connect(provider)
+                    p = Project(root, agent=agent)
                     await p.verify()
                     params = msg["params"]
                     check(
@@ -177,7 +183,7 @@ async def serve(root):
                         "content": [{"type": "text", "text": str(e)[:250]}],
                     }
                 finally:
-                    if p.db:
+                    if p and p.db:
                         p.db.close()
             else:
                 print(
