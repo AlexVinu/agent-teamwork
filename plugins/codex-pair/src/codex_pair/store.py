@@ -107,6 +107,20 @@ class Project:
         CREATE TABLE IF NOT EXISTS q(id TEXT PRIMARY KEY,peer TEXT,side TEXT,kind TEXT,status TEXT,data BLOB,parent TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
         CREATE TABLE IF NOT EXISTS fallback(task TEXT PRIMARY KEY,original TEXT,active INTEGER);
+        CREATE TRIGGER IF NOT EXISTS stop_edit AFTER UPDATE OF status ON q
+        WHEN NEW.side='out' AND NEW.kind='task' AND NEW.status IN ('cancelled','revoked','rejected')
+        BEGIN
+            UPDATE edits SET state='cancelled',detail=NEW.status WHERE id=NEW.id AND state='pending';
+        END;
+        CREATE TRIGGER IF NOT EXISTS stop_delivery AFTER UPDATE OF state ON edits
+        WHEN NEW.state IN ('cancelled','released')
+        BEGIN
+            UPDATE q SET status='cancelled' WHERE id=NEW.id AND side='out' AND status='queued';
+        END;
+        UPDATE q SET status='cancelled' WHERE side='out' AND status='queued'
+            AND id IN (SELECT id FROM edits WHERE state IN ('cancelled','released'));
+        UPDATE edits SET state='cancelled' WHERE state='pending'
+            AND id IN (SELECT id FROM q WHERE status IN ('cancelled','revoked','rejected'));
         CREATE INDEX IF NOT EXISTS pending ON q(side,status,peer,kind);
         """)
 

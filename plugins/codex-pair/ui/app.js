@@ -171,6 +171,7 @@ function git(){
  if(!admin())return '<section>Эталон Git и автономные изменения доступны владельцу проекта.</section>';
  return `<section><h2>Эталон владельца</h2><p>${s.git.base?h(s.git.branch)+' · '+h(s.git.base):'После включения плагин зафиксирует текущую ветку и HEAD.'}</p>
  <form data-op="reference"><label>Действие после ответа<select name="mode">${Object.entries({off:'Выключено',commit:'Коммит в отдельной локальной ветке',pr:'Отправить ветку и открыть черновик PR'}).map(([k,v])=>opt(k,v,s.git.mode)).join('')}</select></label>
+ <label>Репозиторий GitHub для режима PR<input name="repo" value="${h(s.git.repo||'')}" placeholder="owner/repository"></label>
  <label>Файлы для правок</label>${sendFiles().map(f=>choice('files',f,f,s.git.files?.includes(f))).join('')||'<p>Сначала добавьте файлы в разрешениях проекта.</p>'}
  <p>Сохранение отменяет ожидающие правки. Для PR нужны GitHub origin и авторизованный gh. Отправка может запустить GitHub Actions.</p>
  <button class="primary">Сохранить режим и эталон</button></form></section>
@@ -226,7 +227,8 @@ document.addEventListener('submit',e=>{
  if(op==='invite'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
  if(op==='reference'){
   d.files=f.getAll('files');
-  if(!confirm(d.mode==='pr'?'Разрешить автоматический push и черновики PR на GitHub для выбранных файлов?':'Заменить режим и отменить ожидающие правки?'))return;
+  if(d.mode==='pr'&&!d.repo)return notice('Укажите репозиторий GitHub для отправки веток.',true);
+  if(!confirm(d.mode==='pr'?'Разрешить автоматический push и черновики PR в github.com/'+d.repo+' для выбранных файлов?':'Заменить режим и отменить ожидающие правки?'))return;
  }
  if(op==='compose'||op==='answer'){
   const kind=d.kind||'answer';delete d.kind;

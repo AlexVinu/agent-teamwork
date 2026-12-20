@@ -60,6 +60,7 @@ def parse():
     run.add_argument("--auto", type=int, default=0)
     cfg = sub.add_parser("reference")
     cfg.add_argument("mode", choices=["commit", "pr", "off"])
+    cfg.add_argument("--repo", metavar="OWNER/REPO")
     cfg.add_argument("--file", action="append", default=[])
     sub.add_parser("release").add_argument("id")
     edit = sub.add_parser("edit")
@@ -121,7 +122,7 @@ async def main():
             return
         await p.verify()
         if op == "reference":
-            print(changes.configure(p, args["mode"], args["file"]))
+            print(changes.configure(p, args["mode"], args["file"], args["repo"]))
         elif op == "release":
             changes.release(p, args["id"])
         elif op == "invite":

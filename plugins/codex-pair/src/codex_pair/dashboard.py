@@ -111,7 +111,7 @@ class Panel:
                     revision=d.get("revision"),
                 )
             elif op == "reference":
-                changes.configure(p, d["mode"], d["files"])
+                changes.configure(p, d["mode"], d["files"], d.get("repo"))
             elif op == "release":
                 changes.release(p, d["id"])
             elif op == "start":

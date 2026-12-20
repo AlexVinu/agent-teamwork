@@ -85,10 +85,45 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         self.answer("bad syntax]")
         self.assertEqual(changes.integrate(self.p), "blocked")
 
+    async def test_disable_cancels_queued_file(self):
+        p = self.p
+        task = changes.assign(p, "example.py", "change")
+        changes.configure(p, "off", [])
+        self.assertIsNone(p.prepare_delivery(self.other, task["id"]))
+        self.assertEqual(p.history()[0]["status"], "cancelled")
+
+    async def test_rejection_releases_reservation(self):
+        p = self.p
+        job = changes.assign(p, "example.py", "change")
+        p.change(job["id"], "queued", "rejected")
+        self.assertEqual(
+            p.db.execute("SELECT state FROM edits").fetchone()[0], "cancelled"
+        )
+        changes.assign(p, "example.py", "retry")
+
+    async def test_single_destination(self):
+        p = self.p
+        url = "https://github.com/demo/repo.git"
+        changes.git(p, "remote", "add", "origin", url)
+        with patch.object(changes.shutil, "which", return_value="gh"):
+            self.assertEqual(changes.remote(p), "demo/repo")
+            changes.git(p, "config", "remote.origin.mirror", "true")
+            with self.assertRaises(ValueError):
+                changes.remote(p)
+            changes.git(p, "config", "remote.origin.mirror", "false")
+            changes.git(p, "config", "remote.origin.pushurl", url + "-other")
+            with self.assertRaises(ValueError):
+                changes.remote(p)
+            changes.git(p, "config", "--add", "remote.origin.pushurl", url)
+            with self.assertRaises(ValueError):
+                changes.remote(p)
+
     async def test_pr(self):
         p = self.p
         with patch.object(changes, "remote", return_value="demo/repo"):
-            changes.configure(p, "pr", ["example.py"])
+            with self.assertRaises(ValueError):
+                changes.configure(p, "pr", ["example.py"], "wrong/repo")
+            changes.configure(p, "pr", ["example.py"], "demo/repo")
             self.answer()
             with patch.object(changes, "publish", return_value="draft") as call:
                 self.assertEqual(changes.integrate(p), "published")

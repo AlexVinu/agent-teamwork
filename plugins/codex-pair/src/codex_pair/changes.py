@@ -47,15 +47,32 @@ def current(p):
 
 
 def remote(p):
-    url = git(p, "remote", "get-url", "--push", "origin").decode().strip()
-    m = re.fullmatch(
-        r"(?:https://github.com/|git[@]github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", url
+    def destination(*flags):
+        urls = (
+            git(p, "remote", "get-url", *flags, "--all", "origin").decode().splitlines()
+        )
+        check(len(urls) == 1, "Нужен один адрес origin для чтения и отправки")
+        match = re.fullmatch(
+            r"(?:https://github.com/|git[@]github\.com:)([a-zA-Z0-9_-]+/[a-zA-Z0-9_][a-zA-Z0-9_.-]*?)(?:\.git)?",
+            urls[0],
+        )
+        check(match, "Нужен адрес GitHub без встроенных учётных данных")
+        return match[1]
+
+    repo = destination("--push")
+    check(destination() == repo, "Разные репозитории для чтения и отправки")
+    check(
+        git(
+            p, "config", "--bool", "--default", "false", "--get", "remote.origin.mirror"
+        ).strip()
+        == b"false",
+        "Отправка зеркала запрещена",
     )
-    check(m and shutil.which("gh"), "Нужны GitHub origin и авторизованный gh")
-    return m[1]
+    check(shutil.which("gh"), "Нужен авторизованный gh")
+    return repo
 
 
-def configure(p, mode, files):
+def configure(p, mode, files, repo=None):
     check(p.doc.get("owner") == p.code, "Только владелец")
     check(mode in ("off", "commit", "pr"), "Режим Git")
     cfg = {"mode": mode, "files": files}
@@ -63,6 +80,10 @@ def configure(p, mode, files):
         cfg.update(current(p))
         if mode == "pr":
             cfg["repo"] = remote(p)
+            check(
+                cfg["repo"] == repo,
+                "Укажите точное имя владельца и репозитория GitHub из origin",
+            )
         for name in files:
             snapshot(p, cfg, name)
     with p.db:
@@ -178,7 +199,20 @@ def publish(p, branch, sha, cfg):
         == cfg["base"],
         "Удалённый эталон изменился",
     )
-    git(p, "push", "origin", sha + ":refs/heads/" + branch)
+    check(
+        remote(p) == cfg["repo"]
+        and p.get("git") == cfg
+        and current(p) == {"base": cfg["base"], "branch": cfg["branch"]},
+        "Изменён эталон или режим публикации",
+    )
+    git(
+        p,
+        "push",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+        "origin",
+        sha + ":refs/heads/" + branch,
+    )
     pr = subprocess.run(
         [
             "gh",
@@ -186,7 +220,7 @@ def publish(p, branch, sha, cfg):
             "create",
             "--draft",
             "--repo",
-            cfg["repo"],
+            "github.com/" + cfg["repo"],
             "--base",
             cfg["branch"],
             "--head",
@@ -239,7 +273,8 @@ def integrate(p):
             state = "pr_error"
         with p.db:
             p.db.execute(
-                "UPDATE edits SET state=?,detail=? WHERE id=?", (state, detail, key)
+                "UPDATE edits SET state=?,detail=? WHERE id=? AND state='committed'",
+                (state, detail, key),
             )
     return state
 
@@ -253,4 +288,3 @@ def release(p, key):
             ).rowcount,
             "Задание не найдено",
         )
-        p.change(key, "queued", "cancelled")
