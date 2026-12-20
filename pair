@@ -9,7 +9,7 @@ if [ "${1-}" = install ]; then
   exec python3 -I "$(dirname "$0")/scripts/install.py"
 fi
 if ! test -x "$BASE/venv/bin/python"; then
-  echo 'Сначала выполните ./pair install из папки CodexPair' >&2
+  echo 'Сначала выполните ./pair install из папки Agent Teamwork' >&2
   exit 1
 fi
 exec "$BASE/venv/bin/python" -IB "$BASE/market/plugins/codex-pair/main.py" "$@"

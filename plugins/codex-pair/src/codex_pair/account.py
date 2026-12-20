@@ -60,7 +60,7 @@ async def identity(salt):
         async with asyncio.timeout(18):
             await rpc(
                 "initialize",
-                {"clientInfo": {"name": "codex_pair", "version": "0.6.1"}},
+                {"clientInfo": {"name": "codex_pair", "version": "0.6.2"}},
                 1,
             )
             await rpc("initialized", {})

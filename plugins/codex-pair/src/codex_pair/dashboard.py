@@ -57,7 +57,7 @@ class Panel:
                 [
                     "/usr/bin/osascript",
                     "-e",
-                    'POSIX path of (choose folder with prompt "Codex Teamwork")',
+                    'POSIX path of (choose folder with prompt "Agent Teamwork")',
                 ],
                 capture_output=True,
                 text=True,
@@ -251,7 +251,7 @@ def launch():
     token = secrets.token_urlsafe(32)
     with server(panel, token) as srv:
         url = f"http://127.0.0.1:{srv.server_port}/#{token}"
-        print("Codex Teamwork · Ctrl+C остановит панель и её подключения.", flush=True)
+        print("Agent Teamwork · Ctrl+C остановит панель и её подключения.", flush=True)
         if not webbrowser.open(url):
             print(url)
         try:

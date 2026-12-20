@@ -1,4 +1,4 @@
-"""Codex Teamwork CLI. Owner operations are deliberately absent from MCP."""
+"""Agent Teamwork CLI. Owner operations are deliberately absent from MCP."""
 
 import argparse
 import asyncio
@@ -19,7 +19,7 @@ from codex_pair.tools import action, serve
 
 
 def parse():
-    cli = argparse.ArgumentParser(description="Codex Teamwork")
+    cli = argparse.ArgumentParser(description="Agent Teamwork")
     cli.add_argument("--project", type=Path, default=Path.cwd())
     sub = cli.add_subparsers(dest="op", required=True)
     sub.add_parser("ui")
@@ -202,5 +202,5 @@ if __name__ == "__main__":
     except Exception as exc:  # noqa: BLE001 - command boundary
         while isinstance(exc, ExceptionGroup):
             exc = exc.exceptions[0]
-        print("Codex Teamwork:", str(exc) or type(exc).__name__, file=sys.stderr)
+        print("Agent Teamwork:", str(exc) or type(exc).__name__, file=sys.stderr)
         sys.exit(1)

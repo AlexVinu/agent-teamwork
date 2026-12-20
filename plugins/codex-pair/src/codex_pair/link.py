@@ -348,7 +348,7 @@ class Link:
 
     async def run(self, **network):
         await self.start(**network)
-        print("Codex Teamwork запущен. Для остановки нажмите Ctrl+C.", flush=True)
+        print("Agent Teamwork запущен. Для остановки нажмите Ctrl+C.", flush=True)
         try:
             async with asyncio.TaskGroup() as group:
                 for fn in (

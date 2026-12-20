@@ -61,4 +61,7 @@ mcp = {
 (plugin / ".mcp.json").write_text(json.dumps({"mcpServers": {"codex_pair": mcp}}))
 subprocess.run([codex, "plugin", "marketplace", "add", str(market)], check=True)
 subprocess.run([codex, "plugin", "add", "codex-pair@codex-pair-local"], check=True)
-print("Откройте новый чат в папке проекта. Команда для терминала:", base / "pair")
+print(
+    "Agent Teamwork установлен. Откройте новый чат в папке проекта. Команда для терминала:",
+    base / "pair",
+)
