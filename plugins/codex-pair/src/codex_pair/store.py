@@ -138,8 +138,24 @@ class Project:
         raise ValueError("Участник не найден")
 
     def configure(
-        self, types, files, auto, accept_files=False, peers=None, fallback=()
+        self,
+        types,
+        files,
+        auto,
+        accept_files=False,
+        peers=None,
+        fallback=(),
+        *,
+        shares=(),
+        accept_from=(),
+        revision=None,
     ):
+        common = list(dict.fromkeys(files))
+        restricted = {}
+        for path, name in shares:
+            check(path not in common, "Уберите персональный файл из общего списка")
+            restricted.setdefault(path, []).append(name)
+        files = common + list(restricted)
         for path in files:
             read_file(self.root, path)
         check(set(types) <= {"message", "task", "answer"}, "Неверный тип")
@@ -149,12 +165,32 @@ class Project:
                 set(fallback) <= set(peers) if peers is not None else True,
                 "Резервный исполнитель должен быть разрешён",
             )
-            self.save("accept_files", accept_files)
+            check(
+                revision is None or revision == self.doc.get("revision"),
+                "Состав изменился. Обновите проект",
+            )
+            check(
+                not (accept_files and accept_from),
+                "Выберите общий или персональный приём",
+            )
+
+            def keys(names):
+                check(
+                    peers is None or set(names) <= set(peers),
+                    "Разрешите контакт с выбранным участником",
+                )
+                return list(dict.fromkeys(self.resolve(n) for n in names))
+
+            self.save("accept_files", bool(accept_files))
             self.save(
                 "policy",
                 {
                     "types": types,
-                    "files": files,
+                    "files": common,
+                    "file_peers": {
+                        path: keys(names) for path, names in restricted.items()
+                    },
+                    "accept_from": None if accept_files else keys(accept_from),
                     "auto": [self.resolve(n) for n in auto],
                     "fallback": [self.resolve(n) for n in fallback],
                     "peers": None
@@ -180,6 +216,10 @@ class Project:
             self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
             policy = self.policy
             policy["fallback"] = [k for k in policy.get("fallback", []) if k in team]
+            for path, recipients in policy.get("file_peers", {}).items():
+                policy["file_peers"][path] = [k for k in recipients if k in team]
+            if policy.get("accept_from") is not None:
+                policy["accept_from"] = [k for k in policy["accept_from"] if k in team]
             policy["auto"] = [k for k in policy["auto"] if k in team]
             if policy.get("peers") is not None:
                 policy["peers"] = [k for k in policy["peers"] if k in team]
@@ -287,11 +327,17 @@ class Project:
             )
             safe_name(f["name"])
             check(
-                f["name"] in self.policy["files"]
+                self.file_allowed(target, f["name"])
                 if sender == self.code
-                else self.get("accept_files", False),
+                else self.get("accept_files", False)
+                or sender in (self.policy.get("accept_from") or []),
                 "Передача файла запрещена",
             )
+
+    def file_allowed(self, peer, path):
+        policy = self.policy
+        recipients = policy.get("file_peers", {}).get(path)
+        return path in policy["files"] if recipients is None else peer in recipients
 
     def insert(self, peer, side, d):
         data = encode(d)
@@ -390,13 +436,17 @@ class Project:
             check(kind == "message", "Групповая рассылка только для сообщений")
             targets = [k for k in team if k != self.code and self.allowed(k)]
         elif not to and kind == "task":
-            targets = [self.choose(area)]
+            pool = self.policy.get("file_peers", {}).get(file) if file else None
+            targets = [self.choose(area, pool)]
         else:
             targets = [self.resolve(to)]
         check(targets, "Нет адресатов")
         attachment = None
         if file:
-            check(file in self.policy["files"], "Файл не разрешён")
+            check(
+                all(self.file_allowed(k, file) for k in targets),
+                "Файл не разрешён для всех выбранных получателей",
+            )
             attachment = {"name": file, "content": read_file(self.root, file)}
             secret_check(attachment["content"])
         result = []

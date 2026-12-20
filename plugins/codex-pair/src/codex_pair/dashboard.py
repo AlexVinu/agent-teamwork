@@ -106,6 +106,9 @@ class Panel:
                     d["accept"],
                     d["peers"],
                     d.get("fallback", []),
+                    shares=d.get("shares", []),
+                    accept_from=d.get("accept_from", []),
+                    revision=d.get("revision"),
                 )
             elif op == "reference":
                 changes.configure(p, d["mode"], d["files"])

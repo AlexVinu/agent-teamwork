@@ -67,6 +67,14 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(changes.integrate(self.p))
 
+    async def test_file_grant_revoked_before_commit(self):
+        p = self.p
+        p.configure(["task", "answer"], [], [], shares=[("example.py", "dev")])
+        self.answer()
+        p.configure(["task", "answer"], [], [])
+        self.assertEqual(changes.integrate(p), "blocked")
+        self.assertEqual(changes.git(p, "branch", "--list", "teamwork/*"), b"")
+
     async def test_stale(self):
         self.answer()
         self.file.write_text("a=3\n")

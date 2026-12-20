@@ -102,11 +102,22 @@ function network(){
  ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start">'+choice('presence','yes','Проверять доступность разрешённых участников',false)+'<p>Обе стороны должны включить проверку. Периодические запросы показывают время подключения и влияют на автоподбор.</p><label>Лимит автозадач за запуск<input name="count" type="number" min="0" max="100" value="0" required></label><p>Ноль оставляет ручные ответы. Автоответы используют лимит подписки для доверенных отправителей, включая ожидающие задачи.</p><button class="primary">Запустить связь</button></form>'}</section>
  <section><h2>Убрать из панели</h2><p>Останавливает местный процесс панели. Ключи и история остаются на Mac.</p>${btn('forget','Убрать проект','','danger')}</section>`;
 }
+function sendFiles(){
+ return [...s.policy.files,...Object.entries(s.policy.file_peers||{}).filter(([,keys])=>keys.length).map(([path])=>path)];
+}
 function policy(){
- const p=s.policy;
+ const p=s.policy, grants=new Map(Object.entries(p.file_peers||{}));
+ const common=p.files.filter(path=>!grants.has(path));
+ const perPeer=peers().map(([key,m],i)=>{
+  const files=[...grants.keys()].filter(path=>grants.get(path).includes(key));
+  return `<details><summary>${h(m.name)} · файлов: ${files.length}</summary>
+  <label>Отправлять участнику ${h(m.name)}<textarea name="share${i}" placeholder="src/api.py">${h(files.join('\n'))}</textarea></label>
+  ${choice('acceptFrom',m.name,'Принимать вложения от '+m.name,p.accept_from?.includes(key))}</details>`;
+ }).join('');
  return `<form data-op="policy"><div class="grid"><section><h2>Разрешённые данные</h2>${Object.entries({message:'Сообщения',task:'Задания',answer:'Ответы'}).map(([v,n])=>choice('types',v,n,p.types.includes(v))).join('')}
- ${choice('accept','yes','Принимать вложения',s.accept_files)}
- <label>Файлы для отправки<textarea name="files" placeholder="src/example.py">${h(p.files.join('\n'))}</textarea></label><p>Один путь на строку относительно проекта. Текст UTF-8 до 64 КиБ. Пустой список запрещает вложения.</p></section>
+ ${choice('accept','yes','Принимать вложения от всех разрешённых контактов',s.accept_files&&p.accept_from==null)}
+ <label>Общие файлы для всех разрешённых контактов<textarea name="files" placeholder="src/example.py">${h(common.join('\n'))}</textarea></label><p>Один путь на строку относительно проекта. Текст UTF-8 до 64 КиБ. Включает будущие контакты при общем доступе.</p>
+ <h3>Персональный доступ</h3><p>Укажите отдельные пути для получателей. Общий доступ к приёму вложений имеет приоритет.</p>${perPeer||'<p>Сначала добавьте участников.</p>'}</section>
  <section><h2>Контакты</h2>${choice('all','yes','Все, включая будущих участников',p.peers==null)}
  <p>Если выбран общий доступ, список ниже не применяется.</p>${peers().map(([k,m])=>choice('peers',m.name,m.name,p.peers?.includes(k))).join('')}
  <h3>Автоответы</h3><p>От кого принимать задания без подтверждения</p>${peers().map(([k,m])=>choice('auto',m.name,m.name,p.auto.includes(k))).join('')}
@@ -152,7 +163,7 @@ function tasks(){
  return batchList()+`<section><h2>Отправить команде</h2><form data-op="compose"><div class="grid"><label>Действие<select name="kind"><option value="delegate">Задание</option><option value="send">Сообщение</option>${admin()?'<option value="edit">Автоправка Git</option>':''}</select></label>
  <label>Получатель<select name="to"><option value="">Автоподбор для задания</option><option value="*">Всем · только сообщения</option>${peers().map(([,m])=>opt(m.name,m.name)).join('')}</select></label></div>
  <label>Содержание<textarea required name="text" maxlength="16000"></textarea></label>
- <div class="grid"><label>Область задания<input name="area" placeholder="api"></label><label>Разрешённый файл<select name="file"><option value="">Без файла</option>${s.policy.files.map(f=>opt(f,f)).join('')}</select></label></div>
+ <div class="grid"><label>Область задания<input name="area" placeholder="api"></label><label>Разрешённый файл<select name="file"><option value="">Без файла</option>${sendFiles().map(f=>opt(f,f)).join('')}</select></label></div>
  <button class="primary">Поставить в очередь</button></form></section>
  <section><h2>Последние события</h2>${s.history.map(m=>`<div class="line"><div><b>${m.side==='in'?'←':'→'} ${h(m.peer)}</b> · ${h(m.kind)} · ${h(m.status)}${m.reassigned?' · переназначено':''}<p>${h(m.text)}</p></div>${btn('read','Открыть',m.id)}</div>`).join('')||'<p>Здесь появятся задания и ответы.</p>'}</section>`;
 }
@@ -160,7 +171,7 @@ function git(){
  if(!admin())return '<section>Эталон Git и автономные изменения доступны владельцу проекта.</section>';
  return `<section><h2>Эталон владельца</h2><p>${s.git.base?h(s.git.branch)+' · '+h(s.git.base):'После включения плагин зафиксирует текущую ветку и HEAD.'}</p>
  <form data-op="reference"><label>Действие после ответа<select name="mode">${Object.entries({off:'Выключено',commit:'Коммит в отдельной локальной ветке',pr:'Отправить ветку и открыть черновик PR'}).map(([k,v])=>opt(k,v,s.git.mode)).join('')}</select></label>
- <label>Файлы для правок</label>${s.policy.files.map(f=>choice('files',f,f,s.git.files?.includes(f))).join('')||'<p>Сначала добавьте файлы в разрешениях проекта.</p>'}
+ <label>Файлы для правок</label>${sendFiles().map(f=>choice('files',f,f,s.git.files?.includes(f))).join('')||'<p>Сначала добавьте файлы в разрешениях проекта.</p>'}
  <p>Сохранение отменяет ожидающие правки. Для PR нужны GitHub origin и авторизованный gh. Отправка может запустить GitHub Actions.</p>
  <button class="primary">Сохранить режим и эталон</button></form></section>
  <section><h2>Резервирование файлов</h2>${s.edits.map(e=>`<div class="line"><div><b>${h(e.path)}</b> · ${h(e.state)}<p>${h(e.detail)}</p></div>${e.state==='released'?'':btn('release','Освободить',e.id)}</div>`).join('')||'<p>Для резервирования создайте автоправку в разделе «Задачи».</p>'}</section>`;
@@ -209,7 +220,8 @@ document.addEventListener('submit',e=>{
  }
  if(op==='policy'){
   if(!confirm('Заменить правила и отменить ожидающие отправки?'))return;
-  return run(op,{types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),fallback:f.getAll('fallback'),files:rows(d.files)});
+  const shares=peers().flatMap(([,m],i)=>rows(d['share'+i]).map(path=>[path,m.name]));
+  return run(op,{revision:s.revision,shares,accept_from:f.has('accept')?[]:f.getAll('acceptFrom'),types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),fallback:f.getAll('fallback'),files:rows(d.files)});
  }
  if(op==='invite'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
  if(op==='reference'){

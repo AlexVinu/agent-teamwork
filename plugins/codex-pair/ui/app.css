@@ -54,3 +54,5 @@ fieldset{min-width:0;border:1px solid var(--line);border-radius:12px;padding:14p
 legend{font-weight:600;color:var(--green);padding:0 6px}
 fieldset textarea{margin-bottom:10px}
 fieldset .row input{flex:1 1 190px}
+details{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;overflow-wrap:anywhere}
+summary{cursor:pointer;color:var(--green);font-weight:550}

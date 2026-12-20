@@ -74,7 +74,11 @@ def configure(p, mode, files):
 
 def snapshot(p, cfg, name):
     check(
-        name in cfg["files"] and name in p.policy["files"],
+        name in cfg["files"]
+        and (
+            name in p.policy["files"]
+            or any(p.policy.get("file_peers", {}).get(name, []))
+        ),
         "Нет разрешения на изменение файла",
     )
     check(current(p) == {k: cfg[k] for k in ("base", "branch")}, "Эталон устарел")

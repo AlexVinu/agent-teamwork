@@ -42,6 +42,10 @@ def parse():
         choices=["message", "task", "answer"],
         default=["message", "task", "answer"],
     )
+    policy.add_argument(
+        "--share", nargs=2, metavar=("FILE", "NAME"), action="append", default=[]
+    )
+    policy.add_argument("--accept-from", action="append", default=[])
     policy.add_argument("--file", action="append", default=[])
     policy.add_argument("--auto-from", action="append", default=[])
     policy.add_argument("--fallback", action="append", default=[])
@@ -143,6 +147,8 @@ async def main():
                 args["accept_files"],
                 args["peer"],
                 args["fallback"],
+                shares=args["share"],
+                accept_from=args["accept_from"],
             )
         elif op == "backup":
             check(p.doc, "Сначала войдите в команду")

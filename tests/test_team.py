@@ -172,6 +172,51 @@ class Team(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             c.adopt(a.doc, a.code)
 
+    async def test_personal_file_grants(self):
+        a, b, c = self.a, self.b, self.c
+        for path in ["api.txt", "ui.txt", "common.txt"]:
+            (a.root / path).write_text("test data")
+        a.configure(
+            ["message", "task"],
+            ["common.txt"],
+            [],
+            shares=[("api.txt", "beta"), ("ui.txt", "gamma")],
+        )
+        self.assertEqual(a.policy["files"], ["common.txt"])
+        self.assertEqual(len(a.send("message", "shared", to="*", file="common.txt")), 2)
+        with self.assertRaises(ValueError):
+            a.send("message", "private", to="*", file="api.txt")
+        self.assertEqual(len(a.history()), 2)
+        with self.assertRaises(ValueError):
+            a.send("task", "private", to="gamma", file="api.txt")
+        jobs = a.distribute(
+            [{"file": name, "text": "task"} for name in ("api.txt", "ui.txt")]
+        )
+        self.assertEqual([j["to"] for j in jobs], ["beta", "gamma"])
+        task = a.read(jobs[0]["id"])
+        b.configure(["task"], [], [], accept_from=["gamma"])
+        self.assertFalse(b.get("accept_files"))
+        with self.assertRaises(ValueError):
+            b.receive(a.code, task)
+        b.configure(["task"], [], [], accept_from=["alpha"])
+        b.receive(a.code, task)
+        self.assertEqual(b.read(task["id"])["file"]["content"], "test data")
+        with self.assertRaises(ValueError):
+            a.configure(["task"], ["api.txt"], [], shares=[("api.txt", "beta")])
+        with self.assertRaises(ValueError):
+            a.configure(["task"], [], [], peers=["gamma"], shares=[("api.txt", "beta")])
+        revision = a.doc["revision"]
+        a.edit(b.code, None)
+        a.edit(self.d.code, member("beta"))
+        self.assertEqual(a.policy["file_peers"]["api.txt"], [])
+        with self.assertRaises(ValueError):
+            a.send("task", "private", file="api.txt")
+        with self.assertRaises(ValueError):
+            a.configure(
+                ["task"], [], [], revision=revision, shares=[("api.txt", "beta")]
+            )
+        self.assertFalse(a.file_allowed(c.code, "api.txt"))
+
     async def test_files(self):
         a, b = self.a, self.b
         p = a.root / "data.txt"
