@@ -275,7 +275,7 @@ class Team(unittest.IsolatedAsyncioTestCase):
             b'{"id":1,"method":"tools/list"}\n{"id":2,"method":"tools/call","params":{"name":"pair_status"}}\n'
         )
         items = [json.loads(line)["result"] for line in out.splitlines()]
-        self.assertEqual(len(items[0]["tools"]), 10)
+        self.assertEqual(len(items[0]["tools"]), 11)
         self.assertTrue(items[1]["isError"])
 
     async def test_fallback_freezes_before_first_write(self):

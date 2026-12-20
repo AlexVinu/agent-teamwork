@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import iroh
-from codex_pair import account, changes
+from codex_pair import account, changes, review
 from codex_pair.store import Project
 
 
@@ -36,13 +36,13 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         p.configure(["task", "answer"], ["example.py"], [])
         self.cfg = changes.configure(p, "commit", ["example.py"])
 
-    def answer(self, value="a=2\n"):
+    def answer(self, value="a=2\n", path="example.py", marker="b"):
         p = self.p
-        key = changes.assign(p, "example.py", "update")["id"]
+        key = changes.assign(p, path, "update")["id"]
         p.receive(
             self.other,
             {
-                "id": "b" * 32,
+                "id": marker * 32,
                 "kind": "answer",
                 "text": json.dumps({"content": value}),
                 "sender": self.other,
@@ -117,6 +117,51 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
             changes.git(p, "config", "--add", "remote.origin.pushurl", url)
             with self.assertRaises(ValueError):
                 changes.remote(p)
+
+    async def test_assemble(self):
+        p = self.p
+        paths = ["example.py", "config.json"]
+        (p.root / paths[1]).write_text("{}")
+        changes.git(p, "add", paths[1])
+        changes.git(p, "commit", "-m", "config")
+        p.configure(["task", "answer"], paths, [])
+        cfg = changes.configure(p, "commit", paths)
+        keys = [self.answer(), self.answer('{"x":1}', paths[1], "c")]
+        for _ in keys:
+            self.assertEqual(changes.integrate(p), "committed")
+        (p.root / "local.txt").write_text("only here")
+        changes.git(p, "add", "local.txt")
+        self.assertIn("+a=2", review.inspect_edit(p, keys[0])["diff"])
+        result = review.assemble(p, keys)
+        self.assertEqual(
+            changes.git(p, "show", result["branch"] + ":example.py"), b"a=2\n"
+        )
+        self.assertEqual(
+            changes.git(p, "show", result["branch"] + ":config.json"), b'{"x":1}'
+        )
+        self.assertEqual(
+            set(
+                changes.git(p, "ls-tree", "--name-only", result["branch"])
+                .decode()
+                .splitlines()
+            ),
+            set(paths),
+        )
+        self.assertEqual(
+            changes.git(p, "diff", "--cached", "--name-only"), b"local.txt\n"
+        )
+        self.assertEqual(changes.current(p)["base"], cfg["base"])
+        self.assertEqual(self.file.read_text(), "a=1\n")
+        with self.assertRaises(ValueError):
+            review.assemble(p, [keys[0], keys[0]])
+        changes.git(p, "update-ref", "refs/heads/teamwork/" + keys[0], cfg["base"])
+        with self.assertRaises(ValueError):
+            review.assemble(p, keys)
+        with self.assertRaises(ValueError):
+            review.inspect_edit(p, keys[0])
+        changes.release(p, keys[1])
+        with self.assertRaises(ValueError):
+            review.inspect_edit(p, keys[1])
 
     async def test_pr(self):
         p = self.p

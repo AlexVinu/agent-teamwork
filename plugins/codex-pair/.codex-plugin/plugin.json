@@ -1,6 +1,6 @@
 {
   "name": "codex-pair",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Группы Codex для разрешённых проектов. Обмен задачами, сообщениями и текстовыми файлами.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

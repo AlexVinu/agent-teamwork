@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from codex_pair import changes
+from codex_pair import changes, review
 from codex_pair.link import Link
 from codex_pair.membership import encode, private_file, wrap
 from codex_pair.store import Project, check
@@ -62,6 +62,8 @@ def parse():
     cfg.add_argument("mode", choices=["commit", "pr", "off"])
     cfg.add_argument("--repo", metavar="OWNER/REPO")
     cfg.add_argument("--file", action="append", default=[])
+    sub.add_parser("review").add_argument("id")
+    sub.add_parser("assemble").add_argument("ids", nargs="+")
     sub.add_parser("release").add_argument("id")
     edit = sub.add_parser("edit")
     edit.add_argument("file")
@@ -123,6 +125,8 @@ async def main():
         await p.verify()
         if op == "reference":
             print(changes.configure(p, args["mode"], args["file"], args["repo"]))
+        elif op == "assemble":
+            print(json.dumps(review.assemble(p, args["ids"]), ensure_ascii=False))
         elif op == "release":
             changes.release(p, args["id"])
         elif op == "invite":

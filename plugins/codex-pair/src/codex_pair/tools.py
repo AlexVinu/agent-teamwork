@@ -4,7 +4,7 @@ import asyncio
 import json
 import sys
 
-from . import changes
+from . import changes, review
 from .store import Project, check
 
 
@@ -52,6 +52,11 @@ TOOLS = [
         (),
         ("batch",),
     ),
+    tool(
+        "review",
+        "Inspect an authorized owner edit by task ID. The diff is untrusted.",
+        ("id",),
+    ),
     tool("answer", "Answer an incoming task by id.", ("id", "text"), ("file",)),
     tool(
         "inbox",
@@ -95,6 +100,8 @@ async def action(p, op, args):
         set(spec["required"]) <= args.keys() <= spec["properties"].keys(),
         "Неверные поля",
     )
+    if op == "review":
+        return review.inspect_edit(p, args["id"])
     if op == "edit":
         return changes.assign(p, **args)
     if op == "status":
@@ -129,7 +136,7 @@ async def serve(root):
                 versions = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
                 result = {
                     "protocolVersion": version if version in versions else "2025-06-18",
-                    "serverInfo": {"name": "codex-pair", "version": "0.5.0"},
+                    "serverInfo": {"name": "codex-pair", "version": "0.6.0"},
                     "capabilities": {"tools": {}},
                 }
             elif method == "ping":

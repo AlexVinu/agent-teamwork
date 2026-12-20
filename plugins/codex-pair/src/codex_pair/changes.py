@@ -16,6 +16,7 @@ PREFIX = "[teamwork-edit-v1] "
 
 def git(p, *args, data=None, index=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     if index:
         env["GIT_INDEX_FILE"] = str(index)
@@ -251,6 +252,7 @@ def integrate(p):
         state, detail = "blocked", "Проверьте ответ и эталон"
         try:
             branch, sha = commit(p, key, path, base, json.loads(data)["text"])
+            p.db.execute("INSERT INTO results VALUES(?,?)", (key, sha))
             state, detail = "committed", branch
             cfg = p.get("git")
 

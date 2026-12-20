@@ -10,7 +10,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import changes
+from . import changes, review
 from .store import Project, check
 from .tools import action, status
 
@@ -112,6 +112,8 @@ class Panel:
                 )
             elif op == "reference":
                 changes.configure(p, d["mode"], d["files"], d.get("repo"))
+            elif op == "assemble":
+                result = review.assemble(p, d["ids"])
             elif op == "release":
                 changes.release(p, d["id"])
             elif op == "start":
@@ -143,6 +145,7 @@ class Panel:
                 "delegate",
                 "answer",
                 "read",
+                "review",
                 "edit",
                 "distribute",
                 "progress",
@@ -151,9 +154,15 @@ class Panel:
             elif op not in ("status", "open", "stop"):
                 raise ValueError("Неизвестное действие")
             edits = [
-                dict(zip(("id", "path", "base", "state", "detail"), row, strict=True))
+                dict(
+                    zip(
+                        ("id", "path", "base", "state", "detail", "sha"),
+                        row,
+                        strict=True,
+                    )
+                )
                 for row in p.db.execute(
-                    "SELECT * FROM edits ORDER BY rowid DESC LIMIT 100"
+                    "SELECT e.*,r.sha FROM edits e LEFT JOIN results r ON r.id=e.id ORDER BY e.rowid DESC LIMIT 100"
                 )
             ]
             return {

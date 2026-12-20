@@ -31,10 +31,15 @@ async function run(op,data={}){
   notice();
   if(op==='choose'){if(obj)$('root').value=obj;return}
   if(op==='list'||op==='forget'){home(obj);return}
+  if(op==='review'){
+   dialog('<h2>'+h(obj.result.path)+'</h2><p>Недоверенное изменение · '+h(obj.result.commit.slice(0,12))+'</p><pre>'+h(obj.result.diff)+'</pre>');
+   return;
+  }
   s=obj;
   if(op==='open')tab=0;
   $('modal').close();render();
-  if(op==='read')dialog('<h2>Содержимое пакета</h2><pre>'+h(JSON.stringify(s.result,null,2))+'</pre>');
+  if(op==='assemble')dialog('<h2>Локальная ветка создана</h2><pre>'+h(s.result.branch)+'</pre><p>Проверьте изменения и запустите тесты перед слиянием.</p>'+btn('copy','Копировать имя',s.result.branch));
+  else if(op==='read')dialog('<h2>Содержимое пакета</h2><pre>'+h(JSON.stringify(s.result,null,2))+'</pre>');
   else if(op==='distribute')progress(s.result[0].batch);
   else if(op==='progress')progress(data.args.batch);
   else if(op==='invite')share();
@@ -175,7 +180,15 @@ function git(){
  <label>Файлы для правок</label>${sendFiles().map(f=>choice('files',f,f,s.git.files?.includes(f))).join('')||'<p>Сначала добавьте файлы в разрешениях проекта.</p>'}
  <p>Сохранение отменяет ожидающие правки. Для PR нужны GitHub origin и авторизованный gh. Отправка может запустить GitHub Actions.</p>
  <button class="primary">Сохранить режим и эталон</button></form></section>
- <section><h2>Резервирование файлов</h2>${s.edits.map(e=>`<div class="line"><div><b>${h(e.path)}</b> · ${h(e.state)}<p>${h(e.detail)}</p></div>${e.state==='released'?'':btn('release','Освободить',e.id)}</div>`).join('')||'<p>Для резервирования создайте автоправку в разделе «Задачи».</p>'}</section>`;
+ <section><h2>Резервирование файлов</h2>
+ <form data-op="assemble">${s.edits.map(e=>{
+  const ready=e.sha&&['committed','published','pr_error'].includes(e.state);
+  return `<div class="line"><div>${ready?choice('ids',e.id,e.path,false):'<b>'+h(e.path)+'</b>'}
+  <p>${h(e.state)} · ${h(e.detail)}</p></div><div class="row">${ready?btn('review','Сравнить',e.id):''}
+  ${['released','cancelled'].includes(e.state)?'':btn('release','Освободить',e.id)}</div></div>`;
+ }).join('')||'<p>Для резервирования создайте автоправку в разделе «Задачи».</p>'}
+ <p>Выберите от 2 до 20 правок от одного эталона. Новая ветка останется на этом компьютере.</p>
+ <button class="primary">Собрать выбранные правки</button></form></section>`;
 }
 $('close').onclick=()=>$('modal').close();
 $('new').onclick=()=>run('list');
@@ -198,6 +211,7 @@ document.addEventListener('click',async e=>{
  if(a==='add'||a==='editMember')return member(k);
  if(a==='remove'&&confirm('Исключить участника из проекта?'))return run(a,{key:k});
  if(a==='release'&&confirm('Освободить файл и остановить ожидание?'))return run(a,{id:k});
+ if(a==='review')return run('review',{args:{id:k}});
  if(a==='read'){
   await run('read',{args:{id:k}});
   if(s.result?.id===k&&s.result.kind==='task'&&s.result.to===s.public_id){
@@ -225,6 +239,12 @@ document.addEventListener('submit',e=>{
   return run(op,{revision:s.revision,shares,accept_from:f.has('accept')?[]:f.getAll('acceptFrom'),types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),fallback:f.getAll('fallback'),files:rows(d.files)});
  }
  if(op==='invite'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
+ if(op==='assemble'){
+  const ids=f.getAll('ids');
+  if(ids.length<2||ids.length>20)return notice('Выберите от 2 до 20 правок.',true);
+  if(confirm('Создать локальную ветку из выбранных правок?'))return run('assemble',{ids});
+  return;
+ }
  if(op==='reference'){
   d.files=f.getAll('files');
   if(d.mode==='pr'&&!d.repo)return notice('Укажите репозиторий GitHub для отправки веток.',true);
