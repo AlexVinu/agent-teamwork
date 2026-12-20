@@ -9,6 +9,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Install(unittest.TestCase):
+    def test_linux_platforms(self):
+        for arch in ("x86_64", "aarch64"):
+            with (
+                patch("platform.system", return_value="Linux"),
+                patch("platform.machine", return_value=arch),
+            ):
+                self.test_clients()
+
     def test_clients(self):
         with (
             tempfile.TemporaryDirectory() as tmp,

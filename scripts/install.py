@@ -14,12 +14,15 @@ base = Path.home() / ".local/share/codex-teamwork"
 market = base / "market"
 plugin = market / "plugins/codex-pair"
 python = base / "venv/bin/python"
-if (
-    sys.version_info < (3, 11)
-    or platform.system() != "Darwin"
-    or platform.machine() != "arm64"
-):
-    sys.exit("Требуются macOS Apple Silicon и Python 3.11+ для arm64.")
+system = platform.system()
+arch = platform.machine().lower()
+supported = (system == "Darwin" and arch == "arm64") or (
+    system == "Linux" and arch in ("x86_64", "aarch64")
+)
+if sys.version_info < (3, 11) or not supported:
+    sys.exit(
+        "Требуются Python 3.11+ и macOS Apple Silicon или Linux x86_64/aarch64 (glibc 2.28+)."
+    )
 target = sys.argv[1] if len(sys.argv) > 1 else "codex"
 if target not in ("codex", "claude", "gemini", "runtime") or len(sys.argv) > 2:
     sys.exit("Выберите codex, claude, gemini или runtime.")
@@ -78,4 +81,4 @@ elif target == "gemini":
     extension.mkdir(exist_ok=True)
     shutil.copy2(root / "gemini-extension.json", extension)
     subprocess.run([cli, "extensions", "install", str(extension)], check=True)
-print("Agent Teamwork установлен. Откройте Teamwork.command и выберите аккаунт.")
+print("Agent Teamwork установлен. Запустите ./pair ui и выберите аккаунт.")

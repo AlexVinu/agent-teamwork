@@ -3,6 +3,7 @@
 import asyncio
 import json
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -58,13 +59,28 @@ class Panel:
         if op == "list":
             return self.folders()
         if op == "choose":
-            result = await asyncio.to_thread(
-                subprocess.run,
-                [
+            if sys.platform == "darwin":
+                command = [
                     "/usr/bin/osascript",
                     "-e",
                     'POSIX path of (choose folder with prompt "Agent Teamwork")',
-                ],
+                ]
+            elif shutil.which("zenity"):
+                command = [
+                    "zenity",
+                    "--file-selection",
+                    "--directory",
+                    "--title=Agent Teamwork",
+                ]
+            elif shutil.which("kdialog"):
+                command = ["kdialog", "--getexistingdirectory", str(Path.home())]
+            else:
+                raise ValueError(
+                    "Нет диалога выбора папки. Введите полный путь вручную."
+                )
+            result = await asyncio.to_thread(
+                subprocess.run,
+                command,
                 capture_output=True,
                 text=True,
                 timeout=120,
