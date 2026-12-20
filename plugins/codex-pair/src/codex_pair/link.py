@@ -1,7 +1,6 @@
 """One authenticated iroh endpoint per project, with durable delivery acknowledgements."""
 
 import asyncio
-import fcntl
 import ipaddress
 import json
 import sqlite3
@@ -11,6 +10,7 @@ import iroh
 
 from . import account
 from .files import MAX_WIRE, check
+from .native import worker_lock
 
 PING = b'{"kind":"presence"}'
 PONG = b"available"
@@ -61,8 +61,7 @@ class Link:
         )
         await self.verify()
         check(self.p.code in self.p.team, "Нужно приглашение")
-        self.lock = (self.p.state / "active.lock").open("a")
-        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.lock = worker_lock(self.p.state)
         self.network = "internet" if internet else "direct"
         self.presence = presence
         self.routes = routes or {}

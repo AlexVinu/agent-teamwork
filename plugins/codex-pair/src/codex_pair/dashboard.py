@@ -65,6 +65,15 @@ class Panel:
                     "-e",
                     'POSIX path of (choose folder with prompt "Agent Teamwork")',
                 ]
+            elif sys.platform == "win32":
+                command = [
+                    sys.executable,
+                    "-I",
+                    "-X",
+                    "utf8",
+                    "-c",
+                    "from tkinter import Tk,filedialog; Tk().withdraw(); print(filedialog.askdirectory(mustexist=True))",
+                ]
             elif shutil.which("zenity"):
                 command = [
                     "zenity",
@@ -82,7 +91,7 @@ class Panel:
                 subprocess.run,
                 command,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=120,
                 check=False,
             )

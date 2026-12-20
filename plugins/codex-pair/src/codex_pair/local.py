@@ -1,7 +1,6 @@
 """In-process delivery for authenticated agents in the same dashboard session."""
 
 import asyncio
-import fcntl
 import json
 import sqlite3
 import threading
@@ -9,6 +8,7 @@ import time
 
 from .files import check
 from .link import Link
+from .native import worker_lock
 from .store import Project
 
 
@@ -23,9 +23,8 @@ class LocalLink(Link):
         check(self.p.code in self.p.team, "Нужно приглашение")
         check(self.p.code not in self.routes, "Агент уже подключён")
         self.presence = presence
-        self.lock = (self.p.state / "active.lock").open("a")
+        self.lock = worker_lock(self.p.state)
         try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with self.p.db:
                 self.p.db.execute(
                     "UPDATE q SET status='interrupted' WHERE status='running'"

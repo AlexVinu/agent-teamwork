@@ -24,9 +24,10 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
             self.other, {"role": "worker", "name": "dev", "manager": None, "areas": []}
         )
         self.file = root / "example.py"
-        self.file.write_text("a=1\n")
+        self.file.write_bytes(b"a=1\n")
         for args in [
             ("init", "-b", "main"),
+            ("config", "core.autocrlf", "false"),
             ("config", "user.name", "Local test"),
             ("config", "user.email", "test@localhost"),
             ("add", "example.py"),

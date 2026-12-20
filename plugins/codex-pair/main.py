@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import fcntl
 import getpass
 import json
 import os
@@ -15,6 +14,7 @@ from codex_pair import changes, review
 from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, private_file, wrap
+from codex_pair.native import worker_lock
 from codex_pair.store import Project, check
 from codex_pair.tools import action, serve
 
@@ -125,8 +125,7 @@ async def main():
             return
         if op == "revoke":
             check(p.config.is_file(), "Нет проекта")
-            with (p.state / "active.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with worker_lock(p.state):
                 p.state.rename(
                     p.state.with_name(p.state.name + ".revoked-" + secrets.token_hex(4))
                 )

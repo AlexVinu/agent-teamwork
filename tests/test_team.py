@@ -12,8 +12,10 @@ from unittest.mock import AsyncMock, patch
 
 import iroh
 from codex_pair import account
+from codex_pair.files import read_file, safe_name
 from codex_pair.link import Link
 from codex_pair.membership import wrap
+from codex_pair.native import worker_lock
 from codex_pair.store import Project
 from codex_pair.tools import action
 
@@ -272,9 +274,39 @@ class Team(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             a.send("task", "test", to="beta")
         p.unlink()
-        p.symlink_to(a.config)
+        try:
+            p.symlink_to(a.config)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            p.hardlink_to(a.config)
+            with self.assertRaises(ValueError):
+                read_file(a.root, p.name)
+            return
         with self.assertRaises(OSError):
             a.send("message", "test", to="beta", file=p.name)
+
+    def test_worker_exclusion(self):
+        with worker_lock(self.a.state), self.assertRaises(OSError):
+            worker_lock(self.a.state).close()
+        with worker_lock(self.a.state):
+            pass
+
+    def test_portable_names(self):
+        for name in (
+            "a:b",
+            "CON",
+            "nul.txt",
+            "dir/aux .data",
+            "LPT².log",
+            "C:/test",
+            "test.",
+            "a ",
+            "a*",
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                safe_name(name)
+        self.assertEqual(safe_name("docs/пример файла.txt"), "docs/пример файла.txt")
 
     async def test_transfer(self):
         a = self.a
@@ -312,7 +344,7 @@ class Team(unittest.IsolatedAsyncioTestCase):
             "-IB",
             str(cli),
             "mcp",
-            env={"PATH": str(self.root)},
+            env={**account.child_env(), "PATH": str(self.root)},
             cwd=self.root,
             stdin=-1,
             stdout=-1,

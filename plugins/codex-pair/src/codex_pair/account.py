@@ -5,8 +5,22 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
+
+
+def executable(name):
+    if os.name != "nt":
+        return name
+    # Search only absolute PATH entries, never the active project.
+    for folder in os.get_exec_path():
+        if os.path.isabs(folder):
+            for suffix in (".exe", ".cmd"):
+                candidate = os.path.join(folder, name + suffix)
+                if shutil.which(candidate):
+                    return candidate
+    raise FileNotFoundError(name)
 
 
 def child_env():
@@ -23,6 +37,20 @@ def child_env():
         "LC_ALL",
         "LOGNAME",
     )
+    if os.name == "nt":
+        keys += (
+            "SYSTEMROOT",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+            "COMSPEC",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "WINDIR",
+        )
     return {key: os.environ[key] for key in keys if key in os.environ}
 
 
@@ -34,7 +62,7 @@ async def identity(salt):
 async def codex_login():
     """Match the signed-in CLI profile locally. Never expose an email or token."""
     proc = await asyncio.create_subprocess_exec(
-        "codex",
+        executable("codex"),
         "app-server",
         "--stdio",
         cwd=Path.home(),
@@ -116,7 +144,7 @@ async def solve(task):
     with tempfile.TemporaryDirectory(prefix="codex-pair-") as tmp:
         result = Path(tmp) / "answer.txt"
         args = [
-            "codex",
+            executable("codex"),
             "exec",
             "--ignore-user-config",
             "--skip-git-repo-check",
@@ -163,7 +191,7 @@ async def solve(task):
                 await proc.communicate(prompt.encode())
             if proc.returncode or not result.is_file():
                 raise RuntimeError("Codex exec не вернул результат.")
-            answer = result.read_text().strip()
+            answer = result.read_text(encoding="utf-8").strip()
             if not answer or len(answer) > 16000:
                 raise ValueError("Ответ пуст или слишком длинный.")
             return answer

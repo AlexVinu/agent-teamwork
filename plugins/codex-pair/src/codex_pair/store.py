@@ -14,6 +14,7 @@ import iroh
 from . import account
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, private_file, sign, unwrap, validate
+from .native import private
 
 
 def secret_check(body):
@@ -43,7 +44,9 @@ class Project:
 
     async def create(self, name=None, backup=None, password=None):
         check(
-            self.root.is_dir() and self.root not in (Path.home(), Path("/")),
+            self.root.is_dir()
+            and self.root != Path.home().resolve()
+            and self.root != self.root.parent,
             "Выберите папку проекта",
         )
         if backup is not None:
@@ -81,7 +84,7 @@ class Project:
                 validate(doc, doc["owner"])
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         check(
-            not self.state.is_symlink() and not self.state.stat().st_mode & 0o077,
+            private(self.state),
             "Нужна приватная папка",
         )
         private_file(self.config, encode(profile))
@@ -95,7 +98,7 @@ class Project:
             "Сначала выполните init в папке проекта",
         )
         check(
-            not (self.config.stat().st_mode | self.state.stat().st_mode) & 0o077,
+            private(self.state) and private(self.config),
             "Нужны права 700/600",
         )
         profile = json.loads(self.config.read_bytes())

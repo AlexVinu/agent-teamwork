@@ -18,7 +18,7 @@ PROVIDERS = ("codex", "claude", "gemini")
 async def claude_cli(args, prompt=None):
     with tempfile.TemporaryDirectory() as tmp:
         proc = await asyncio.create_subprocess_exec(
-            "claude",
+            account.executable("claude"),
             *args,
             cwd=tmp,
             env={k: v for k, v in account.child_env().items() if k != "CODEX_HOME"},
