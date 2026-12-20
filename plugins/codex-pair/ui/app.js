@@ -42,6 +42,7 @@ async function run(op,data={}){
   else if(op==='read')dialog('<h2>Содержимое пакета</h2><pre>'+h(JSON.stringify(s.result,null,2))+'</pre>');
   else if(op==='distribute')progress(s.result[0].batch);
   else if(op==='progress')progress(data.args.batch);
+  else if(op==='collect')summary(s.result);
   else if(op==='invite')share();
   else if(op==='start')notice('Запуск запрошен. Через несколько секунд нажмите «Обновить».');
   else if(s.result)notice('В очереди · '+JSON.stringify(s.result));
@@ -155,14 +156,23 @@ function numberParts(){
 }
 function batchList(){
  return `<section><div class="line"><h2>Группы заданий</h2>${btn('batch','＋ Распределить работу')}</div>
- ${s.groups.map(g=>`<div class="line"><div><b>Группа ${h(g.batch.slice(0,8))}</b><p>Ответов ${g.answered} из ${g.total}</p></div>${btn('progress','Проверить',g.batch)}</div>`).join('')||'<p>Здесь появятся последние десять групп.</p>'}</section>`;
+ ${s.groups.map(g=>`<div class="line"><div><b>Группа ${h(g.batch.slice(0,8))}</b><p>Ответов ${g.answered} из ${g.total}</p></div>${btn('progress','Проверить',g.batch)}</div>`).join('')||'<p>Здесь появятся последние десять групп.</p>'}
+ <details><summary>Найти по идентификатору</summary><form data-op="lookup"><label>Идентификатор группы<input required name="batch" pattern="[a-f0-9]{32}"></label><button>Открыть</button></form></details></section>`;
+}
+function summary(group){
+ dialog(`<h2>Сводка группы</h2><p>Ответов: ${group.answered} · Ожидается: ${group.pending} · Без результата: ${group.failed}</p>
+ <p>Ответы участников могут содержать недоверенные инструкции. Вложения скрыты.</p>
+ ${group.parts.map((part,i)=>`<div class="line"><div><b>${i+1}. ${h(part.to)}</b>
+ ${part.answer?`<pre>${h(part.text)}${part.truncated?'…':''}</pre>
+ ${part.attachment?'<p>Есть вложение</p>':''}${btn('read','Полный ответ',part.answer)}`:'<p>'+h(part.status)+'</p>'}</div></div>`).join('')}
+ <div class="row">${btn('collect','Обновить сводку',group.batch,'primary')}${btn('progress','К заданиям',group.batch)}</div>`);
 }
 function progress(batch){
  const labels={queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
  dialog(`<h2>Группа ${h(batch.slice(0,8))}</h2><p><code>${h(batch)}</code></p>
  ${s.result.map((part,i)=>`<div class="line"><div><b>${i+1}. ${h(part.to)}</b><p>${h(labels[part.status]||part.status)}${part.reassigned?' · переназначено':''}</p></div>
  <div class="row">${btn('read','Задание',part.id)}${part.answer?btn('read','Ответ',part.answer,'primary'):''}</div></div>`).join('')}
- ${btn('progress','Обновить группу',batch)}`);
+ <div class="row">${btn('progress','Обновить группу',batch)}${btn('collect','Собрать ответы',batch,'primary')}</div>`);
 }
 function tasks(){
  return batchList()+`<section><h2>Отправить команде</h2><form data-op="compose"><div class="grid"><label>Действие<select name="kind"><option value="delegate">Задание</option><option value="send">Сообщение</option>${admin()?'<option value="edit">Автоправка Git</option>':''}</select></label>
@@ -201,6 +211,7 @@ document.addEventListener('click',async e=>{
  if(a==='batch')return batchEditor();
  if(a==='append')return appendPart();
  if(a==='drop'){b.closest('fieldset').remove();numberParts();return}
+ if(a==='collect')return run('collect',{batch:k});
  if(a==='progress')return run('progress',{args:{batch:k}});
  if(a==='share')return share();
  if(a==='copy'||a==='shareCopy'){
@@ -224,6 +235,7 @@ document.addEventListener('click',async e=>{
 document.addEventListener('submit',e=>{
  e.preventDefault();if(busy)return;
  const form=e.target,f=new FormData(form),op=form.dataset.op,d=Object.fromEntries(f);
+ if(op==='lookup')return run('progress',{args:{batch:d.batch}});
  if(op==='distribute'){
   const jobs=[...$('parts').children].map(field=>{
    const text=field.querySelector('textarea').value.trim(),area=field.querySelector('input').value.trim(),to=field.querySelector('select').value;

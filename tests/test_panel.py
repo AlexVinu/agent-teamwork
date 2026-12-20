@@ -60,6 +60,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(group["groups"][0]["total"], 2)
         parts = self.call("progress", args={"batch": batch})["result"]
         self.assertEqual([x["to"] for x in parts], ["bob", "bob"])
+        self.assertEqual(self.call("collect", batch=batch)["result"]["pending"], 2)
         self.assertEqual(self.call("status", "work")["groups"], [])
         cfg = self.call(
             "policy",

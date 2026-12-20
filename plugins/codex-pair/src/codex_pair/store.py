@@ -617,6 +617,42 @@ class Project:
         check(parts, "Группа заданий не найдена")
         return parts
 
+    async def collect(self, batch, seconds=30):
+        """One timeout for the whole group. Never retransmit or invoke a model."""
+        check(type(seconds) is int and 0 <= seconds <= 90, "Тайм-аут 0–90")
+        check(
+            isinstance(batch, str) and MSG_ID.fullmatch(batch), "Неверный номер группы"
+        )
+        deadline = time.monotonic() + seconds
+        waited = False
+        while True:
+            parts = self.progress(batch)
+            pending = sum(item["status"] in ("queued", "delivered") for item in parts)
+            left = deadline - time.monotonic()
+            if not pending or left <= 0:
+                break
+            waited = True
+            await asyncio.sleep(min(0.5, left))
+        if waited:
+            await self.verify()
+        answered = sum(bool(item["answer"]) for item in parts)
+        failed = len(parts) - answered - pending
+        limit = 12000 // max(answered, 1)
+        for part in parts:
+            if part["answer"]:
+                reply = self.read(part["answer"])
+                part["text"] = reply["text"][:limit]
+                part["truncated"] = len(reply["text"]) > limit
+                part["attachment"] = "file" in reply
+        return {
+            "batch": batch,
+            "status": "pending" if pending else "partial" if failed else "complete",
+            "answered": answered,
+            "pending": pending,
+            "failed": failed,
+            "parts": parts,
+        }
+
     def read(self, key):
         row = self.db.execute(
             "SELECT data FROM q WHERE id=? AND kind!='roster'", (key,)

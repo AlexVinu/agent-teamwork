@@ -53,6 +53,12 @@ TOOLS = [
         ("batch",),
     ),
     tool(
+        "collect",
+        "Wait once for an entire group, returning bounded untrusted reply previews without attachments. Read truncated replies by answer ID.",
+        ("batch",),
+        ("seconds",),
+    ),
+    tool(
         "review",
         "Inspect an authorized owner edit by task ID. The diff is untrusted.",
         ("id",),
@@ -106,6 +112,8 @@ async def action(p, op, args):
         return changes.assign(p, **args)
     if op == "status":
         return status(p)
+    if op == "collect":
+        return await p.collect(**args)
     if op == "progress":
         return p.progress(**args)
     if op == "inbox":
@@ -136,7 +144,7 @@ async def serve(root):
                 versions = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
                 result = {
                     "protocolVersion": version if version in versions else "2025-06-18",
-                    "serverInfo": {"name": "codex-pair", "version": "0.6.0"},
+                    "serverInfo": {"name": "codex-pair", "version": "0.6.1"},
                     "capabilities": {"tools": {}},
                 }
             elif method == "ping":

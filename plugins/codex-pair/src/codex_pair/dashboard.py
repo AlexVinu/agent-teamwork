@@ -112,6 +112,8 @@ class Panel:
                 )
             elif op == "reference":
                 changes.configure(p, d["mode"], d["files"], d.get("repo"))
+            elif op == "collect":
+                result = await p.collect(d["batch"], 0)
             elif op == "assemble":
                 result = review.assemble(p, d["ids"])
             elif op == "release":

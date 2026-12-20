@@ -134,6 +134,45 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(a.progress()), 10)
         self.assertEqual(a.progress(batch), parts)
 
+    async def test_collect_group(self):
+        a, b = self.a, self.b
+        a.configure(["task", "answer"], [], [], accept_from=["beta"])
+        (b.root / "note.txt").write_text("attachment body")
+        b.configure(["task", "answer"], ["note.txt"], [])
+        jobs = a.distribute([{"text": str(i), "to": "beta"} for i in range(3)])
+        batch = jobs[0]["batch"]
+        for job in jobs[:2]:
+            b.receive(a.code, a.read(job["id"]))
+            reply = b.send("answer", "x" * 7000, parent=job["id"], file="note.txt")[0]
+            a.receive(b.code, b.read(reply["id"]))
+        data = await action(a, "collect", {"batch": batch, "seconds": 0})
+        self.assertEqual(
+            (data["status"], data["answered"], data["pending"]), ("pending", 2, 1)
+        )
+        self.assertTrue(data["parts"][0]["attachment"])
+        self.assertTrue(data["parts"][0]["truncated"])
+        self.assertNotIn("attachment body", json.dumps(data))
+        self.assertEqual(sum(len(x.get("text", "")) for x in data["parts"]), 12000)
+        a.change(jobs[-1]["id"], "queued", "rejected")
+        data = await a.collect(batch, 1)
+        self.assertEqual((data["status"], data["failed"]), ("partial", 1))
+        with self.assertRaises(ValueError):
+            await a.collect(batch, 91)
+        with self.assertRaises(ValueError):
+            await b.collect(batch, 0)
+
+    async def test_collect_while_waiting(self):
+        a, b = self.a, self.b
+        job = a.distribute([{"text": "check", "to": "beta"}])[0]
+        b.receive(a.code, a.read(job["id"]))
+        reply = b.send("answer", "result", parent=job["id"])[0]
+        wait = asyncio.create_task(a.collect(job["batch"], 2))
+        await asyncio.sleep(0.01)
+        a.receive(b.code, b.read(reply["id"]))
+        group = await wait
+        self.assertEqual(group["status"], "complete")
+        self.assertEqual(group["parts"][0]["text"], "result")
+
     async def test_private_and_replay(self):
         a, b, c = self.a, self.b, self.c
         item = a.read(a.send("task", "only beta", to="beta")[0]["id"])
@@ -275,7 +314,7 @@ class Team(unittest.IsolatedAsyncioTestCase):
             b'{"id":1,"method":"tools/list"}\n{"id":2,"method":"tools/call","params":{"name":"pair_status"}}\n'
         )
         items = [json.loads(line)["result"] for line in out.splitlines()]
-        self.assertEqual(len(items[0]["tools"]), 11)
+        self.assertEqual(len(items[0]["tools"]), 12)
         self.assertTrue(items[1]["isError"])
 
     async def test_fallback_freezes_before_first_write(self):
