@@ -127,7 +127,15 @@ class Panel:
                     ],
                     stdin=subprocess.DEVNULL,
                 )
-            elif op in ("send", "delegate", "answer", "read", "edit"):
+            elif op in (
+                "send",
+                "delegate",
+                "answer",
+                "read",
+                "edit",
+                "distribute",
+                "progress",
+            ):
                 result = await action(p, op, d["args"])
             elif op not in ("status", "open", "stop"):
                 raise ValueError("Неизвестное действие")
@@ -142,6 +150,7 @@ class Panel:
                 "folders": self.folders(),
                 "running": self.running(root),
                 "history": p.history(),
+                "groups": p.progress(),
                 "invite": p.doc,
                 "result": result,
                 "edits": edits,

@@ -50,3 +50,7 @@ pre{background:#f0f5f2;padding:12px;border-radius:10px}
 .intro{max-width:710px}
 .steps{padding:16px;background:#eef7f2;border-radius:10px;margin-top:22px}
 @media(max-width:750px){body{display:block}aside{padding:15px}.brand{margin:0}footer,small{display:none}main{padding:20px}#tabs{gap:12px}section{padding:17px}h1{font-size:26px}}
+fieldset{min-width:0;border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+legend{font-weight:600;color:var(--green);padding:0 6px}
+fieldset textarea{margin-bottom:10px}
+fieldset .row input{flex:1 1 190px}

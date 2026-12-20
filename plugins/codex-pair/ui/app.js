@@ -35,6 +35,8 @@ async function run(op,data={}){
   if(op==='open')tab=0;
   $('modal').close();render();
   if(op==='read')dialog('<h2>Содержимое пакета</h2><pre>'+h(JSON.stringify(s.result,null,2))+'</pre>');
+  else if(op==='distribute')progress(s.result[0].batch);
+  else if(op==='progress')progress(data.args.batch);
   else if(op==='invite')share();
   else if(op==='start')notice('Запуск запрошен. Через несколько секунд нажмите «Обновить».');
   else if(s.result)notice('В очереди · '+JSON.stringify(s.result));
@@ -103,8 +105,42 @@ function policy(){
  <h3>Автоответы</h3><p>От кого принимать задания без подтверждения</p>${peers().map(([k,m])=>choice('auto',m.name,m.name,p.auto.includes(k))).join('')}</section></div>
  <p>Смена правил отменит все ещё не отправленные пакеты с данными.</p><button class="primary">Сохранить разрешения</button></form>`;
 }
+function batchEditor(){
+ dialog(`<h2>Разделить работу</h2><p>До 50 независимых заданий. Если хотя бы одно назначение невозможно, вся группа останется без отправки.</p>
+ <form data-op="distribute"><div id="parts"></div><div class="row">${btn('append','＋ Часть')}<button class="primary">Распределить</button></div></form>`);
+ appendPart();appendPart();
+}
+function appendPart(){
+ const parts=$('parts');
+ if(parts.children.length>=50)return notice('Можно добавить до 50 частей.',true);
+ parts.insertAdjacentHTML('beforeend',`<fieldset>
+ <legend>Часть</legend>
+ <textarea required maxlength="16000" aria-label="Задание" placeholder="Что нужно сделать и как проверить результат"></textarea>
+ <div class="row"><input aria-label="Область" placeholder="Область, например api">
+ <select aria-label="Исполнитель"><option value="">Автоподбор по области и нагрузке</option>${peers().map(([,m])=>opt(m.name,m.name)).join('')}</select>
+ ${btn('drop','Убрать','','danger')}</div></fieldset>`);
+ numberParts();
+}
+function numberParts(){
+ const fields=[...$('parts').children];
+ fields.forEach((f,i)=>{
+  f.querySelector('legend').textContent='Часть '+(i+1);
+  f.querySelector('button').hidden=fields.length===1;
+ });
+}
+function batchList(){
+ return `<section><div class="line"><h2>Группы заданий</h2>${btn('batch','＋ Распределить работу')}</div>
+ ${s.groups.map(g=>`<div class="line"><div><b>Группа ${h(g.batch.slice(0,8))}</b><p>Ответов ${g.answered} из ${g.total}</p></div>${btn('progress','Проверить',g.batch)}</div>`).join('')||'<p>Здесь появятся последние десять групп.</p>'}</section>`;
+}
+function progress(batch){
+ const labels={queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
+ dialog(`<h2>Группа ${h(batch.slice(0,8))}</h2><p><code>${h(batch)}</code></p>
+ ${s.result.map((part,i)=>`<div class="line"><div><b>${i+1}. ${h(part.to)}</b><p>${h(labels[part.status]||part.status)}</p></div>
+ <div class="row">${btn('read','Задание',part.id)}${part.answer?btn('read','Ответ',part.answer,'primary'):''}</div></div>`).join('')}
+ ${btn('progress','Обновить группу',batch)}`);
+}
 function tasks(){
- return `<section><h2>Отправить команде</h2><form data-op="compose"><div class="grid"><label>Действие<select name="kind"><option value="delegate">Задание</option><option value="send">Сообщение</option>${admin()?'<option value="edit">Автоправка Git</option>':''}</select></label>
+ return batchList()+`<section><h2>Отправить команде</h2><form data-op="compose"><div class="grid"><label>Действие<select name="kind"><option value="delegate">Задание</option><option value="send">Сообщение</option>${admin()?'<option value="edit">Автоправка Git</option>':''}</select></label>
  <label>Получатель<select name="to"><option value="">Автоподбор для задания</option><option value="*">Всем · только сообщения</option>${peers().map(([,m])=>opt(m.name,m.name)).join('')}</select></label></div>
  <label>Содержание<textarea required name="text" maxlength="16000"></textarea></label>
  <div class="grid"><label>Область задания<input name="area" placeholder="api"></label><label>Разрешённый файл<select name="file"><option value="">Без файла</option>${s.policy.files.map(f=>opt(f,f)).join('')}</select></label></div>
@@ -128,6 +164,10 @@ document.addEventListener('click',async e=>{
  const {key:k,action:a}=b.dataset;
  if(a==='tab'){tab=Number(k);render();notice();return}
  if(a==='open')return run('open',{root:k,mode:'existing'});
+ if(a==='batch')return batchEditor();
+ if(a==='append')return appendPart();
+ if(a==='drop'){b.closest('fieldset').remove();numberParts();return}
+ if(a==='progress')return run('progress',{args:{batch:k}});
  if(a==='share')return share();
  if(a==='copy'||a==='shareCopy'){
   try{await navigator.clipboard.writeText(a==='copy'?k:$('json').value);notice('Скопировано')}
@@ -149,6 +189,15 @@ document.addEventListener('click',async e=>{
 document.addEventListener('submit',e=>{
  e.preventDefault();if(busy)return;
  const form=e.target,f=new FormData(form),op=form.dataset.op,d=Object.fromEntries(f);
+ if(op==='distribute'){
+  const jobs=[...$('parts').children].map(field=>{
+   const text=field.querySelector('textarea').value.trim(),area=field.querySelector('input').value.trim(),to=field.querySelector('select').value;
+   return {text,...(area?{area}:{}),...(to?{to}:{})};
+  });
+  if(jobs.some(j=>!j.text))return notice('Заполните все задания.',true);
+  if(confirm('Поставить в очередь заданий: '+jobs.length+'? Автоподбор учитывает роли, области и локальную нагрузку.'))return run(op,{args:{jobs}});
+  return;
+ }
  if(op==='policy'){
   if(!confirm('Заменить правила и отменить ожидающие отправки?'))return;
   return run(op,{types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),files:rows(d.files)});

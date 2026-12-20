@@ -138,7 +138,7 @@ async def serve(root):
                 versions = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
                 result = {
                     "protocolVersion": version if version in versions else "2025-06-18",
-                    "serverInfo": {"name": "codex-pair", "version": "0.3.0"},
+                    "serverInfo": {"name": "codex-pair", "version": "0.4.0"},
                     "capabilities": {"tools": {}},
                 }
             elif method == "ping":

@@ -51,6 +51,16 @@ class PanelTests(unittest.TestCase):
             "join", "work", invite=json.dumps(c["invite"]), owner=a["public_id"]
         )
         self.assertEqual(len(joined["team"]), 2)
+        jobs = [
+            {"text": "first", "area": "api"},
+            {"text": "second", "to": "bob", "area": "api"},
+        ]
+        group = self.call("distribute", args={"jobs": jobs})
+        batch = group["groups"][0]["batch"]
+        self.assertEqual(group["groups"][0]["total"], 2)
+        parts = self.call("progress", args={"batch": batch})["result"]
+        self.assertEqual([x["to"] for x in parts], ["bob", "bob"])
+        self.assertEqual(self.call("status", "work")["groups"], [])
         cfg = self.call(
             "policy",
             "work",
@@ -84,7 +94,8 @@ class PanelTests(unittest.TestCase):
                             ),
                             timeout=3,
                         )
-                    self.assertEqual(err.exception.code, 403)
+                    with err.exception:
+                        self.assertEqual(err.exception.code, 403)
                 with urlopen(
                     Request(
                         base + "/api",
