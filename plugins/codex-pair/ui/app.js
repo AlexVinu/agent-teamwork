@@ -69,11 +69,18 @@ function render(){
  $('tabs').innerHTML=names.map((n,i)=>btn('tab',n,i,i===tab?'selected':'')).join('');
  $('view').innerHTML=[members,network,policy,tasks,git][tab]();
 }
+function presence(key){
+ if(key===s.public_id||!s.worker?.presence)return '';
+ const contact=s.worker.contacts[key];
+ if(!contact)return '<p>Нет свежих данных о связи</p>';
+ const path={direct:'напрямую',relay:'через ретранслятор'}[contact.path]||'маршрут неизвестен';
+ return '<p>На связи · '+path+' · '+h(new Date(contact.timestamp*1000).toLocaleTimeString())+'</p>';
+}
 function members(){
  const identity=`<section><div class="line"><div><h3>Мой открытый ключ</h3><code>${h(s.public_id)}</code></div>${btn('copy','Копировать',s.public_id)}</div></section>`;
  if(!s.revision)return identity+`<section><h2>Принять приглашение</h2><p>Передайте владельцу свой открытый ключ и отдельно сверьте его ключ.</p><form data-op="join"><label>Открытый ключ владельца<input name="owner" required pattern="[0-9a-f]{64}"></label><label>Подписанное приглашение JSON<textarea required name="invite"></textarea></label><button class="primary">Вступить в команду</button></form></section>`;
  return `<section><div class="line"><div><h2>Участники · ${team().length}</h2><p>Состав № ${s.revision} · ${s.worker?'Связь запущена':'Связь не запущена'}</p></div><div class="row">${admin()?btn('share','Приглашение')+btn('add','＋ Участник','','primary'):''}</div></div>
- ${team().map(([k,m])=>`<div class="line"><div class="row"><span class="avatar">${h(m.name[0].toUpperCase())}</span><div><h3>${h(m.name)} ${k===s.public_id?'· вы':''}</h3><p>${h(m.areas.join(', ')||'Все области')} ${m.manager?'· руководитель '+h(s.team[m.manager].name):''}</p></div></div><div class="row"><span class="tag">${roles[m.role]}</span>${admin()&&k!==s.public_id?btn('editMember','Настроить',k):''}</div></div>`).join('')}</section>`+identity;
+ ${team().map(([k,m])=>`<div class="line"><div class="row"><span class="avatar">${h(m.name[0].toUpperCase())}</span><div><h3>${h(m.name)} ${k===s.public_id?'· вы':''}</h3><p>${h(m.areas.join(', ')||'Все области')} ${m.manager?'· руководитель '+h(s.team[m.manager].name):''}</p>${presence(k)}</div></div><div class="row"><span class="tag">${roles[m.role]}</span>${admin()&&k!==s.public_id?btn('editMember','Настроить',k):''}</div></div>`).join('')}</section>`+identity;
 }
 function member(k){
  const m=s.team[k]||{areas:[],role:'worker'};
@@ -91,8 +98,8 @@ function share(){
 }
 function network(){
  return `<section><h2>${s.worker?'Связь работает':s.running?'Запуск связи':'Подключение через интернет'}</h2><p>Поиск по ключу через iroh. При недоступности прямого канала используется зашифрованная ретрансляция. Службам видны сетевые метаданные.</p>
- ${s.worker?'Последний маршрут · '+h(s.worker.last_path)+' · Осталось автозадач: '+h(s.worker.remaining):''}
- ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start"><label>Лимит автозадач за запуск<input name="count" type="number" min="0" max="100" value="0" required></label><p>Ноль оставляет ручные ответы. Автоответы используют лимит подписки для доверенных отправителей, включая ожидающие задачи.</p><button class="primary">Запустить связь</button></form>'}</section>
+ ${s.worker?'Последний маршрут · '+h(s.worker.last_path)+' · Осталось автозадач: '+h(s.worker.remaining)+(s.worker.presence?' · Проверка связи включена':''):''}
+ ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start">'+choice('presence','yes','Проверять доступность разрешённых участников',false)+'<p>Обе стороны должны включить проверку. Периодические запросы показывают время подключения и влияют на автоподбор.</p><label>Лимит автозадач за запуск<input name="count" type="number" min="0" max="100" value="0" required></label><p>Ноль оставляет ручные ответы. Автоответы используют лимит подписки для доверенных отправителей, включая ожидающие задачи.</p><button class="primary">Запустить связь</button></form>'}</section>
  <section><h2>Убрать из панели</h2><p>Останавливает местный процесс панели. Ключи и история остаются на Mac.</p>${btn('forget','Убрать проект','','danger')}</section>`;
 }
 function policy(){

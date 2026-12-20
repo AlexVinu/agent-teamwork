@@ -124,6 +124,7 @@ class Panel:
                         "--internet",
                         "--auto",
                         str(count),
+                        *(["--presence"] if d.get("presence") == "yes" else []),
                     ],
                     stdin=subprocess.DEVNULL,
                 )

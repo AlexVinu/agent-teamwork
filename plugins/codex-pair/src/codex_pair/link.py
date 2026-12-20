@@ -13,6 +13,8 @@ from . import account
 from .files import MAX_WIRE, check
 from .membership import encode
 
+PING = b'{"kind":"presence"}'
+PONG = b"available"
 ALPN = b"codex-teamwork/2"
 
 
@@ -45,18 +47,21 @@ class Link:
         self.network = None
         self.last = "waiting"
         self.error = None
+        self.contacts = {}
+        self.presence = False
         self.guard = asyncio.Lock()
 
     async def verify(self):
         async with self.guard:
             await self.p.verify()
 
-    async def start(self, *, internet=False, listen=None, routes=None):
+    async def start(self, *, internet=False, listen=None, routes=None, presence=False):
         await self.verify()
         check(self.p.code in self.p.team, "Нужно приглашение")
         self.lock = (self.p.state / "active.lock").open("a")
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.network = "internet" if internet else "direct"
+        self.presence = presence
         self.routes = routes or {}
         opts = {"secret_key": self.p.key.to_bytes(), "alpns": [ALPN]}
         if internet:
@@ -85,11 +90,18 @@ class Link:
                 )
                 stream = await conn.accept_bi()
                 raw = await stream.recv().read_to_end(MAX_WIRE)
+                if raw == PING and not self.can_probe(peer):
+                    return
                 await self.verify()
                 try:
-                    d = json.loads(raw)
-                    self.p.receive(peer, d)
-                    ack = d["id"].encode()
+                    if raw == PING:
+                        check(self.can_probe(peer), "Нет доступа")
+                        ack = PONG
+                    else:
+                        d = json.loads(raw)
+                        self.p.receive(peer, d)
+                        ack = d["id"].encode()
+                    self.seen(peer, conn)
                 except (
                     KeyError,
                     ValueError,
@@ -125,6 +137,42 @@ class Link:
             self.active.add(task)
             task.add_done_callback(self.active.discard)
 
+    def can_probe(self, peer):
+        return (
+            self.presence
+            and peer != self.p.code
+            and peer in self.p.team
+            and self.p.allowed(peer)
+        )
+
+    def seen(self, peer, conn):
+        if self.can_probe(peer):
+            self.contacts[peer] = {"timestamp": time.time(), "path": route(conn)}
+
+    async def probe(self, peer):
+        if not self.can_probe(peer):
+            return
+        try:
+            async with asyncio.timeout(12):
+                await self.deliver(peer, None)
+        except (TimeoutError, iroh.IrohError, OSError, KeyError, ValueError):
+            # A failed check is not proof of disconnection.
+            pass
+
+    async def monitor(self):
+        if not self.presence:
+            return
+        while True:
+            peers = [
+                k
+                for k in self.p.team
+                if self.can_probe(k)
+                and (self.network == "internet" or k in self.routes)
+            ]
+            for i in range(0, len(peers), 4):
+                await asyncio.gather(*(self.probe(k) for k in peers[i : i + 4]))
+            await asyncio.sleep(60)
+
     async def deliver(self, peer, item):
         addresses = [] if self.network == "internet" else [address(self.routes[peer])]
         dest = iroh.EndpointAddr(
@@ -142,6 +190,15 @@ class Link:
                         break
                     await asyncio.sleep(0.1)
                 await self.verify()
+                if item is None:
+                    check(self.can_probe(peer), "Нет доступа")
+                    stream = await conn.open_bi()
+                    send = stream.send()
+                    await send.write_all(PING)
+                    await send.finish()
+                    if await stream.recv().read_to_end(64) == PONG:
+                        self.seen(peer, conn)
+                    return
                 row = self.p.db.execute(
                     "SELECT data FROM q WHERE id=? AND status='queued' AND peer=? AND side='out'",
                     (item, peer),
@@ -165,6 +222,8 @@ class Link:
                 ack = await stream.recv().read_to_end(64)
                 check(ack in (item.encode(), b"rejected"), "Ошибка подтверждения")
                 self.last = route(conn)
+                if ack == item.encode():
+                    self.seen(peer, conn)
                 self.p.change(
                     item, "queued", "delivered" if ack == item.encode() else "rejected"
                 )
@@ -276,6 +335,13 @@ class Link:
                         "last_path": self.last,
                         "remaining": self.left,
                         "retry": self.error,
+                        "presence": self.presence,
+                        "contacts": {
+                            key: value
+                            for key, value in self.contacts.items()
+                            if self.can_probe(key)
+                            and 0 <= time.time() - value["timestamp"] < 150
+                        },
                     }
                 )
             )
@@ -293,6 +359,7 @@ class Link:
                     self.worker,
                     self.integrate,
                     self.health,
+                    self.monitor,
                 ):
                     group.create_task(fn())
         finally:

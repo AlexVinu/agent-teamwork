@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 import sqlite3
+import time
 from pathlib import Path
 
 import iroh
@@ -327,6 +328,22 @@ class Project:
             )
             self.insert(peer, "in", d)
 
+    def worker_status(self):
+        try:
+            info = json.loads((self.state / "status.json").read_text())
+        except FileNotFoundError:
+            return None
+        now = time.time()
+        if not 0 <= now - info["timestamp"] < 15:
+            return None
+        team = self.team
+        info["contacts"] = {
+            k: v
+            for k, v in info.get("contacts", {}).items()
+            if k in team and self.allowed(k) and 0 <= now - v["timestamp"] < 150
+        }
+        return info
+
     def choose(self, area):
         team = self.team
         candidates = [
@@ -338,8 +355,15 @@ class Project:
                 "SELECT peer,count(*) FROM q WHERE side='out' AND kind='task' AND status IN ('queued','delivered') GROUP BY peer"
             )
         )
+        contacts = (self.worker_status() or {}).get("contacts", {})
         return min(
-            candidates, key=lambda k: (not bool(team[k]["areas"]), loads.get(k, 0), k)
+            candidates,
+            key=lambda k: (
+                k not in contacts,
+                not bool(team[k]["areas"]),
+                loads.get(k, 0),
+                k,
+            ),
         )
 
     def enqueue(self, kind, text, to=None, area=None, file=None, parent=None):

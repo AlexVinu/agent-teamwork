@@ -3,7 +3,6 @@
 import asyncio
 import json
 import sys
-import time
 
 from . import changes
 from .store import Project, check
@@ -78,14 +77,6 @@ TOOLS[3]["inputSchema"]["properties"]["jobs"] = {
 
 
 def status(p):
-    path = p.state / "status.json"
-    worker = None
-    try:
-        info = json.loads(path.read_text())
-        if time.time() - info["timestamp"] < 15:
-            worker = info
-    except FileNotFoundError:
-        pass
     return {
         "git": p.get("git", {"mode": "off"}),
         "project": str(p.root),
@@ -94,7 +85,7 @@ def status(p):
         "revision": p.doc.get("revision"),
         "policy": p.policy,
         "accept_files": p.get("accept_files", False),
-        "worker": worker,
+        "worker": p.worker_status(),
     }
 
 

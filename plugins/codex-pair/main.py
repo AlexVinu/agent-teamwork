@@ -51,6 +51,7 @@ def parse():
     mode.add_argument("--internet", action="store_true")
     mode.add_argument("--listen")
     run.add_argument("--route", action="append", default=[], metavar="NAME=IP:PORT")
+    run.add_argument("--presence", action="store_true")
     run.add_argument("--auto", type=int, default=0)
     cfg = sub.add_parser("reference")
     cfg.add_argument("mode", choices=["commit", "pr", "off"])
@@ -161,7 +162,10 @@ async def main():
                 "Нужен --internet или --listen с --route",
             )
             await Link(p, args["auto"]).run(
-                internet=args["internet"], listen=args["listen"], routes=routes
+                internet=args["internet"],
+                listen=args["listen"],
+                routes=routes,
+                presence=args["presence"],
             )
         else:
             result = await action(

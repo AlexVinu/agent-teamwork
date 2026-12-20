@@ -5,6 +5,7 @@ import json
 import socket
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -232,6 +233,37 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(items[0]["tools"]), 10)
         self.assertTrue(items[1]["isError"])
 
+    async def test_contact_freshness(self):
+        a, b, c = self.a, self.b, self.c
+        path = a.state / "status.json"
+        now = time.time()
+
+        def save(age, expiry=0):
+            path.write_text(
+                json.dumps(
+                    {
+                        "timestamp": now - expiry,
+                        "presence": True,
+                        "contacts": {
+                            c.code: {"timestamp": now - age, "path": "direct"}
+                        },
+                    }
+                )
+            )
+
+        save(1)
+        self.assertEqual(a.choose(None), c.code)
+        save(151)
+        self.assertFalse(a.worker_status()["contacts"])
+        save(-10)
+        self.assertFalse(a.worker_status()["contacts"])
+        save(1, 16)
+        self.assertIsNone(a.worker_status())
+        save(1)
+        a.configure(["task"], [], [], peers=["beta"])
+        self.assertFalse(a.worker_status()["contacts"])
+        self.assertEqual(a.choose(None), b.code)
+
     async def test_loopback(self):
         a, b, c = self.a, self.b, self.c
         links = [Link(p, 1) for p in (a, b, c)]
@@ -246,14 +278,20 @@ class Team(unittest.IsolatedAsyncioTestCase):
             s.close()
         jobs = []
         for l in links:
-            await l.start(listen=routes[l.p.code], routes=routes)
+            await l.start(listen=routes[l.p.code], routes=routes, presence=l.p is not c)
             self.addAsyncCleanup(l.close)
-            jobs.extend(
-                [asyncio.create_task(l.listen()), asyncio.create_task(l.outgoing())]
-            )
+            jobs.append(asyncio.create_task(l.listen()))
         for p in (b, c):
             p.configure(["task", "answer", "message"], [], ["alpha"])
         try:
+            await links[0].probe(b.code)
+            self.assertEqual(links[0].contacts[b.code]["path"], "direct")
+            self.assertIn(a.code, links[1].contacts)
+            await links[0].probe(c.code)
+            self.assertNotIn(c.code, links[0].contacts)
+            self.assertFalse(links[2].contacts)
+            self.assertFalse(b.history())
+            jobs.extend(asyncio.create_task(link.outgoing()) for link in links)
             a.send("message", "all", to="*")
             req = a.distribute([{"text": "task1"}, {"text": "task2"}])
             with patch.object(account, "solve", AsyncMock(return_value="ok")):
