@@ -114,7 +114,44 @@ def register(target, cli):
         subprocess.run([cli, "plugin", *args], check=True)
 
 
-def install(selected, progress=print):
+def shortcut():
+    home = Path.home()
+    if windows:
+        dest = (
+            home
+            / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Agent Teamwork.cmd"
+        )
+        content = '@echo off\ncall "%USERPROFILE%\\.local\\share\\codex-teamwork\\Teamwork.cmd"\n'
+    elif system == "Darwin":
+        dest = home / "Applications/Agent Teamwork.command"
+        content = '#!/bin/sh\nexec "$HOME/.local/share/codex-teamwork/pair" ui\n'
+    else:
+        dest = home / ".local/share/applications/agent-teamwork.desktop"
+        command = (base / "pair").as_posix()
+        if not command.isprintable() or any(ch in command for ch in '\\"$`%'):
+            raise ValueError("Недопустимый путь для ярлыка")
+        content = (
+            "[Desktop Entry]\nType=Application\nName=Agent Teamwork\nTerminal=true\n"
+            f'Exec="{command}" ui\nIcon=utilities-terminal\nCategories=Development;\n'
+        )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Leave existing entries, including unrelated user files, alone.
+    try:
+        with dest.open("x", encoding="utf-8") as output:
+            output.write(content)
+        if not windows:
+            dest.chmod(0o700)
+    except FileExistsError:
+        if (
+            dest.is_symlink()
+            or not dest.is_file()
+            or dest.read_text(encoding="utf-8") != content
+        ):
+            raise ValueError("Ярлык с таким именем уже существует")
+    return dest
+
+
+def install(selected, progress=print, *, create_shortcut=False):
     preflight()
     if (
         not isinstance(selected, list)
@@ -179,6 +216,13 @@ def install(selected, progress=print):
     for target, cli in paths.items():
         progress("Регистрация " + target + ". Проверьте запросы в терминале")
         register(target, cli)
+    if create_shortcut:
+        try:
+            shortcut()
+        except (ValueError, OSError) as exc:
+            print(exc)
+            progress("Установка завершена без ярлыка. Проверьте терминал.")
+            return
     progress("Готово. Перезапустите выбранные клиенты.")
 
 

@@ -8,7 +8,7 @@ import time
 
 from .files import check
 from .link import Link
-from .native import worker_lock
+from .native import status_io, worker_lock
 from .store import Project
 
 
@@ -71,7 +71,7 @@ class LocalLink(Link):
                     group.create_task(fn())
         finally:
             self.routes.pop(self.p.code, None)
-            (self.p.state / "status.json").unlink(missing_ok=True)
+            status_io((self.p.state / "status.json").unlink, missing_ok=True)
             self.lock.close()
             self.p.db.close()
 

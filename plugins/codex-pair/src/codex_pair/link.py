@@ -10,7 +10,7 @@ import iroh
 
 from . import account
 from .files import MAX_WIRE, check
-from .native import worker_lock
+from .native import status_io, worker_lock
 
 PING = b'{"kind":"presence"}'
 PONG = b"available"
@@ -347,7 +347,7 @@ class Link:
                     }
                 )
             )
-            tmp.replace(path)
+            status_io(tmp.replace, path)
             await asyncio.sleep(2)
 
     async def run(self, **network):
@@ -372,5 +372,5 @@ class Link:
             task.cancel()
         await asyncio.gather(*self.active, return_exceptions=True)
         await self.endpoint.close()
-        (self.p.state / "status.json").unlink(missing_ok=True)
+        status_io((self.p.state / "status.json").unlink, missing_ok=True)
         self.lock.close()

@@ -2,6 +2,7 @@
 
 import os
 import stat
+import time
 from contextlib import contextmanager
 
 
@@ -64,3 +65,14 @@ def windows_file(root, parts):
         if not 0 < size < len(buffer) or buffer.value != "\\\\?\\" + str(path):
             raise OSError("Путь к открытому файлу изменился")
         yield stream.fileno()
+
+
+def status_io(operation, *args, **kwargs):
+    """Retry transient Windows sharing violations during atomic status updates."""
+    for attempt in range(6):
+        try:
+            return operation(*args, **kwargs)
+        except PermissionError:
+            if os.name != "nt" or attempt == 5:
+                raise
+            time.sleep(0.005 * (2**attempt))

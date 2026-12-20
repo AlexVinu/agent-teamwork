@@ -14,7 +14,7 @@ import iroh
 from . import account
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, private_file, sign, unwrap, validate
-from .native import private
+from .native import private, status_io
 
 
 def secret_check(body):
@@ -415,7 +415,7 @@ class Project:
 
     def worker_status(self):
         try:
-            info = json.loads((self.state / "status.json").read_text())
+            info = json.loads(status_io((self.state / "status.json").read_bytes))
         except FileNotFoundError:
             return None
         now = time.time()

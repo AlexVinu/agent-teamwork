@@ -15,7 +15,7 @@ from codex_pair import account
 from codex_pair.files import read_file, safe_name
 from codex_pair.link import Link
 from codex_pair.membership import wrap
-from codex_pair.native import worker_lock
+from codex_pair.native import status_io, worker_lock
 from codex_pair.store import Project
 from codex_pair.tools import action
 
@@ -285,6 +285,21 @@ class Team(unittest.IsolatedAsyncioTestCase):
             return
         with self.assertRaises(OSError):
             a.send("message", "test", to="beta", file=p.name)
+
+    def test_windows_status_race(self):
+        from unittest.mock import Mock
+
+        read = Mock(side_effect=[PermissionError(), b"ok"])
+        with (
+            patch("codex_pair.native.os") as system,
+            patch("codex_pair.native.time.sleep"),
+        ):
+            system.name = "nt"
+            self.assertEqual(status_io(read), b"ok")
+            failed = Mock(side_effect=PermissionError)
+            with self.assertRaises(PermissionError):
+                status_io(failed)
+            self.assertEqual(failed.call_count, 6)
 
     def test_worker_exclusion(self):
         with worker_lock(self.a.state), self.assertRaises(OSError):

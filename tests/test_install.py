@@ -42,7 +42,7 @@ class Install(unittest.TestCase):
             def post(path, auth=token, site=origin):
                 req = urllib.request.Request(
                     origin + path,
-                    b'["codex"]',
+                    b'{"clients":["codex"],"shortcut":true}',
                     headers={"Origin": site, "Authorization": auth},
                 )
                 with urllib.request.urlopen(req, timeout=3) as reply:
@@ -71,6 +71,7 @@ class Install(unittest.TestCase):
             worker.join(5)
             self.assertFalse(worker.is_alive())
             self.assertEqual(install.call_args.args[0], ["codex"])
+            self.assertTrue(install.call_args.kwargs["create_shortcut"])
             self.assertEqual(run.call_args.args[0][-1], "ui")
 
     def test_clients(self):
@@ -94,6 +95,12 @@ class Install(unittest.TestCase):
                 patch("subprocess.run") as run,
             ):
                 app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
+                launch = app["shortcut"]()
+                self.assertEqual(app["shortcut"](), launch)
+                launch.write_text("custom")
+                with self.assertRaises(ValueError):
+                    app["shortcut"]()
+                self.assertEqual(launch.read_text(), "custom")
                 install = app["install"]
                 base = app["base"]
                 with patch.dict(

@@ -32,9 +32,19 @@ def launch(install, preflight, clients, python, entry, intel):
 
     def worker(names):
         try:
-            install(names, progress)
+            if not isinstance(names, dict) or not isinstance(
+                names.get("shortcut"), bool
+            ):
+                raise TypeError("Неверные параметры установки")
+            install(names.get("clients"), progress, create_shortcut=names["shortcut"])
             state.update(phase="done")
-        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+        except (
+            TypeError,
+            ValueError,
+            OSError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ) as error:
             print(error, flush=True)
             state.update(
                 phase="error",
