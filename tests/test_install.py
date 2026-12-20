@@ -1,72 +1,161 @@
 import json
 import runpy
 import tempfile
+import threading
+import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class Install(unittest.TestCase):
-    def test_linux_platforms(self):
-        for arch in ("x86_64", "aarch64"):
-            with (
-                patch("platform.system", return_value="Linux"),
-                patch("platform.machine", return_value=arch),
-            ):
-                self.test_clients()
+    def test_wizard(self):
+        wizard = runpy.run_path(str(ROOT / "scripts/wizard.py"))
+        opened = threading.Event()
+        install = Mock()
+        with (
+            patch(
+                "webbrowser.open", side_effect=lambda url: opened.set() or True
+            ) as browser,
+            patch("subprocess.run") as run,
+        ):
+            worker = threading.Thread(
+                target=wizard["launch"],
+                args=(
+                    install,
+                    lambda: None,
+                    {"codex": True},
+                    "python",
+                    Path("main.py"),
+                    False,
+                ),
+                daemon=True,
+            )
+            worker.start()
+            self.assertTrue(opened.wait(5))
+            origin, token = browser.call_args.args[0].split("/#")
+
+            def post(path, auth=token, site=origin):
+                req = urllib.request.Request(
+                    origin + path,
+                    b'["codex"]',
+                    headers={"Origin": site, "Authorization": auth},
+                )
+                with urllib.request.urlopen(req, timeout=3) as reply:
+                    return json.load(reply)["phase"]
+
+            with urllib.request.urlopen(origin, timeout=3) as response:
+                html = response.read()
+                self.assertIn(b"Agent Teamwork", html)
+                self.assertNotIn(token.encode(), html)
+            for args in [
+                ("/start", "bad"),
+                ("/start", token, "https://example.org"),
+                ("/open",),
+            ]:
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    post(*args)
+                self.assertIn(caught.exception.code, (403, 409))
+                caught.exception.close()
+            install.assert_not_called()
+            post("/start")
+            for _ in range(20):
+                if post("/status") == "done":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(post("/open"), "opening")
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(install.call_args.args[0], ["codex"])
+            self.assertEqual(run.call_args.args[0][-1], "ui")
 
     def test_clients(self):
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(Path, "home", return_value=Path(tmp)),
-            patch("os.umask"),
-            patch("venv.create"),
-            patch("shutil.which", side_effect=lambda name: "/bin/" + name),
-            patch("subprocess.run") as run,
-            patch("builtins.print"),
-        ):
-            base = Path(tmp) / ".local/share/codex-teamwork"
-            for provider in ("runtime", "codex", "claude", "gemini"):
-                run.reset_mock()
-                with patch("sys.argv", ["install.py", provider]):
-                    runpy.run_path(str(ROOT / "scripts/install.py"))
-                commands = [call.args[0] for call in run.call_args_list]
-                self.assertIn("--require-hashes", commands[0])
-                self.assertTrue((base / "pair").is_file())
-                self.assertTrue((base / "Teamwork.command").is_file())
-                self.assertTrue(
-                    (
-                        base
-                        / "market/plugins/codex-pair/skills/teamwork-settings/SKILL.md"
-                    ).is_file()
-                )
-                if provider == "runtime":
-                    self.assertEqual(len(commands), 1)
-                    continue
-                self.assertEqual(commands[-1][0], "/bin/" + provider)
-                manifest = (
-                    base
-                    / {
-                        "codex": "market/plugins/codex-pair/.mcp.json",
-                        "claude": "market/plugins/claude/.mcp.json",
-                        "gemini": "gemini/gemini-extension.json",
-                    }[provider]
-                )
-                info = json.loads(manifest.read_text())
-                server = next(iter(info["mcpServers"].values()))
-                self.assertIn(
-                    "--provider " + provider + " mcp", " ".join(server["args"])
-                )
-                if provider == "claude":
+        for system, arch in [
+            ("Windows", "AMD64"),
+            ("Darwin", "x86_64"),
+            ("Darwin", "arm64"),
+            ("Linux", "x86_64"),
+            ("Linux", "aarch64"),
+        ]:
+            with (
+                self.subTest(system=system, arch=arch),
+                tempfile.TemporaryDirectory(prefix="Team work ") as tmp,
+                patch.object(Path, "home", return_value=Path(tmp)),
+                patch("platform.system", return_value=system),
+                patch("platform.machine", return_value=arch),
+                patch("platform.libc_ver", return_value=("glibc", "2.28")),
+                patch("sys.version_info", (3, 13, 0)),
+                patch("venv.create"),
+                patch("shutil.which", return_value="tool"),
+                patch("subprocess.run") as run,
+            ):
+                app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
+                install = app["install"]
+                base = app["base"]
+                with patch.dict(
+                    install.__globals__,
+                    {"find_client": lambda key, base=base: str(base / key)},
+                ):
+                    with self.assertRaises(ValueError):
+                        install(["other"])
+                    run.assert_not_called()
+                    install(["codex", "claude", "gemini"], Mock())
+                    commands = [call.args[0] for call in run.call_args_list]
+                    self.assertIn("--require-hashes", commands[0])
+                    self.assertEqual(
+                        any("intel.py" in str(cmd) for cmd in commands), app["intel"]
+                    )
+                    self.assertEqual(
+                        [Path(cmd[0]).name for cmd in commands[-5:]],
+                        ["codex", "codex", "claude", "claude", "gemini"],
+                    )
+                    codex = app["plugin"] / ".mcp.json"
+                    before = codex.read_bytes()
+                    install(["gemini"], Mock())
+                    self.assertEqual(codex.read_bytes(), before)
+                    self.assertIn("tool_timeout_sec", codex.read_text())
+                    self.assertTrue(
+                        (base / ("pair.cmd" if app["windows"] else "pair")).is_file()
+                    )
+                    self.assertTrue(
+                        (
+                            base
+                            / ("Teamwork.cmd" if app["windows"] else "Teamwork.command")
+                        ).is_file()
+                    )
+                    self.assertTrue(
+                        (app["plugin"] / "skills/teamwork-settings/SKILL.md").is_file()
+                    )
                     catalog = json.loads(
-                        (base / "market/.claude-plugin/marketplace.json").read_text()
+                        (base / "market/.claude-plugin/marketplace.json").read_bytes()
                     )
                     self.assertEqual(
                         catalog["plugins"][0]["source"], "./plugins/claude"
                     )
-            self.assertIn(
-                "tool_timeout_sec",
-                (base / "market/plugins/codex-pair/.mcp.json").read_text(),
-            )
+                    for provider, path in [
+                        ("codex", codex),
+                        ("claude", base / "market/plugins/claude/.mcp.json"),
+                        ("gemini", base / "gemini/gemini-extension.json"),
+                    ]:
+                        server = next(
+                            iter(json.loads(path.read_bytes())["mcpServers"].values())
+                        )
+                        self.assertEqual(
+                            Path(server["command"]),
+                            base
+                            / (
+                                "venv/Scripts/python.exe"
+                                if app["windows"]
+                                else "venv/bin/python"
+                            ),
+                        )
+                        self.assertEqual(
+                            server["args"][-3:], ["--provider", provider, "mcp"]
+                        )
+                    run.reset_mock()
+                    install([], Mock())
+                    self.assertEqual(run.call_count, 3 if app["intel"] else 2)

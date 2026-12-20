@@ -7,6 +7,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "plugins/codex-pair/"
 EXPECTED = {
+    "Install.cmd",
+    "Teamwork.cmd",
+    "pair.cmd",
+    "scripts/wizard.py",
+    "scripts/setup.html",
+    "scripts/intel.py",
     PLUGIN + "src/codex_pair/native.py",
     ".gitignore",
     ".claude-plugin/marketplace.json",

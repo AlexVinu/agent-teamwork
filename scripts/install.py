@@ -1,8 +1,9 @@
-"""Install from the local marketplace under the current account, without sudo."""
+"""Install selected local clients without administrative privileges."""
 
 import json
 import os
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -13,72 +14,193 @@ root = Path(__file__).resolve().parents[1]
 base = Path.home() / ".local/share/codex-teamwork"
 market = base / "market"
 plugin = market / "plugins/codex-pair"
-python = base / "venv/bin/python"
 system = platform.system()
 arch = platform.machine().lower()
-supported = (system == "Darwin" and arch == "arm64") or (
-    system == "Linux" and arch in ("x86_64", "aarch64")
-)
-if sys.version_info < (3, 11) or not supported:
-    sys.exit(
-        "Требуются Python 3.11+ и macOS Apple Silicon или Linux x86_64/aarch64 (glibc 2.28+)."
-    )
-target = sys.argv[1] if len(sys.argv) > 1 else "codex"
-if target not in ("codex", "claude", "gemini", "runtime") or len(sys.argv) > 2:
-    sys.exit("Выберите codex, claude, gemini или runtime.")
-cli = shutil.which(target) if target != "runtime" else None
-if target != "runtime" and not cli:
-    sys.exit(f"Добавьте {target} в PATH и войдите в клиент.")
-os.umask(0o077)
-base.mkdir(parents=True, exist_ok=True)
-if not python.is_file():
-    venv.create(base / "venv", with_pip=True)
-subprocess.run(
-    [
-        python,
-        "-m",
-        "pip",
-        "--disable-pip-version-check",
-        "install",
-        "--only-binary=:all:",
-        "--require-hashes",
-        "-r",
-        root / "requirements.txt",
-    ],
-    check=True,
-)
-for path in [".agents/plugins", "plugins/codex-pair"]:
-    shutil.copytree(
-        root / path,
-        market / path,
-        dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("__pycache__", ".mcp.json"),
-    )
-shutil.copy2(root / "pair", base / "pair")
-shutil.copy2(root / "Teamwork.command", base / "Teamwork.command")
-if target == "codex":
+windows = system == "Windows"
+intel = system == "Darwin" and arch == "x86_64"
+python = base / ("venv/Scripts/python.exe" if windows else "venv/bin/python")
+clients = ("codex", "claude", "gemini")
+
+
+def preflight():
+    platforms = {
+        "Darwin": ("arm64", "x86_64"),
+        "Linux": ("x86_64", "aarch64"),
+        "Windows": ("amd64", "x86_64"),
+    }
+    if arch not in platforms.get(system, ()) or sys.maxsize <= 2**32:
+        raise ValueError(f"Нет сборки для {system} {arch}")
+    minimum = 13 if windows else 12 if intel else 11
+    if (
+        sys.implementation.name != "cpython"
+        or not (3, minimum) <= sys.version_info[:2] <= (3, 14)
+        or getattr(sys, "_is_gil_enabled", lambda: True)() is False
+    ):
+        raise ValueError(
+            f"Установите стандартный CPython 3.{minimum}–3.14 x64 или ARM64"
+        )
+    if system == "Linux":
+        libc, version = platform.libc_ver()
+        if libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 28):
+            raise ValueError("Для Linux нужна glibc 2.28+")
+    if intel and not (shutil.which("cargo") and shutil.which("clang")):
+        raise ValueError("Нужны Rust 1.91+, Xcode Command Line Tools и OpenSSL 3")
+
+
+def find_client(name):
+    if windows and os.name == "nt":
+        for folder in os.get_exec_path():
+            if os.path.isabs(folder):
+                for ext in (".exe", ".cmd"):
+                    path = Path(folder) / (name + ext)
+                    if path.is_file():
+                        return str(path)
+        return None
+    return shutil.which(name)
+
+
+def register(target, cli):
+    if target == "codex":
+        manifest = plugin / ".mcp.json"
+        info = {}
+        key = "codex_pair"
+    elif target == "claude":
+        for path in [".claude-plugin", "plugins/claude"]:
+            shutil.copytree(
+                root / path,
+                market / path,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(".mcp.json"),
+            )
+        manifest = market / "plugins/claude/.mcp.json"
+        info = {}
+        key = "agent_teamwork"
+    else:
+        extension = base / "gemini"
+        extension.mkdir(exist_ok=True)
+        manifest = extension / "gemini-extension.json"
+        info = json.loads((root / manifest.name).read_bytes())
+        key = "agent_teamwork"
     mcp = {
         "command": str(python),
-        "args": ["-IB", str(plugin / "main.py"), "--provider", "codex", "mcp"],
-        "env": {
-            "PATH": str(Path(cli).parent)
-            + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        },
-        "tool_timeout_sec": 130,
+        "args": [
+            "-IB",
+            "-X",
+            "utf8",
+            str(plugin / "main.py"),
+            "--provider",
+            target,
+            "mcp",
+        ],
     }
-    (plugin / ".mcp.json").write_text(json.dumps({"mcpServers": {"codex_pair": mcp}}))
-    subprocess.run([cli, "plugin", "marketplace", "add", str(market)], check=True)
-    subprocess.run([cli, "plugin", "add", "codex-pair@codex-pair-local"], check=True)
-elif target == "claude":
-    for path in [".claude-plugin", "plugins/claude"]:
-        shutil.copytree(root / path, market / path, dirs_exist_ok=True)
-    subprocess.run([cli, "plugin", "marketplace", "add", str(market)], check=True)
+    if target == "codex":
+        mcp["tool_timeout_sec"] = 130
+        if not windows:
+            mcp["env"] = {
+                "PATH": str(Path(cli).parent)
+                + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+            }
+    info["mcpServers"] = {key: mcp}
+    manifest.write_text(json.dumps(info), encoding="utf-8")
+    if target == "gemini":
+        subprocess.run([cli, "extensions", "install", str(extension)], check=True)
+    else:
+        subprocess.run([cli, "plugin", "marketplace", "add", str(market)], check=True)
+        args = (
+            ["add", "codex-pair@codex-pair-local"]
+            if target == "codex"
+            else ["install", "agent-teamwork@agent-teamwork"]
+        )
+        subprocess.run([cli, "plugin", *args], check=True)
+
+
+def install(selected, progress=print):
+    preflight()
+    if (
+        not isinstance(selected, list)
+        or any(t not in clients for t in selected)
+        or len(set(selected)) != len(selected)
+    ):
+        raise ValueError("Неизвестный или повторный клиент")
+    paths = {name: find_client(name) for name in selected}
+    for name, cli in paths.items():
+        if not cli:
+            raise ValueError(f"Добавьте {name} в PATH и войдите в клиент.")
+    progress("Подготовка среды Python")
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if base.is_symlink() or getattr(base, "is_junction", lambda: False)():
+        raise ValueError("Каталог установки не может быть ссылкой")
+    if not python.is_file():
+        venv.create(base / "venv", with_pip=True)
+    progress("Загрузка и проверка зависимостей")
     subprocess.run(
-        [cli, "plugin", "install", "agent-teamwork@agent-teamwork"], check=True
+        [
+            python,
+            "-I",
+            "-m",
+            "pip",
+            "--disable-pip-version-check",
+            "install",
+            "--only-binary=:all:",
+            "--require-hashes",
+            "-r",
+            root / "requirements.txt",
+        ],
+        check=True,
     )
-elif target == "gemini":
-    extension = base / "gemini"
-    extension.mkdir(exist_ok=True)
-    shutil.copy2(root / "gemini-extension.json", extension)
-    subprocess.run([cli, "extensions", "install", str(extension)], check=True)
-print("Agent Teamwork установлен. Запустите ./pair ui и выберите аккаунт.")
+    if intel:
+        progress(
+            "Сборка cryptography и iroh для Intel. Это может занять несколько минут"
+        )
+        subprocess.run([python, "-I", root / "scripts/intel.py"], check=True)
+    progress("Проверка среды и установка панели")
+    subprocess.run(
+        [
+            python,
+            "-IB",
+            "-c",
+            "import iroh; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; iroh.SecretKey.generate()",
+        ],
+        check=True,
+    )
+    for path in [".agents/plugins", "plugins/codex-pair"]:
+        shutil.copytree(
+            root / path,
+            market / path,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", ".mcp.json"),
+        )
+    for name in (
+        ("pair.cmd", "Teamwork.cmd") if windows else ("pair", "Teamwork.command")
+    ):
+        shutil.copy2(root / name, base / name)
+        if not windows:
+            (base / name).chmod(0o700)
+    for target, cli in paths.items():
+        progress("Регистрация " + target + ". Проверьте запросы в терминале")
+        register(target, cli)
+    progress("Готово. Перезапустите выбранные клиенты.")
+
+
+def main():
+    os.umask(0o077)
+    args = sys.argv[1:] or ["codex"]
+    if args == ["wizard"]:
+        wizard = runpy.run_path(str(root / "scripts/wizard.py"))
+        wizard["launch"](
+            install,
+            preflight,
+            {name: bool(find_client(name)) for name in clients},
+            python,
+            plugin / "main.py",
+            intel,
+        )
+    else:
+        install([] if args == ["runtime"] else args)
+
+
+if __name__ in ("__main__", "<run_path>"):
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

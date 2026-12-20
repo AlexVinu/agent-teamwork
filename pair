@@ -3,7 +3,7 @@ set -eu
 umask 077
 BASE="$HOME/.local/share/codex-teamwork"
 APP="ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS"
-PATH="/opt/homebrew/bin:/usr/local/bin:$PATH:/Applications/$APP:$HOME/Applications/$APP:$HOME/Desktop/$APP:/Applications/Codex.app/Contents/Resources"
+PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH:/Applications/$APP:$HOME/Applications/$APP:$HOME/Desktop/$APP:/Applications/Codex.app/Contents/Resources"
 export PATH
 if [ "${1-}" = install ]; then
   shift
