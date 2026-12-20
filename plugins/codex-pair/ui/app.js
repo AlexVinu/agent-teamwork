@@ -1,0 +1,171 @@
+'use strict';
+const $=id=>document.getElementById(id);
+const token=location.hash.slice(1)||sessionStorage.getItem('session');
+sessionStorage.setItem('session',token);history.replaceState(null,'','/');
+const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const h=escapeHtml, names=['Команда','Связь','Разрешения','Задачи','Git'];
+const roles={owner:'Владелец',lead:'Координатор',worker:'Исполнитель',observer:'Наблюдатель'};
+const rows=t=>t.split('\n').map(s=>s.trim()).filter(Boolean);
+const opt=(k,v,chosen)=>`<option value="${h(k)}" ${k===chosen?'selected':''}>${h(v)}</option>`;
+const btn=(a,t,k='',cls='')=>`<button type="button" class="${cls}" data-action="${a}" data-key="${h(k)}">${h(t)}</button>`;
+const choice=(name,key,label,checked)=>`<label><input type="checkbox" name="${name}" value="${h(key)}" ${checked?'checked':''}> ${h(label)}</label>`;
+let s=null,tab=0,busy=false;
+const team=()=>Object.entries(s.team);
+const peers=()=>team().filter(([k])=>k!==s.public_id);
+const admin=()=>s.invite.owner===s.public_id;
+function notice(msg='',error=false){
+ const el=$('modal').open?$('dialogNotice'):$('notice');
+ el.textContent=msg;el.className=error?'error':'';
+}
+function dialog(html){
+ $('sheet').innerHTML=html+'<p id="dialogNotice" role="status"></p>';
+ if(!$('modal').open)$('modal').showModal();
+}
+async function run(op,data={}){
+ if(busy)return;
+ busy=true;notice('Выполняется…');
+ try{
+  const res=await fetch('/api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({root:s?.project,op,...data})});
+  const obj=await res.json();
+  if(!res.ok)throw Error(obj.error);
+  notice();
+  if(op==='choose'){if(obj)$('root').value=obj;return}
+  if(op==='list'||op==='forget'){home(obj);return}
+  s=obj;
+  if(op==='open')tab=0;
+  $('modal').close();render();
+  if(op==='read')dialog('<h2>Содержимое пакета</h2><pre>'+h(JSON.stringify(s.result,null,2))+'</pre>');
+  else if(op==='invite')share();
+  else if(op==='start')notice('Запуск запрошен. Через несколько секунд нажмите «Обновить».');
+  else if(s.result)notice('В очереди · '+JSON.stringify(s.result));
+  else if(!['open','status'].includes(op))notice('Готово');
+ }catch(e){notice(e.message,true)}
+ finally{busy=false}
+}
+function sidebar(folders){
+ $('projects').innerHTML=folders.map(path=>btn('open',path.split('/').pop(),path,s?.project===path?'selected':'')).join('');
+ [...$('projects').children].forEach(b=>b.title=b.dataset.key);
+}
+function home(folders){
+ s=null;sidebar(folders);$('refresh').hidden=true;$('title').textContent='Подключение проекта';
+ $('subtitle').textContent='У каждого проекта свой ключ, состав команды и правила доступа.';
+ $('tabs').innerHTML='';
+ $('view').innerHTML=`<section class="intro"><h2>Папка на этом Mac</h2><p>Откройте корень проекта, с которым будет работать Codex.</p>
+ <form data-op="open"><label for="root">Локальный путь</label><div class="row"><input id="root" name="root" required placeholder="Выберите папку или введите путь">${btn('choose','Выбрать папку…')}</div>
+ <label>Как подключиться<select id="mode" name="mode"><option value="owner">Создать команду</option><option value="member">Вступить по приглашению</option><option value="existing">Открыть настроенный проект</option></select></label>
+ <label id="nameField">Ваше имя в команде<input name="name" placeholder="Например, alex" pattern="[a-z][a-z0-9_\\x2d]{0,47}"></label>
+ <div class="steps" id="hint">Плагин свяжет эту папку с текущим профилем Codex CLI. Вложения и автоматические ответы изначально выключены.</div>
+ <button class="primary">Продолжить →</button></form></section>`;
+ $('mode').onchange=()=>{
+ $('nameField').hidden=$('mode').value!=='owner';
+ $('nameField').querySelector('input').disabled=$('nameField').hidden;
+ $('hint').textContent=({owner:'После создания вы сможете пригласить участников.',member:'Сначала получите открытый ключ и отправьте его владельцу. Затем вставьте подписанное приглашение.',existing:'Откройте папку, ранее настроенную через CLI или панель.'})[$('mode').value]};
+}
+function render(){
+ sidebar(s.folders);$('refresh').hidden=false;
+ $('title').textContent=s.project.split('/').pop();$('subtitle').textContent=s.project;
+ $('tabs').innerHTML=names.map((n,i)=>btn('tab',n,i,i===tab?'selected':'')).join('');
+ $('view').innerHTML=[members,network,policy,tasks,git][tab]();
+}
+function members(){
+ const identity=`<section><div class="line"><div><h3>Мой открытый ключ</h3><code>${h(s.public_id)}</code></div>${btn('copy','Копировать',s.public_id)}</div></section>`;
+ if(!s.revision)return identity+`<section><h2>Принять приглашение</h2><p>Передайте владельцу свой открытый ключ и отдельно сверьте его ключ.</p><form data-op="join"><label>Открытый ключ владельца<input name="owner" required pattern="[0-9a-f]{64}"></label><label>Подписанное приглашение JSON<textarea required name="invite"></textarea></label><button class="primary">Вступить в команду</button></form></section>`;
+ return `<section><div class="line"><div><h2>Участники · ${team().length}</h2><p>Состав № ${s.revision} · ${s.worker?'Связь запущена':'Связь не запущена'}</p></div><div class="row">${admin()?btn('share','Приглашение')+btn('add','＋ Участник','','primary'):''}</div></div>
+ ${team().map(([k,m])=>`<div class="line"><div class="row"><span class="avatar">${h(m.name[0].toUpperCase())}</span><div><h3>${h(m.name)} ${k===s.public_id?'· вы':''}</h3><p>${h(m.areas.join(', ')||'Все области')} ${m.manager?'· руководитель '+h(s.team[m.manager].name):''}</p></div></div><div class="row"><span class="tag">${roles[m.role]}</span>${admin()&&k!==s.public_id?btn('editMember','Настроить',k):''}</div></div>`).join('')}</section>`+identity;
+}
+function member(k){
+ const m=s.team[k]||{areas:[],role:'worker'};
+ dialog(`<h2>${k?'Роль и подчинение':'Пригласить участника'}</h2><form data-op="invite">
+ <label>Имя<input name="name" required pattern="[a-z][a-z0-9_\\x2d]{0,47}" value="${h(m.name)}"></label>
+ <label>Открытый ключ участника<input name="key" required pattern="[0-9a-f]{64}" ${k?'readonly':''} value="${h(k)}"></label>
+ <label>Роль<select name="role">${Object.entries(roles).slice(1).map(([v,n])=>opt(v,n,m.role)).join('')}</select></label>
+ <label>Руководитель<select name="manager"><option value="">Без подчинения</option>${team().filter(([id,x])=>k!==id&&['lead','owner'].includes(x.role)).map(([id,x])=>opt(id,x.name,m.manager)).join('')}</select></label>
+ <label>Области через запятую<input name="areas" placeholder="api, tests" value="${h(m.areas.join(', '))}"></label>
+ <div class="row"><button class="primary">Сохранить и создать приглашение</button>${k?btn('remove','Исключить',k,'danger'):''}</div></form>`);
+}
+function share(){
+ dialog(`<h2>Приглашение · № ${s.revision}</h2><p>Передайте участнику подписанный состав. Ключ владельца сверьте по независимому каналу.</p>
+ <textarea readonly rows="6" id="json">${h(JSON.stringify(s.invite))}</textarea><div class="row">${btn('shareCopy','Копировать приглашение','','primary')}${btn('copy','Ключ владельца',s.invite.owner)}</div>`)
+}
+function network(){
+ return `<section><h2>${s.worker?'Связь работает':s.running?'Запуск связи':'Подключение через интернет'}</h2><p>Поиск по ключу через iroh. При недоступности прямого канала используется зашифрованная ретрансляция. Службам видны сетевые метаданные.</p>
+ ${s.worker?'Последний маршрут · '+h(s.worker.last_path)+' · Осталось автозадач: '+h(s.worker.remaining):''}
+ ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start"><label>Лимит автозадач за запуск<input name="count" type="number" min="0" max="100" value="0" required></label><p>Ноль оставляет ручные ответы. Автоответы используют лимит подписки для доверенных отправителей, включая ожидающие задачи.</p><button class="primary">Запустить связь</button></form>'}</section>
+ <section><h2>Убрать из панели</h2><p>Останавливает местный процесс панели. Ключи и история остаются на Mac.</p>${btn('forget','Убрать проект','','danger')}</section>`;
+}
+function policy(){
+ const p=s.policy;
+ return `<form data-op="policy"><div class="grid"><section><h2>Разрешённые данные</h2>${Object.entries({message:'Сообщения',task:'Задания',answer:'Ответы'}).map(([v,n])=>choice('types',v,n,p.types.includes(v))).join('')}
+ ${choice('accept','yes','Принимать вложения',s.accept_files)}
+ <label>Файлы для отправки<textarea name="files" placeholder="src/example.py">${h(p.files.join('\n'))}</textarea></label><p>Один путь на строку относительно проекта. Текст UTF-8 до 64 КиБ. Пустой список запрещает вложения.</p></section>
+ <section><h2>Контакты</h2>${choice('all','yes','Все, включая будущих участников',p.peers==null)}
+ <p>Если выбран общий доступ, список ниже не применяется.</p>${peers().map(([k,m])=>choice('peers',m.name,m.name,p.peers?.includes(k))).join('')}
+ <h3>Автоответы</h3><p>От кого принимать задания без подтверждения</p>${peers().map(([k,m])=>choice('auto',m.name,m.name,p.auto.includes(k))).join('')}</section></div>
+ <p>Смена правил отменит все ещё не отправленные пакеты с данными.</p><button class="primary">Сохранить разрешения</button></form>`;
+}
+function tasks(){
+ return `<section><h2>Отправить команде</h2><form data-op="compose"><div class="grid"><label>Действие<select name="kind"><option value="delegate">Задание</option><option value="send">Сообщение</option>${admin()?'<option value="edit">Автоправка Git</option>':''}</select></label>
+ <label>Получатель<select name="to"><option value="">Автоподбор для задания</option><option value="*">Всем · только сообщения</option>${peers().map(([,m])=>opt(m.name,m.name)).join('')}</select></label></div>
+ <label>Содержание<textarea required name="text" maxlength="16000"></textarea></label>
+ <div class="grid"><label>Область задания<input name="area" placeholder="api"></label><label>Разрешённый файл<select name="file"><option value="">Без файла</option>${s.policy.files.map(f=>opt(f,f)).join('')}</select></label></div>
+ <button class="primary">Поставить в очередь</button></form></section>
+ <section><h2>Последние события</h2>${s.history.map(m=>`<div class="line"><div><b>${m.side==='in'?'←':'→'} ${h(m.peer)}</b> · ${h(m.kind)} · ${h(m.status)}<p>${h(m.text)}</p></div>${btn('read','Открыть',m.id)}</div>`).join('')||'<p>Здесь появятся задания и ответы.</p>'}</section>`;
+}
+function git(){
+ if(!admin())return '<section>Эталон Git и автономные изменения доступны владельцу проекта.</section>';
+ return `<section><h2>Эталон владельца</h2><p>${s.git.base?h(s.git.branch)+' · '+h(s.git.base):'После включения плагин зафиксирует текущую ветку и HEAD.'}</p>
+ <form data-op="reference"><label>Действие после ответа<select name="mode">${Object.entries({off:'Выключено',commit:'Коммит в отдельной локальной ветке',pr:'Отправить ветку и открыть черновик PR'}).map(([k,v])=>opt(k,v,s.git.mode)).join('')}</select></label>
+ <label>Файлы для правок</label>${s.policy.files.map(f=>choice('files',f,f,s.git.files?.includes(f))).join('')||'<p>Сначала добавьте файлы в разрешениях проекта.</p>'}
+ <p>Сохранение отменяет ожидающие правки. Для PR нужны GitHub origin и авторизованный gh. Отправка может запустить GitHub Actions.</p>
+ <button class="primary">Сохранить режим и эталон</button></form></section>
+ <section><h2>Резервирование файлов</h2>${s.edits.map(e=>`<div class="line"><div><b>${h(e.path)}</b> · ${h(e.state)}<p>${h(e.detail)}</p></div>${e.state==='released'?'':btn('release','Освободить',e.id)}</div>`).join('')||'<p>Для резервирования создайте автоправку в разделе «Задачи».</p>'}</section>`;
+}
+$('close').onclick=()=>$('modal').close();
+$('new').onclick=()=>run('list');
+$('refresh').onclick=()=>run('status');
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-action]');if(!b||busy)return;
+ const {key:k,action:a}=b.dataset;
+ if(a==='tab'){tab=Number(k);render();notice();return}
+ if(a==='open')return run('open',{root:k,mode:'existing'});
+ if(a==='share')return share();
+ if(a==='copy'||a==='shareCopy'){
+  try{await navigator.clipboard.writeText(a==='copy'?k:$('json').value);notice('Скопировано')}
+  catch{notice('Выделите и скопируйте текст вручную.',true)}
+  return;
+ }
+ if(a==='add'||a==='editMember')return member(k);
+ if(a==='remove'&&confirm('Исключить участника из проекта?'))return run(a,{key:k});
+ if(a==='release'&&confirm('Освободить файл и остановить ожидание?'))return run(a,{id:k});
+ if(a==='read'){
+  await run('read',{args:{id:k}});
+  if(s.result?.id===k&&s.result.kind==='task'&&s.result.to===s.public_id){
+   $('sheet').insertAdjacentHTML('beforeend',`<form data-op="answer"><input type="hidden" name="id" value="${h(k)}"><label>Ответ<textarea name="text" required></textarea></label><button>Отправить ответ</button></form>`)
+  }
+  return;
+ }
+ if(['choose','forget','stop'].includes(a))return run(a);
+});
+document.addEventListener('submit',e=>{
+ e.preventDefault();if(busy)return;
+ const form=e.target,f=new FormData(form),op=form.dataset.op,d=Object.fromEntries(f);
+ if(op==='policy'){
+  if(!confirm('Заменить правила и отменить ожидающие отправки?'))return;
+  return run(op,{types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),files:rows(d.files)});
+ }
+ if(op==='invite'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
+ if(op==='reference'){
+  d.files=f.getAll('files');
+  if(!confirm(d.mode==='pr'?'Разрешить автоматический push и черновики PR на GitHub для выбранных файлов?':'Заменить режим и отменить ожидающие правки?'))return;
+ }
+ if(op==='compose'||op==='answer'){
+  const kind=d.kind||'answer';delete d.kind;
+  if(kind==='send')delete d.area;
+  if(!d.to&&kind==='send')return notice('Выберите получателя.',true);
+  if(kind==='edit'&&!d.file)return notice('Выберите файл.',true);
+  if((d.to==='*'||kind==='edit')&&!confirm(kind==='edit'?'Запустить автоправку в текущем режиме Git?':'Отправить всем разрешённым участникам?'))return;
+  return run(kind,{args:Object.fromEntries(Object.entries(d).filter(([,v])=>v))});
+ }
+ return run(op,d);
+});
+run('list');

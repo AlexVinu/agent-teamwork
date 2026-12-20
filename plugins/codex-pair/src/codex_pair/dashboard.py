@@ -1,0 +1,230 @@
+"""Private per-launch control panel. No remote HTTP interface."""
+
+import asyncio
+import json
+import secrets
+import subprocess
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import changes
+from .store import Project, check
+from .tools import action, status
+
+UI = Path(__file__).resolve().parents[2] / "ui"
+ENTRY = UI.parent / "main.py"
+
+
+class Panel:
+    def __init__(self, home=None):
+        self.home = home or Path.home() / ".local/share/codex-teamwork"
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.index = self.home / "folders.json"
+        self.jobs = {}
+        self.lock = threading.Lock()
+
+    def folders(self):
+        return json.loads(self.index.read_text()) if self.index.exists() else []
+
+    def forget(self, root):
+        self.remember([x for x in self.folders() if x != root])
+
+    def remember(self, roots):
+        temp = self.index.with_suffix(".tmp")
+        temp.write_text(json.dumps(roots))
+        temp.replace(self.index)
+
+    def stop(self, root):
+        job = self.jobs.pop(root, None)
+        if job and job.poll() is None:
+            job.terminate()
+            try:
+                job.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                job.kill()
+                job.wait()
+
+    async def call(self, d):
+        op = d["op"]
+        if op == "list":
+            return self.folders()
+        if op == "choose":
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [
+                    "/usr/bin/osascript",
+                    "-e",
+                    'POSIX path of (choose folder with prompt "Codex Teamwork")',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            return result.stdout.strip()
+        root = str(Path(d["root"]).expanduser().resolve())
+        if op == "stop":
+            self.stop(root)
+        if op == "forget":
+            self.stop(root)
+            self.forget(root)
+            return self.folders()
+        p = Project(root)
+        try:
+            if op == "open":
+                if not p.config.exists():
+                    check(
+                        d["mode"] in ("owner", "member"),
+                        "В этой папке пока нет профиля",
+                    )
+                    check(
+                        d["mode"] != "owner" or d.get("name"), "Введите имя владельца"
+                    )
+                    await p.create(d["name"] if d["mode"] == "owner" else None)
+                await p.verify()
+                self.remember([root] + [x for x in self.folders() if x != root])
+            else:
+                check(root in self.folders(), "Сначала выберите проект")
+                await p.verify()
+            result = None
+            if op == "join":
+                p.adopt(json.loads(d["invite"]), d["owner"])
+            elif op == "invite":
+                p.edit(
+                    d["key"], {k: d[k] for k in ("name", "areas", "manager", "role")}
+                )
+            elif op == "remove":
+                p.edit(d["key"], None)
+            elif op == "policy":
+                p.configure(d["types"], d["files"], d["auto"], d["accept"], d["peers"])
+            elif op == "reference":
+                changes.configure(p, d["mode"], d["files"])
+            elif op == "release":
+                changes.release(p, d["id"])
+            elif op == "start":
+                check(p.code in p.team, "Примите приглашение")
+                check(
+                    not status(p)["worker"] and not self.running(root),
+                    "Связь уже запущена",
+                )
+                count = int(d["count"])
+                check(0 <= count <= 100, "Лимит 0–100")
+                self.jobs[root] = await asyncio.to_thread(
+                    subprocess.Popen,
+                    [
+                        sys.executable,
+                        "-IB",
+                        str(ENTRY),
+                        "--project",
+                        root,
+                        "run",
+                        "--internet",
+                        "--auto",
+                        str(count),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                )
+            elif op in ("send", "delegate", "answer", "read", "edit"):
+                result = await action(p, op, d["args"])
+            elif op not in ("status", "open", "stop"):
+                raise ValueError("Неизвестное действие")
+            edits = [
+                dict(zip(("id", "path", "base", "state", "detail"), row, strict=True))
+                for row in p.db.execute(
+                    "SELECT * FROM edits ORDER BY rowid DESC LIMIT 100"
+                )
+            ]
+            return {
+                **status(p),
+                "folders": self.folders(),
+                "running": self.running(root),
+                "history": p.history(),
+                "invite": p.doc,
+                "result": result,
+                "edits": edits,
+            }
+        finally:
+            if p.db:
+                p.db.close()
+
+    def running(self, root):
+        return root in self.jobs and self.jobs[root].poll() is None
+
+
+def server(panel, token):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, body, mime="application/json", code=200):
+            self.send_response(code)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(body)
+
+        def valid(self):
+            return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+
+        def do_GET(self):
+            names = {
+                "/": ("index.html", "text/html"),
+                "/app.js": ("app.js", "text/javascript"),
+                "/app.css": ("app.css", "text/css"),
+            }
+            if not self.valid() or self.path not in names:
+                return self.send_error(404)
+            name, mime = names[self.path]
+            self.respond((UI / name).read_bytes(), mime)
+
+        def do_POST(self):
+            if (
+                not self.valid()
+                or self.path != "/api"
+                or self.headers.get("Origin") != "http://" + self.headers["Host"]
+                or not secrets.compare_digest(
+                    self.headers.get("Authorization", ""), "Bearer " + token
+                )
+            ):
+                return self.send_error(403)
+            try:
+                size = int(self.headers["Content-Length"])
+                check(0 < size <= 1024 * 1024, "Размер запроса")
+                body = json.loads(self.rfile.read(size))
+                with panel.lock:
+                    result = asyncio.run(panel.call(body))
+                self.respond(json.dumps(result).encode())
+            except Exception as exc:  # noqa: BLE001
+                self.respond(
+                    json.dumps(
+                        {"error": str(exc)[:240] or "Проверьте данные"}
+                    ).encode(),
+                    code=400,
+                )
+
+    return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+
+
+def launch():
+    panel = Panel()
+    token = secrets.token_urlsafe(32)
+    with server(panel, token) as srv:
+        url = f"http://127.0.0.1:{srv.server_port}/#{token}"
+        print("Codex Teamwork · Ctrl+C остановит панель и её подключения.", flush=True)
+        if not webbrowser.open(url):
+            print(url)
+        try:
+            srv.serve_forever()
+        finally:
+            for root in list(panel.jobs):
+                panel.stop(root)

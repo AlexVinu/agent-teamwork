@@ -22,6 +22,7 @@ def parse():
     cli = argparse.ArgumentParser(description="Codex Teamwork")
     cli.add_argument("--project", type=Path, default=Path.cwd())
     sub = cli.add_subparsers(dest="op", required=True)
+    sub.add_parser("ui")
     sub.add_parser("init").add_argument("--owner", metavar="NAME")
     add = sub.add_parser("invite")
     add.add_argument("name")
@@ -84,6 +85,10 @@ async def main():
     args = parse()
     root = args.pop("project").resolve(strict=True)
     op = args.pop("op")
+    if op == "ui":
+        from codex_pair.dashboard import launch
+
+        return launch()
     if op == "mcp":
         return await serve(root)
     p = Project(root)
