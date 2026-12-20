@@ -44,6 +44,7 @@ def parse():
     )
     policy.add_argument("--file", action="append", default=[])
     policy.add_argument("--auto-from", action="append", default=[])
+    policy.add_argument("--fallback", action="append", default=[])
     policy.add_argument("--peer", action="append")
     policy.add_argument("--accept-files", action="store_true")
     run = sub.add_parser("run")
@@ -141,6 +142,7 @@ async def main():
                 args["auto_from"],
                 args["accept_files"],
                 args["peer"],
+                args["fallback"],
             )
         elif op == "backup":
             check(p.doc, "Сначала войдите в команду")

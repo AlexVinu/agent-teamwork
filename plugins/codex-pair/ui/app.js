@@ -109,7 +109,9 @@ function policy(){
  <label>Файлы для отправки<textarea name="files" placeholder="src/example.py">${h(p.files.join('\n'))}</textarea></label><p>Один путь на строку относительно проекта. Текст UTF-8 до 64 КиБ. Пустой список запрещает вложения.</p></section>
  <section><h2>Контакты</h2>${choice('all','yes','Все, включая будущих участников',p.peers==null)}
  <p>Если выбран общий доступ, список ниже не применяется.</p>${peers().map(([k,m])=>choice('peers',m.name,m.name,p.peers?.includes(k))).join('')}
- <h3>Автоответы</h3><p>От кого принимать задания без подтверждения</p>${peers().map(([k,m])=>choice('auto',m.name,m.name,p.auto.includes(k))).join('')}</section></div>
+ <h3>Автоответы</h3><p>От кого принимать задания без подтверждения</p>${peers().map(([k,m])=>choice('auto',m.name,m.name,p.auto.includes(k))).join('')}
+ <h3>Резервные исполнители</h3><p>Кому можно переназначить текстовое задание с автоподбором после двух сбоев связи. Только до первой отправки и при включённой проверке доступности.</p>
+ ${peers().filter(([,m])=>m.role!=='observer').map(([k,m])=>choice('fallback',m.name,m.name,p.fallback?.includes(k))).join('')}</section></div>
  <p>Смена правил отменит все ещё не отправленные пакеты с данными.</p><button class="primary">Сохранить разрешения</button></form>`;
 }
 function batchEditor(){
@@ -142,7 +144,7 @@ function batchList(){
 function progress(batch){
  const labels={queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
  dialog(`<h2>Группа ${h(batch.slice(0,8))}</h2><p><code>${h(batch)}</code></p>
- ${s.result.map((part,i)=>`<div class="line"><div><b>${i+1}. ${h(part.to)}</b><p>${h(labels[part.status]||part.status)}</p></div>
+ ${s.result.map((part,i)=>`<div class="line"><div><b>${i+1}. ${h(part.to)}</b><p>${h(labels[part.status]||part.status)}${part.reassigned?' · переназначено':''}</p></div>
  <div class="row">${btn('read','Задание',part.id)}${part.answer?btn('read','Ответ',part.answer,'primary'):''}</div></div>`).join('')}
  ${btn('progress','Обновить группу',batch)}`);
 }
@@ -152,7 +154,7 @@ function tasks(){
  <label>Содержание<textarea required name="text" maxlength="16000"></textarea></label>
  <div class="grid"><label>Область задания<input name="area" placeholder="api"></label><label>Разрешённый файл<select name="file"><option value="">Без файла</option>${s.policy.files.map(f=>opt(f,f)).join('')}</select></label></div>
  <button class="primary">Поставить в очередь</button></form></section>
- <section><h2>Последние события</h2>${s.history.map(m=>`<div class="line"><div><b>${m.side==='in'?'←':'→'} ${h(m.peer)}</b> · ${h(m.kind)} · ${h(m.status)}<p>${h(m.text)}</p></div>${btn('read','Открыть',m.id)}</div>`).join('')||'<p>Здесь появятся задания и ответы.</p>'}</section>`;
+ <section><h2>Последние события</h2>${s.history.map(m=>`<div class="line"><div><b>${m.side==='in'?'←':'→'} ${h(m.peer)}</b> · ${h(m.kind)} · ${h(m.status)}${m.reassigned?' · переназначено':''}<p>${h(m.text)}</p></div>${btn('read','Открыть',m.id)}</div>`).join('')||'<p>Здесь появятся задания и ответы.</p>'}</section>`;
 }
 function git(){
  if(!admin())return '<section>Эталон Git и автономные изменения доступны владельцу проекта.</section>';
@@ -207,7 +209,7 @@ document.addEventListener('submit',e=>{
  }
  if(op==='policy'){
   if(!confirm('Заменить правила и отменить ожидающие отправки?'))return;
-  return run(op,{types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),files:rows(d.files)});
+  return run(op,{types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),fallback:f.getAll('fallback'),files:rows(d.files)});
  }
  if(op==='invite'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
  if(op==='reference'){

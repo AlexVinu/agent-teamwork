@@ -233,6 +233,79 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(items[0]["tools"]), 10)
         self.assertTrue(items[1]["isError"])
 
+    async def test_fallback_freezes_before_first_write(self):
+        a, b, c = self.a, self.b, self.c
+        names = ["beta", "gamma"]
+        with self.assertRaises(ValueError):
+            a.configure(["task"], [], [], peers=["beta"], fallback=names)
+        a.configure(["task", "answer"], [], [], fallback=names)
+        job = a.distribute([{"text": "freeze"}])[0]
+        peer = a.resolve(job["to"])
+        contacts = {b.code, c.code}
+        self.assertEqual(json.loads(a.prepare_delivery(peer, job["id"]))["to"], peer)
+        # Simulate lost ACK and reopening the same database.
+        reopened = Project(a.root, a.state)
+        await reopened.verify()
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.reroute(peer, contacts), 0)
+        self.assertEqual(reopened.read(job["id"])["to"], peer)
+        self.assertFalse(a.progress(job["batch"])[0]["reassigned"])
+
+    async def test_fallback_scope(self):
+        a, b, c = self.a, self.b, self.c
+        contacts = {b.code, c.code}
+        path = a.root / "example.txt"
+        path.write_text("demo")
+        a.configure(["task", "answer"], [path.name], [], fallback=["beta", "gamma"])
+        a.send("task", "explicit", to="beta")
+        a.send("task", "file", file=path.name)
+        for key in contacts:
+            self.assertEqual(a.reroute(key, contacts), 0)
+        job = a.distribute([{"text": "automatic"}])[0]
+        peer = a.resolve(job["to"])
+        replacement = next(iter(contacts - {peer}))
+        self.assertEqual(a.reroute(peer, []), 0)
+        self.assertEqual(a.reroute(peer, contacts), 1)
+        self.assertIsNone(a.prepare_delivery(peer, job["id"]))
+        self.assertEqual(a.reroute(replacement, contacts), 0)
+        self.assertTrue(a.progress(job["batch"])[0]["reassigned"])
+        self.assertTrue(a.history()[0]["reassigned"])
+        dest = b if replacement == b.code else c
+        dest.receive(a.code, a.read(job["id"]))
+        reply = dest.send("answer", "done", parent=job["id"])[0]
+        a.receive(replacement, dest.read(reply["id"]))
+        self.assertEqual(a.progress(job["batch"])[0]["answer"], reply["id"])
+        job = a.send("task", "before change")[0]
+        a.edit(b.code, member("beta", areas=["ui"]))
+        self.assertEqual(a.reroute(a.resolve(job["to"]), contacts), 0)
+
+    async def test_fallback_after_connection_failures(self):
+        a, b, c = self.a, self.b, self.c
+        a.configure(["task"], [], [], fallback=["beta", "gamma"])
+        job = a.send("task", "automatic")[0]
+        peer = a.resolve(job["to"])
+        other = next(iter({b.code, c.code} - {peer}))
+        link = Link(a)
+        link.presence = True
+        link.contacts[other] = {"timestamp": time.time(), "path": "direct"}
+        ready = asyncio.Event()
+
+        async def deliver(target, item):
+            if target == peer:
+                raise TimeoutError
+            if item == job["id"]:
+                ready.set()
+            a.change(item, "queued", "delivered")
+
+        with patch.object(link, "deliver", deliver):
+            worker = asyncio.create_task(link.outgoing())
+            try:
+                await asyncio.wait_for(ready.wait(), 6)
+                self.assertEqual(a.read(job["id"])["to"], other)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
     async def test_contact_freshness(self):
         a, b, c = self.a, self.b, self.c
         path = a.state / "status.json"

@@ -11,7 +11,6 @@ import iroh
 
 from . import account
 from .files import MAX_WIRE, check
-from .membership import encode
 
 PING = b'{"kind":"presence"}'
 PONG = b"available"
@@ -199,23 +198,10 @@ class Link:
                     if await stream.recv().read_to_end(64) == PONG:
                         self.seen(peer, conn)
                     return
-                row = self.p.db.execute(
-                    "SELECT data FROM q WHERE id=? AND status='queued' AND peer=? AND side='out'",
-                    (item, peer),
-                ).fetchone()
-                if not row:
-                    return
-                data = json.loads(row[0])
-                wire = row[0]
-                if data["kind"] == "roster":
-                    wire = encode(dict(data, roster=self.p.doc))
-                else:
-                    try:
-                        self.p.authorize(self.p.code, peer, data)
-                    except ValueError:
-                        self.p.change(item, "queued", "cancelled")
-                        return
                 stream = await conn.open_bi()
+                wire = self.p.prepare_delivery(peer, item)
+                if wire is None:
+                    return
                 send = stream.send()
                 await send.write_all(wire)
                 await send.finish()
@@ -238,9 +224,21 @@ class Link:
             try:
                 await self.deliver(peer, item)
                 backoff.pop(peer, None)
-            except (TimeoutError, iroh.IrohError, OSError, KeyError, ValueError):
+            except (TimeoutError, iroh.IrohError, OSError, KeyError, ValueError) as exc:
                 delay = min(60, backoff.get(peer, (0, 1))[1] * 2)
                 backoff[peer] = (time.monotonic() + delay, delay)
+                if (
+                    delay >= 4
+                    and not isinstance(exc, ValueError)
+                    and self.presence
+                    and self.p.policy.get("fallback")
+                ):
+                    contacts = {
+                        k
+                        for k, v in self.contacts.items()
+                        if k not in backoff and 0 <= time.time() - v["timestamp"] < 150
+                    }
+                    self.p.reroute(peer, contacts)
 
         async with asyncio.TaskGroup() as group:
             while True:

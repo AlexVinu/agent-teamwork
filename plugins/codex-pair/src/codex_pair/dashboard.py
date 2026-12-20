@@ -99,7 +99,14 @@ class Panel:
             elif op == "remove":
                 p.edit(d["key"], None)
             elif op == "policy":
-                p.configure(d["types"], d["files"], d["auto"], d["accept"], d["peers"])
+                p.configure(
+                    d["types"],
+                    d["files"],
+                    d["auto"],
+                    d["accept"],
+                    d["peers"],
+                    d.get("fallback", []),
+                )
             elif op == "reference":
                 changes.configure(p, d["mode"], d["files"])
             elif op == "release":

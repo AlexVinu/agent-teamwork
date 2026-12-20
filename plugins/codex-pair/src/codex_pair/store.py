@@ -106,6 +106,7 @@ class Project:
         CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v BLOB);
         CREATE TABLE IF NOT EXISTS q(id TEXT PRIMARY KEY,peer TEXT,side TEXT,kind TEXT,status TEXT,data BLOB,parent TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
+        CREATE TABLE IF NOT EXISTS fallback(task TEXT PRIMARY KEY,original TEXT,active INTEGER);
         CREATE INDEX IF NOT EXISTS pending ON q(side,status,peer,kind);
         """)
 
@@ -136,12 +137,18 @@ class Project:
                 return key
         raise ValueError("Участник не найден")
 
-    def configure(self, types, files, auto, accept_files=False, peers=None):
+    def configure(
+        self, types, files, auto, accept_files=False, peers=None, fallback=()
+    ):
         for path in files:
             read_file(self.root, path)
         check(set(types) <= {"message", "task", "answer"}, "Неверный тип")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            check(
+                set(fallback) <= set(peers) if peers is not None else True,
+                "Резервный исполнитель должен быть разрешён",
+            )
             self.save("accept_files", accept_files)
             self.save(
                 "policy",
@@ -149,6 +156,7 @@ class Project:
                     "types": types,
                     "files": files,
                     "auto": [self.resolve(n) for n in auto],
+                    "fallback": [self.resolve(n) for n in fallback],
                     "peers": None
                     if peers is None
                     else [self.resolve(n) for n in peers],
@@ -169,7 +177,9 @@ class Project:
                 return
             check(doc["revision"] > prev.get("revision", 0), "Устаревший состав")
             self.save("roster", doc)
+            self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
             policy = self.policy
+            policy["fallback"] = [k for k in policy.get("fallback", []) if k in team]
             policy["auto"] = [k for k in policy["auto"] if k in team]
             if policy.get("peers") is not None:
                 policy["peers"] = [k for k in policy["peers"] if k in team]
@@ -344,10 +354,14 @@ class Project:
         }
         return info
 
-    def choose(self, area):
+    def choose(self, area, pool=None):
         team = self.team
         candidates = [
-            k for k in team if self.allowed(k) and eligible(team, self.code, k, area)
+            k
+            for k in team
+            if (pool is None or k in pool)
+            and self.allowed(k)
+            and eligible(team, self.code, k, area)
         ]
         check(candidates, "Нет доступного исполнителя в этой области")
         loads = dict(
@@ -405,8 +419,70 @@ class Project:
                 d["group"] = True
             self.authorize(self.code, key, d)
             self.insert(key, "out", d)
+            if (
+                kind == "task"
+                and not to
+                and not attachment
+                and self.policy.get("fallback")
+            ):
+                self.db.execute("INSERT INTO fallback VALUES(?,?,1)", (d["id"], key))
             result.append({"id": d["id"], "to": team[key]["name"], "status": "queued"})
         return result
+
+    def prepare_delivery(self, peer, item):
+        """Freeze destination durably before any application bytes can leave."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT data FROM q WHERE id=? AND status='queued' AND peer=? AND side='out'",
+                (item, peer),
+            ).fetchone()
+            if not row:
+                return None
+            data = json.loads(row[0])
+            if data["kind"] == "roster":
+                return encode(dict(data, roster=self.doc))
+            try:
+                self.authorize(self.code, peer, data)
+            except ValueError:
+                self.db.execute("UPDATE q SET status='cancelled' WHERE id=?", (item,))
+                return None
+            self.db.execute("UPDATE fallback SET active=0 WHERE task=?", (item,))
+            return row[0]
+
+    def reroute(self, peer, contacts):
+        """Move only untouched automatic text jobs, at most once per job."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            pool = set(self.policy.get("fallback", [])).intersection(contacts) - {peer}
+            if not pool:
+                return 0
+            rows = self.db.execute(
+                """
+                SELECT q.id,q.data FROM q JOIN fallback f ON q.id=f.task
+                WHERE q.status='queued' AND q.side='out' AND q.kind='task'
+                AND q.peer=? AND f.original=q.peer AND f.active=1
+                ORDER BY q.rowid LIMIT 50
+            """,
+                (peer,),
+            ).fetchall()
+            moved = 0
+            for key, raw in rows:
+                task = json.loads(raw)
+                if "file" in task:
+                    continue
+                try:
+                    dest = self.choose(task.get("area"), pool)
+                    task["to"] = dest
+                    self.authorize(self.code, dest, task)
+                except ValueError:
+                    continue
+                self.db.execute(
+                    "UPDATE q SET peer=?,data=? WHERE id=?", (dest, encode(task), key)
+                )
+                self.db.execute("UPDATE fallback SET active=0 WHERE task=?", (key,))
+                moved += 1
+            return moved
 
     def send(self, *args, **kw):
         with self.db:
@@ -456,8 +532,9 @@ class Project:
         team = self.team
         rows = self.db.execute(
             """
-            SELECT q.id,q.peer,q.status,a.id FROM batches b
+            SELECT q.id,q.peer,q.status,a.id,f.original FROM batches b
             JOIN q ON b.task=q.id LEFT JOIN q a ON a.parent=q.id
+            LEFT JOIN fallback f ON f.task=q.id
             WHERE b.batch=? ORDER BY b.rowid
         """,
             (batch,),
@@ -468,8 +545,9 @@ class Project:
                 "to": team.get(peer, {}).get("name", peer),
                 "status": state,
                 "answer": answer,
+                "reassigned": bool(original and original != peer),
             }
-            for key, peer, state, answer in rows
+            for key, peer, state, answer, original in rows
         ]
         check(parts, "Группа заданий не найдена")
         return parts
@@ -490,9 +568,10 @@ class Project:
                 "kind": k,
                 "status": t,
                 "text": json.loads(d)["text"][:250],
+                "reassigned": bool(original and original != peer),
             }
-            for i, peer, s, k, t, d in self.db.execute(
-                "SELECT * FROM (SELECT id,peer,side,kind,status,data FROM q WHERE kind!='roster' ORDER BY rowid DESC LIMIT 25)"
+            for i, peer, s, k, t, d, original in self.db.execute(
+                "SELECT q.*,f.original FROM (SELECT id,peer,side,kind,status,data FROM q WHERE kind!='roster' ORDER BY rowid DESC LIMIT 25) q LEFT JOIN fallback f ON f.task=q.id"
             )
         ]
 
