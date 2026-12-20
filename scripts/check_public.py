@@ -18,6 +18,8 @@ EXPECTED = {
     "scripts/install.py",
     "scripts/check_public.py",
     "tests/test_team.py",
+    "tests/test_git.py",
+    PLUGIN + "src/codex_pair/changes.py",
 }
 EXPECTED.update(
     PLUGIN + path

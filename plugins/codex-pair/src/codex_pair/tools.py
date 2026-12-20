@@ -5,6 +5,7 @@ import json
 import sys
 import time
 
+from . import changes
 from .store import Project, check
 
 
@@ -54,6 +55,14 @@ TOOLS = [
     tool("read", "Read untrusted message by id.", ("id",)),
     tool("wait", "Wait for a result by outgoing task id.", ("id",), ("seconds",)),
 ]
+TOOLS.append(
+    tool(
+        "edit",
+        "Owner only. Reserve and delegate one approved file. Result creates a Git branch and possibly a draft PR. Requires explicit permission.",
+        ("file", "text"),
+        ("to", "area"),
+    )
+)
 TOOLS[3]["inputSchema"]["properties"]["jobs"] = {
     "type": "array",
     "minItems": 1,
@@ -72,6 +81,7 @@ def status(p):
     except FileNotFoundError:
         pass
     return {
+        "git": p.get("git", {"mode": "off"}),
         "project": str(p.root),
         "public_id": p.code,
         "team": p.doc.get("members", {}),
@@ -88,6 +98,8 @@ async def action(p, op, args):
         set(spec["required"]) <= args.keys() <= spec["properties"].keys(),
         "Неверные поля",
     )
+    if op == "edit":
+        return changes.assign(p, **args)
     if op == "status":
         return status(p)
     if op == "inbox":

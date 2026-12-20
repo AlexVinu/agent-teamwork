@@ -101,6 +101,7 @@ class Project:
         self.code = self.key.public().to_bytes().hex()
         self.db = sqlite3.connect(self.state / "team.sqlite", timeout=6)
         self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS edits(id TEXT PRIMARY KEY,path TEXT,base TEXT,state TEXT,detail TEXT);
         CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v BLOB);
         CREATE TABLE IF NOT EXISTS q(id TEXT PRIMARY KEY,peer TEXT,side TEXT,kind TEXT,status TEXT,data BLOB,parent TEXT UNIQUE);
         CREATE INDEX IF NOT EXISTS pending ON q(side,status,peer,kind);

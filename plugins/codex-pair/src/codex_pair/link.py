@@ -243,6 +243,27 @@ class Link:
             finally:
                 self.p.change(item["id"], "running", "interrupted")
 
+    async def integrate(self):
+        from .changes import integrate
+        from .store import Project
+
+        def apply_next():
+            local = Project(self.p.root, self.p.state)
+            local.code = self.p.code
+            local.db = sqlite3.connect(local.state / "team.sqlite", timeout=6)
+            try:
+                return integrate(local)
+            finally:
+                local.db.close()
+
+        while True:
+            if self.p.db.execute(
+                "SELECT 1 FROM edits JOIN q ON q.parent=edits.id WHERE edits.state='pending' LIMIT 1"
+            ).fetchone():
+                await self.verify()
+                await asyncio.to_thread(apply_next)
+            await asyncio.sleep(2)
+
     async def health(self):
         path = self.p.state / "status.json"
         while True:
@@ -266,7 +287,13 @@ class Link:
         print("Codex Teamwork запущен. Для остановки нажмите Ctrl+C.", flush=True)
         try:
             async with asyncio.TaskGroup() as group:
-                for fn in (self.listen, self.outgoing, self.worker, self.health):
+                for fn in (
+                    self.listen,
+                    self.outgoing,
+                    self.worker,
+                    self.integrate,
+                    self.health,
+                ):
                     group.create_task(fn())
         finally:
             await self.close()

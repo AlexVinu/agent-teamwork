@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from codex_pair import changes
 from codex_pair.link import Link
 from codex_pair.membership import encode, private_file, wrap
 from codex_pair.store import Project, check
@@ -50,6 +51,15 @@ def parse():
     mode.add_argument("--listen")
     run.add_argument("--route", action="append", default=[], metavar="NAME=IP:PORT")
     run.add_argument("--auto", type=int, default=0)
+    cfg = sub.add_parser("reference")
+    cfg.add_argument("mode", choices=["commit", "pr", "off"])
+    cfg.add_argument("--file", action="append", default=[])
+    sub.add_parser("release").add_argument("id")
+    edit = sub.add_parser("edit")
+    edit.add_argument("file")
+    edit.add_argument("text")
+    edit.add_argument("--area")
+    edit.add_argument("--to")
     for name in ("backup", "restore"):
         sub.add_parser(name).add_argument("path", type=Path)
     for name in ("send", "delegate", "answer"):
@@ -98,7 +108,11 @@ async def main():
             print("Проект отключён локально, архив сохранён")
             return
         await p.verify()
-        if op == "invite":
+        if op == "reference":
+            print(changes.configure(p, args["mode"], args["file"]))
+        elif op == "release":
+            changes.release(p, args["id"])
+        elif op == "invite":
             member = {
                 "name": args["name"],
                 "role": args["role"],
