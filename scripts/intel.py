@@ -32,6 +32,42 @@ def source(folder, name, url):
         tar.extractall(folder, filter="data")
 
 
+def missing_tools():
+    packages = []
+    rust = shutil.which("rustc")
+    if rust and shutil.which("cargo"):
+        version = subprocess.run([rust, "--version"], capture_output=True, text=True)
+        match = re.match(r"rustc (\d+)\.(\d+)", version.stdout)
+        if not match or tuple(map(int, match.groups())) < (1, 91):
+            packages.append("rust")
+    else:
+        packages.append("rust")
+    openssl = Path(os.environ.get("OPENSSL_DIR") or "/usr/local/opt/openssl@3")
+    if not (openssl / "include/openssl/ssl.h").is_file():
+        packages.append("openssl@3")
+    return packages
+
+
+def prepare_tools(allowed):
+    if subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True).returncode:
+        if allowed:
+            subprocess.run(["/usr/bin/xcode-select", "--install"], check=False)
+        raise SystemExit("Установите инструменты Apple и повторите установку.")
+    packages = missing_tools()
+    if not packages:
+        return
+    brew = shutil.which("brew")
+    if not allowed or not brew:
+        raise SystemExit("Требуются Homebrew и brew install " + " ".join(packages))
+    subprocess.run([brew, "install", *packages], check=True)
+    if "rust" in packages:
+        os.environ["PATH"] = "/usr/local/opt/rust/bin:" + os.environ["PATH"]
+    if "openssl@3" in packages:
+        os.environ["OPENSSL_DIR"] = "/usr/local/opt/openssl@3"
+    if missing_tools():
+        raise SystemExit("Не удалось подготовить Rust и OpenSSL 3")
+
+
 def build():
     if (
         sys.platform != "darwin"
@@ -39,6 +75,16 @@ def build():
         or sys.prefix == sys.base_prefix
     ):
         raise SystemExit("Требуется отдельная среда Intel Mac")
+    marker = Path(sys.prefix) / ".teamwork-intel"
+    signature = hashlib.sha256((ROOT / "requirements.txt").read_bytes()).hexdigest()
+    if marker.is_file() and marker.read_text() == signature:
+        probe = subprocess.run([
+            sys.executable, "-IB", "-c",
+            "import iroh; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; iroh.SecretKey.generate()",
+        ])
+        if probe.returncode == 0:
+            return
+    prepare_tools("--install-tools" in sys.argv[1:])
     env = dict(
         os.environ,
         VIRTUAL_ENV=sys.prefix,
@@ -59,6 +105,7 @@ def build():
                 "-m",
                 "pip",
                 "install",
+                "--force-reinstall",
                 "--no-build-isolation",
                 "--no-deps",
                 "--no-index",
@@ -116,6 +163,7 @@ def build():
         shutil.copytree(
             package, Path(sysconfig.get_path("purelib")) / "iroh", dirs_exist_ok=True
         )
+    marker.write_text(signature)
 
 
 if __name__ == "__main__":

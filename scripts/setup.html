@@ -17,7 +17,7 @@ footer{justify-content:space-between;margin-top:22px}button{border:none;border-r
 <main><header><b>AT</b> Agent Teamwork</header>
 <h1 id="title">Установка</h1>
 <p id="intro">Проверяем окружение…</p>
-<section id="choices"><div id="providers"></div><button id="scan">Искать снова</button><label id="shortcutRow"><input id="shortcut" type="checkbox">Создать ярлык панели</label></section>
+<section id="choices"><div id="providers"></div><button id="scan">Искать снова</button><label id="shortcutRow"><input id="shortcut" type="checkbox">Создать ярлык панели</label><div id="toolsRow" hidden><label><input id="tools" type="checkbox">Установить недостающие Rust и OpenSSL через Homebrew и запросить инструменты Apple</label></div></section>
 <aside id="note"></aside>
 <progress hidden aria-label="Установка"></progress>
 <ul id="summary" aria-live="polite"></ul><div id="status" role="status"></div>
@@ -65,6 +65,7 @@ async function request(path,data){
  const busy=phase==='running', done=phase==='done',closed=['opening','closed'].includes(phase),blocked=phase==='blocked'
  $('#title').textContent=closed?'Мастер закрыт':done?'Всё готово':busy?'Устанавливаем компоненты':blocked?'Проверьте систему':s.upgrade?'Обновление':'Выберите клиенты'
  $('#intro').textContent=closed?'Эту вкладку можно закрыть.':done?'Откройте панель, выберите аккаунт и добавьте папку проекта.':busy?'Оставьте терминал открытым. Клиент может запросить подтверждение.':Object.values(s.clients).some(Boolean)?'Выберите, куда установить Agent Teamwork. Панель и MCP входят в комплект.':'Поддерживаемые CLI не найдены. Установите нужный клиент и повторите поиск или установите только панель с MCP.'
+ $('#toolsRow').hidden=!s.intel
  $('#choices').hidden=busy||done||closed||blocked
  $('#note').textContent=$('#choices').hidden?'':(s.intel?'На Intel Mac нужны Rust 1.91+, Xcode Command Line Tools и OpenSSL 3. Сборка займёт время. ':'')+(s.bundled?'Python и библиотеки включены. ':'Зависимости загружаются из интернета. ')+'Проекты и права доступа выбираются отдельно.'
  $('#status').textContent=closed?'':s.message
@@ -76,7 +77,7 @@ async function request(path,data){
  if(busy)setTimeout(()=>request('status'),800)
  }catch{$('#status').textContent='Нет связи с мастером. Проверьте терминал и при необходимости снова запустите установщик.';$('#go').disabled=true}
 }
-$('#go').onclick=()=>{$('#go').disabled=true;$('#cancel').disabled=true;request(phase==='done'?'open':'start',{clients:selected(),shortcut:$('#shortcut').checked})}
+$('#go').onclick=()=>{$('#go').disabled=true;$('#cancel').disabled=true;request(phase==='done'?'open':'start',{clients:selected(),shortcut:$('#shortcut').checked,tools:$('#tools').checked})}
 $('#scan').onclick=async()=>{$('#scan').disabled=true;$('#go').disabled=true;await request('scan');$('#scan').disabled=false}
 $('#cancel').onclick=()=>request('close')
 request('status')

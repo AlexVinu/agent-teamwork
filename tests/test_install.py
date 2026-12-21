@@ -108,6 +108,38 @@ class Install(unittest.TestCase):
             with self.assertRaises(ValueError):
                 find_client("../client")
 
+    def test_intel_tools_are_opt_in(self):
+        app = runpy.run_path(str(ROOT / "scripts/intel.py"), run_name="test")
+        prepare = app["prepare_tools"]
+        with (
+            patch("subprocess.run", return_value=Mock(returncode=0)) as run,
+            patch("shutil.which", return_value="brew"),
+            patch.dict("os.environ"),
+            patch.dict(prepare.__globals__, {"missing_tools": Mock(
+                side_effect=[["rust"], ["rust"], []]
+            )}),
+        ):
+            with self.assertRaises(SystemExit):
+                prepare(False)
+            self.assertEqual(run.call_count, 1)
+            prepare(True)
+            run.assert_called_with(["brew", "install", "rust"], check=True)
+
+    def test_intel_uses_checked_build(self):
+        app = runpy.run_path(str(ROOT / "scripts/intel.py"), run_name="test")
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / ".teamwork-intel"
+            marker.write_text(hashlib.sha256((ROOT / "requirements.txt").read_bytes()).hexdigest())
+            with (
+                patch("sys.platform", "darwin"),
+                patch("sys.prefix", tmp),
+                patch("os.uname", create=True, return_value=Mock(machine="x86_64")),
+                patch("subprocess.run", return_value=Mock(returncode=0)) as run,
+            ):
+                app["build"]()
+                run.assert_called_once()
+
     def test_repair_native_library(self):
         app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
         populate = app["populate"]

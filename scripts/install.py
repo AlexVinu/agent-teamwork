@@ -47,8 +47,6 @@ def preflight():
         libc, version = platform.libc_ver()
         if libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 28):
             raise ValueError("Для Linux нужна glibc 2.28+")
-    if intel and not bundled and not (shutil.which("cargo") and shutil.which("clang")):
-        raise ValueError("Нужны Rust 1.91+, Xcode Command Line Tools и OpenSSL 3")
 
 
 find_client = runpy.run_path(
@@ -194,7 +192,7 @@ def restore_bundle(progress):
             raise
 
 
-def install_packages(progress):
+def install_packages(progress, tools=False):
     env_dir = base / "venv"
     if env_dir.is_symlink() or getattr(env_dir, "is_junction", lambda: False)():
         raise ValueError("Каталог venv не может быть ссылкой")
@@ -211,7 +209,7 @@ def install_packages(progress):
                 env_dir.rename(previous)
                 try:
                     venv.create(env_dir, with_pip=True)
-                    populate(progress)
+                    populate(progress, tools)
                 except BaseException:
                     if env_dir.exists():
                         env_dir.rename(Path(tmp) / "failed")
@@ -220,10 +218,10 @@ def install_packages(progress):
             return
     else:
         venv.create(env_dir, with_pip=True)
-    populate(progress)
+    populate(progress, tools)
 
 
-def populate(progress):
+def populate(progress, tools=False):
     progress("Загрузка и проверка зависимостей")
     command = [
         python, "-I", "-m", "pip", "--disable-pip-version-check", "install",
@@ -232,7 +230,8 @@ def populate(progress):
     subprocess.run(command, check=True)
     if intel:
         progress("Сборка cryptography и iroh для Intel. Это может занять несколько минут")
-        subprocess.run([python, "-I", root / "scripts/intel.py"], check=True)
+        flags = ["--install-tools"] if tools else []
+        subprocess.run([python, "-I", root / "scripts/intel.py", *flags], check=True)
     try:
         verify_runtime(python)
     except subprocess.CalledProcessError:
@@ -242,7 +241,7 @@ def populate(progress):
         verify_runtime(python)
 
 
-def install(selected, progress=print, *, create_shortcut=False, registered=None):
+def install(selected, progress=print, *, create_shortcut=False, registered=None, tools=False):
     preflight()
     if (
         not isinstance(selected, list)
@@ -261,7 +260,7 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None)
     if bundled:
         restore_bundle(progress)
     else:
-        install_packages(progress)
+        install_packages(progress, tools)
     progress("Установка панели")
     for path in [".agents/plugins", "plugins/codex-pair"]:
         shutil.copytree(
@@ -310,7 +309,9 @@ def main():
             bundled,
         )
     else:
-        install([] if args == ["runtime"] else args)
+        tools = "--install-tools" in args
+        args = [arg for arg in args if arg != "--install-tools"]
+        install([] if args == ["runtime"] else args, tools=tools)
 
 
 if __name__ in ("__main__", "<run_path>"):

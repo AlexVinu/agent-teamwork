@@ -46,6 +46,7 @@ def launch(install, preflight, scan, python, entry, intel, bundled=False):
                 progress,
                 create_shortcut=names["shortcut"],
                 registered=registered,
+                tools=intel and names.get("tools") is True,
             )
             state.update(phase="done")
         except (
