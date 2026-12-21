@@ -278,6 +278,32 @@ class Team(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             c.adopt(a.doc, a.code)
 
+    async def test_restricted_transfers_do_not_open_files(self):
+        a = self.a
+        (a.root / "demo.txt").write_text("only for gamma")
+        a.configure(["message"], ["demo.txt"], [], peers=["gamma"])
+        with patch("codex_pair.store.read_file") as read:
+            with self.assertRaises(ValueError):
+                a.send("message", "blocked", to="beta", file="demo.txt")
+            with self.assertRaises(ValueError):
+                a.send("task", "blocked", to="gamma", file="demo.txt")
+            read.assert_not_called()
+
+    async def test_mcp_rechecks_revoked_permissions(self):
+        a, b = self.a, self.b
+        job = a.distribute([{"text": "test", "to": "beta"}])[0]
+        b.receive(a.code, a.read(job["id"]))
+        packet = b.read(b.send("answer", "private result", parent=job["id"])[0]["id"])
+        a.receive(b.code, packet)
+        result = await a.collect(job["batch"], 0)
+        self.assertIn("private result", mcp_output(a, "read", packet))
+        a.configure(["message", "task", "answer"], [], [], peers=[])
+        for op in ("wait", "read"):
+            with self.assertRaises(ValueError):
+                mcp_output(a, op, packet)
+        self.assertNotIn("private result", mcp_output(a, "collect", result))
+        self.assertNotIn("private result", mcp_output(a, "inbox", a.history()))
+
     async def test_personal_file_grants(self):
         a, b, c = self.a, self.b, self.c
         for path in ["api.txt", "ui.txt", "common.txt"]:

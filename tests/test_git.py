@@ -54,6 +54,15 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         )
         return key
 
+    async def test_no_snapshot_for_forbidden_recipient(self):
+        self.p.configure(["task"], ["example.py"], [], peers=[])
+        with patch.object(changes, "snapshot") as snapshot, patch("codex_pair.store.read_file") as read:
+            with self.assertRaises(ValueError):
+                changes.assign(self.p, "example.py", "test", to="dev")
+            snapshot.assert_not_called()
+            read.assert_not_called()
+        self.assertFalse(self.p.history())
+
     async def test_branch(self):
         key = self.answer()
         with self.assertRaises(ValueError):

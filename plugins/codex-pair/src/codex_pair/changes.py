@@ -125,8 +125,6 @@ def assign(p, file, text, to=None, area=None):
         p.db.execute("BEGIN IMMEDIATE")
         cfg = p.get("git", {})
         check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")
-        raw, _ = snapshot(p, cfg, file)
-        check(len(raw) <= 10000, "Для автоправки нужен файл до 10 000 байт")
         check(
             not p.db.execute(
                 "SELECT 1 FROM edits WHERE path=? AND state IN ('pending','committed','published','pr_error')",
@@ -134,7 +132,11 @@ def assign(p, file, text, to=None, area=None):
             ).fetchone(),
             "Файл уже занят",
         )
+        check(file in cfg["files"], "Нет разрешения на изменение файла")
         job = p.enqueue("task", PREFIX + text, file=file, to=to, area=area)[0]
+        # The transaction rolls the job back if verification fails.
+        raw, _ = snapshot(p, cfg, file)
+        check(len(raw) <= 10000, "Для автоправки нужен файл до 10 000 байт")
         check(p.read(job["id"])["file"]["content"].encode() == raw, "Файл изменился")
         p.db.execute(
             "INSERT INTO edits VALUES(?,?,?,'pending','')",

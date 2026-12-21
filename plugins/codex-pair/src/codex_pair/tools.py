@@ -146,9 +146,13 @@ async def action(p, op, args):
 
 def mcp_output(p, op, value):
     """Filter original packets before returning even a truncated preview to a model."""
+    def permitted(packet):
+        p.authorize(packet["sender"], packet["to"], packet)
+        check_payload(packet)
+
     def preview(entry, key):
         try:
-            check_payload(p.read(key))
+            permitted(p.read(key))
         except ValueError:
             return dict(entry, text="[Содержимое скрыто]", redacted=True)
         return entry
@@ -161,7 +165,7 @@ def mcp_output(p, op, value):
             for part in value["parts"]
         ])
     elif op in ("read", "wait") and "text" in value:
-        check_payload(value)
+        permitted(value)
     elif op == "review":
         secret_check(value["diff"])
     encoded = json.dumps(value, ensure_ascii=False)

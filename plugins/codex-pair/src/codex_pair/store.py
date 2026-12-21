@@ -573,16 +573,10 @@ class Project:
         else:
             targets = [self.resolve(to)]
         check(targets, "Нет адресатов")
-        attachment = None
+        # Check the whole recipient set before opening any attachment.
+        packets = []
         if file:
-            check(
-                all(self.file_allowed(k, file) for k in targets),
-                "Файл не разрешён для всех выбранных получателей",
-            )
-            attachment = {"name": file, "content": read_file(self.root, file)}
             secret_check(file)
-            secret_check(attachment["content"])
-        result = []
         for key in targets:
             d = {
                 "id": secrets.token_hex(16),
@@ -596,16 +590,25 @@ class Project:
                 d["area"] = area
             if parent:
                 d["parent"] = parent
-            if attachment:
-                d["file"] = attachment
+            if file:
+                d["file"] = {"name": file, "content": ""}
             if to == "*":
                 d["group"] = True
             self.authorize(self.code, key, d)
+            packets.append((key, d))
+        if file:
+            content = read_file(self.root, file)
+            secret_check(content)
+        result = []
+        for key, d in packets:
+            if file:
+                d["file"]["content"] = content
+                self.authorize(self.code, key, d)
             self.insert(key, "out", d)
             if (
                 kind == "task"
                 and not to
-                and not attachment
+                and not file
                 and self.policy.get("fallback")
             ):
                 self.db.execute("INSERT INTO fallback VALUES(?,?,1)", (d["id"], key))
