@@ -451,6 +451,38 @@ class Team(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 b.configure(["task"], [], [], per_sender=invalid)
 
+    async def test_sensitive_inputs_never_reach_auto_worker(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer"], [], ["alpha"], accept_from=["alpha"])
+        token = "sk-" + "x" * 24
+        for fields in (
+            {"text": token},
+            {"file": {"name": token + ".txt", "content": "ok"}},
+            {"file": {"name": "input.txt", "content": token}},
+        ):
+            packet = a.read(a.send("task", "read", to="beta")[0]["id"])
+            b.receive(a.code, dict(packet, **fields))
+        safe = a.read(a.send("task", "safe", to="beta")[0]["id"])
+        b.receive(a.code, safe)
+        with patch.object(account, "solve", AsyncMock(return_value="ok")) as solve:
+            await asyncio.wait_for(Link(b, 1).worker(), 3)
+            solve.assert_awaited_once_with(safe)
+        self.assertEqual(sum(m["status"] == "sensitive" for m in b.history()), 3)
+        self.assertEqual(b.auto_usage()["used"], 1)
+        self.assertNotIn(token, json.dumps(b.audit()))
+
+    async def test_recheck_queued_data_before_transmission(self):
+        a, b = self.a, self.b
+        token = "sk-" + "x" * 24
+        # Simulate records created by a client with an older filter.
+        with patch("codex_pair.store.secret_check"):
+            item = a.send("message", token, to="beta")[0]
+            job = a.distribute([{"text": token, "to": "beta"}])[0]
+        for entry in (item, job):
+            self.assertIsNone(a.prepare_delivery(b.code, entry["id"]))
+        self.assertEqual([x["status"] for x in a.history()], ["cancelled"] * 2)
+        self.assertEqual((await a.collect(job["batch"], 0))["status"], "partial")
+
     async def test_worker(self):
         a, b = self.a, self.b
         b.configure(["answer", "task"], [], ["alpha"])

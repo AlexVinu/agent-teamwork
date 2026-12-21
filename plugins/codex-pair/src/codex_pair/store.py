@@ -31,6 +31,13 @@ def secret_check(body):
     )
 
 
+def check_payload(packet):
+    secret_check(packet["text"])
+    if "file" in packet:
+        secret_check(packet["file"]["name"])
+        secret_check(packet["file"]["content"])
+
+
 class Project:
     def __init__(self, root, state=None, *, agent=None):
         self.root = Path(root).resolve(strict=True)
@@ -546,6 +553,7 @@ class Project:
                 "Файл не разрешён для всех выбранных получателей",
             )
             attachment = {"name": file, "content": read_file(self.root, file)}
+            secret_check(file)
             secret_check(attachment["content"])
         result = []
         for key in targets:
@@ -592,6 +600,8 @@ class Project:
                 return encode(dict(data, roster=self.doc))
             try:
                 self.authorize(self.code, peer, data)
+                # Recheck packets persisted before an upgrade or a filter change.
+                check_payload(data)
             except ValueError:
                 self.db.execute("UPDATE q SET status='cancelled' WHERE id=?", (item,))
                 return None
@@ -840,6 +850,17 @@ class Project:
             try:
                 self.authorize(item["sender"], self.code, item)
             except ValueError:
+                return False
+            try:
+                check_payload(item)
+            except ValueError:
+                # A peer may run a different client. Never submit the suspect
+                # packet to the provider or charge an automatic attempt.
+                self.db.execute(
+                    "UPDATE q SET status='sensitive' WHERE id=? AND side='in' "
+                    "AND kind='task' AND status='received' AND data=?",
+                    (item["id"], encode(item)),
+                )
                 return False
             fingerprint = hashlib.sha256(encode({
                 key: item.get(key) for key in ("sender", "text", "area", "file")

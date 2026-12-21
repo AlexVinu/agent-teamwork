@@ -214,14 +214,14 @@ function summary(group){
  <div class="row">${btn('collect','Обновить сводку',group.batch,'primary')}${btn('progress','К заданиям',group.batch)}</div>`);
 }
 function progress(batch){
- const labels={waiting:'Ждёт предыдущие части',blocked:'Зависимость не выполнена',sender_budget:'Лимит отправителя · ответьте вручную',budget:'Лимит · ответьте вручную',duplicate:'Повтор · ответьте вручную',failed:'Ошибка',queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
+ const labels={sensitive:'Возможный секрет · автоответ запрещён',waiting:'Ждёт предыдущие части',blocked:'Зависимость не выполнена',sender_budget:'Лимит отправителя · ответьте вручную',budget:'Лимит · ответьте вручную',duplicate:'Повтор · ответьте вручную',failed:'Ошибка',queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
  dialog(`<h2>Группа ${h(batch.slice(0,8))}</h2><p><code>${h(batch)}</code></p>
  ${s.result.map((part,i)=>`<div class="line"><div><b>${i+1}. ${h(part.to)}</b><p>${h(labels[part.status]||part.status)}${part.reassigned?' · переназначено':''}</p></div>
  <div class="row">${btn('read','Задание',part.id)}${part.answer?btn('read','Ответ',part.answer,'primary'):''}</div></div>`).join('')}
  <div class="row">${btn('progress','Обновить группу',batch)}${btn('collect','Собрать ответы',batch,'primary')}</div>`);
 }
 function card(m){
- const labels={waiting:'Ждёт предыдущие части',blocked:'Зависимость не выполнена',sender_budget:'Лимит отправителя · ответьте вручную',budget:'Лимит · ответьте вручную',duplicate:'Повтор · ответьте вручную',failed:'Ошибка',queued:'В очереди',received:'Получено',running:'Выполняется',delivered:'Доставлено',answered:'Есть ответ',cancelled:'Отменено',revoked:'Доступ отозван',rejected:'Отклонено',interrupted:'Прервано'};
+ const labels={sensitive:'Возможный секрет · автоответ запрещён',waiting:'Ждёт предыдущие части',blocked:'Зависимость не выполнена',sender_budget:'Лимит отправителя · ответьте вручную',budget:'Лимит · ответьте вручную',duplicate:'Повтор · ответьте вручную',failed:'Ошибка',queued:'В очереди',received:'Получено',running:'Выполняется',delivered:'Доставлено',answered:'Есть ответ',cancelled:'Отменено',revoked:'Доступ отозван',rejected:'Отклонено',interrupted:'Прервано'};
  return `<button type="button" class="packet" data-action="read" data-key="${h(m.id)}"><b>${m.side==='in'?'От':'Кому'} ${h(m.peer)}</b> · ${h(labels[m.status]||m.status)}<span>${h(m.text)}</span></button>`;
 }
 function board(){
