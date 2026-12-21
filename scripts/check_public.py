@@ -10,6 +10,8 @@ PLUGIN = "plugins/codex-pair/"
 EXPECTED = {
     "docs/network-test.md",
     "docs/tester.md",
+    "docs/README.en.md",
+    "docs/development.md",
     "docs/queue.md",
     PLUGIN + "src/codex_pair/discovery.py",
     ".github/workflows/native.yml",
