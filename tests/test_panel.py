@@ -63,6 +63,11 @@ class PanelTests(unittest.TestCase):
         self.assertEqual([x["to"] for x in parts], ["bob", "bob"])
         self.assertEqual(self.call("collect", batch=batch)["result"]["pending"], 2)
         self.assertEqual(self.call("status", "work")["groups"], [])
+        self.call("send", args={"text": "private", "to": "bob"})
+        panel = self.call("send", args={"text": "shared", "to": "*"})
+        self.assertEqual([x["text"] for x in panel["chat"]], ["shared"])
+        self.assertEqual([x["text"] for x in panel["board"]], ["second", "first"])
+        self.assertEqual(self.call("status", "work")["chat"], [])
         cfg = self.call(
             "policy",
             "work",

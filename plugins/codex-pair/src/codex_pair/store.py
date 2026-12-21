@@ -136,6 +136,7 @@ class Project:
             AND id IN (SELECT id FROM edits WHERE state IN ('cancelled','released'));
         UPDATE edits SET state='cancelled' WHERE state='pending'
             AND id IN (SELECT id FROM q WHERE status IN ('cancelled','revoked','rejected'));
+        CREATE INDEX IF NOT EXISTS timeline ON q(kind);
         CREATE INDEX IF NOT EXISTS pending ON q(side,status,peer,kind);
         """)
 
@@ -673,6 +674,29 @@ class Project:
         ).fetchone()
         check(row, "Нет записи")
         return json.loads(row[0])
+
+    def timeline(self, kind):
+        """Independent panel views. Never include private messages in group chat."""
+        check(kind in ("task", "message"), "Неизвестный раздел")
+        team = self.team
+        query = """
+            SELECT id,peer,side,status,substr(json_extract(CAST(data AS TEXT),'$.text'),1,500)
+            FROM q WHERE kind=?
+        """
+        if kind == "message":
+            query += " AND json_type(CAST(data AS TEXT),'$.group')='true'"
+        return [
+            {
+                "id": item,
+                "peer": team.get(peer, {}).get("name", "Бывший участник"),
+                "side": side,
+                "status": status,
+                "text": text,
+            }
+            for item, peer, side, status, text in self.db.execute(
+                query + " ORDER BY rowid DESC LIMIT 100", (kind,)
+            )
+        ]
 
     def history(self):
         return [

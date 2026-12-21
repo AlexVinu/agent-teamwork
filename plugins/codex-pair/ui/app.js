@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const token=location.hash.slice(1)||sessionStorage.getItem('session');
 sessionStorage.setItem('session',token);history.replaceState(null,'','/');
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const h=escapeHtml, names=['Команда','Связь','Разрешения','Задачи','Git'];
+const h=escapeHtml, names=['Команда','Связь','Разрешения','Задачи','Git','Общий чат'];
 const roles={owner:'Владелец',lead:'Координатор',worker:'Исполнитель',observer:'Наблюдатель'};
 const rows=t=>t.split('\n').map(s=>s.trim()).filter(Boolean);
 const opt=(k,v,chosen)=>`<option value="${h(k)}" ${k===chosen?'selected':''}>${h(v)}</option>`;
@@ -90,7 +90,7 @@ function render(){
  sidebar(s.folders);$('refresh').hidden=false;
  $('title').textContent=s.project.split('/').pop();$('subtitle').textContent=platforms[active.provider][0]+' · '+active.id.slice(0,8)+' · '+s.project;
  $('tabs').innerHTML=names.map((n,i)=>btn('tab',n,i,i===tab?'selected':'')).join('');
- $('view').innerHTML=[members,network,policy,tasks,git][tab]();
+ $('view').innerHTML=[members,network,policy,tasks,git,chat][tab]();
 }
 function presence(key){
  if(key===s.public_id||!s.worker?.presence)return '';
@@ -192,8 +192,27 @@ function progress(batch){
  <div class="row">${btn('read','Задание',part.id)}${part.answer?btn('read','Ответ',part.answer,'primary'):''}</div></div>`).join('')}
  <div class="row">${btn('progress','Обновить группу',batch)}${btn('collect','Собрать ответы',batch,'primary')}</div>`);
 }
+function card(m){
+ const labels={queued:'В очереди',received:'Получено',running:'Выполняется',delivered:'Доставлено',answered:'Есть ответ',cancelled:'Отменено',revoked:'Доступ отозван',rejected:'Отклонено',interrupted:'Прервано'};
+ return `<button type="button" class="packet" data-action="read" data-key="${h(m.id)}"><b>${m.side==='in'?'От':'Кому'} ${h(m.peer)}</b> · ${h(labels[m.status]||m.status)}<span>${h(m.text)}</span></button>`;
+}
+function board(){
+ const columns=[['Очередь',[]],['В работе',[]],['Есть ответ',[]],['Остановлены',[]]];
+ for(const m of s.board){
+  const column={queued:0,received:0,running:1,delivered:1,answered:2}[m.status]??3;
+  columns[column][1].push(m);
+ }
+ return `<section><h2>Доска задач</h2><p>Последние 100 заданий. Доставка означает ожидание ответа.</p><div class="board">${columns.map(([label,items])=>`<div><h3>${label} · ${items.length}</h3>${items.map(card).join('')}</div>`).join('')}</div></section>`;
+}
+function chat(){
+ return `<section><h2>Общий чат</h2><p>Последние 100 доставок и отправок. Видны сообщения с пометкой общей рассылки. У каждого получателя своя копия и статус.</p>
+ <form data-op="compose"><input type="hidden" name="kind" value="send"><input type="hidden" name="to" value="*">
+ <label>Сообщение всем разрешённым участникам<textarea name="text" required maxlength="16000"></textarea></label>
+ <button class="primary">Отправить всем</button></form>
+ <div class="chat">${s.chat.map(card).join('')||'<p>Пока нет сообщений.</p>'}</div></section>`;
+}
 function tasks(){
- return batchList()+`<section><h2>Отправить команде</h2><form data-op="compose"><div class="grid"><label>Действие<select name="kind"><option value="delegate">Задание</option><option value="send">Сообщение</option>${admin()?'<option value="edit">Автоправка Git</option>':''}</select></label>
+ return board()+batchList()+`<section><h2>Отправить команде</h2><form data-op="compose"><div class="grid"><label>Действие<select name="kind"><option value="delegate">Задание</option><option value="send">Сообщение</option>${admin()?'<option value="edit">Автоправка Git</option>':''}</select></label>
  <label>Получатель<select name="to"><option value="">Автоподбор для задания</option><option value="*">Всем · только сообщения</option>${peers().map(([,m])=>opt(m.name,m.name)).join('')}</select></label></div>
  <label>Содержание<textarea required name="text" maxlength="16000"></textarea></label>
  <div class="grid"><label>Область задания<input name="area" placeholder="api"></label><label>Разрешённый файл<select name="file"><option value="">Без файла</option>${sendFiles().map(f=>opt(f,f)).join('')}</select></label></div>

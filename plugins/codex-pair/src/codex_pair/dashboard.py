@@ -221,6 +221,8 @@ class Panel:
                 "folders": self.folders(),
                 "running": self.running(root),
                 "history": p.history(),
+                "board": p.timeline("task"),
+                "chat": p.timeline("message"),
                 "groups": p.progress(),
                 "invite": p.doc,
                 "result": result,

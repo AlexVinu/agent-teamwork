@@ -65,3 +65,10 @@ summary{cursor:pointer;color:var(--green);font-weight:550}
 .provider button{margin-top:auto;width:100%}
 #agents{margin-bottom:20px}
 #agents .selected{box-shadow:inset 3px 0 #88efc1}
+.board{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin-top:18px}
+.board>div{background:#f4f6f5;padding:12px;border-radius:12px;min-width:0}
+.board h3{font-size:14px}
+.chat{margin-top:22px}
+.packet{display:block;width:100%;margin-top:10px;text-align:left;font-size:13px;font-weight:400;color:#526561;overflow-wrap:anywhere}
+.packet b{color:var(--green)}
+.packet span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;white-space:pre-wrap;color:#142c2e;font-size:15px;margin-top:5px}
