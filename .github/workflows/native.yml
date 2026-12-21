@@ -43,6 +43,7 @@ jobs:
           ./pair --help
           PYTHONPATH=plugins/codex-pair/src "$HOME/.local/share/codex-teamwork/venv/bin/python" -B -m unittest discover -s tests
       - uses: actions/setup-node@v6
+        id: node
         with:
           node-version: '24'
       - name: Register Codex and verify its plugin inventory
@@ -53,14 +54,17 @@ jobs:
           python -I -X utf8 scripts/install.py codex
           codex plugin list --marketplace codex-pair-local --json | python -c "import json,sys; data=json.load(sys.stdin); assert 'codex-pair@codex-pair-local' in json.dumps(data)"
       - name: Register Claude Code and verify its plugin inventory
-        if: matrix.os == 'ubuntu-24.04'
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
         run: |
           version=2.1.353
           npm install --global --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@${version}"
+          # Only the pinned Claude package needs its native launcher installed.
+          npm rebuild --global "@anthropic-ai/claude-code@${version}"
+          claude --version
           python -I scripts/install.py claude
           claude plugin list --json | python -c "import json,sys; assert any(p['id']=='agent-teamwork@agent-teamwork' and p['enabled'] for p in json.load(sys.stdin))"
       - name: Register Gemini CLI in the disposable runner home
-        if: matrix.os == 'ubuntu-24.04'
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
         run: |
           version=0.74.1
           npm install --global --ignore-scripts --no-audit --no-fund "@google/gemini-cli@${version}"
