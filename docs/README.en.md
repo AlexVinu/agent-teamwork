@@ -6,6 +6,8 @@ Agent Teamwork connects project-scoped agents for Codex, Claude Code and Gemini 
 
 ## Install
 
+Offline preview builds include a desktop wizard and panel. Open Agent Teamwork Setup in the DMG, the Windows EXE, the AppImage or the installed DEB menu entry. Select the panel shortcut. The desktop panel supports invitations, text permissions, chat, tasks and Git previews. Applying text-only permissions cancels pending sends and disables file exchange, automatic answers and fallback assignment. Use `pair desktop` with Tk or `pair ui` for the legacy browser panel and advanced settings. The following table covers source archives.
+
 Use a separate test account and a new folder. Install your chosen AI client and sign in first. Extract the same build on both computers.
 
 | System | Start setup | Open the installed dashboard |

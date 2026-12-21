@@ -49,6 +49,15 @@ jobs:
         run: |
           ./pair --help
           PYTHONPATH=plugins/codex-pair/src "$HOME/.local/share/codex-teamwork/venv/bin/python" -B -m unittest discover -s tests
+      - name: Exercise setup and panel windows without user accounts
+        shell: bash
+        run: |
+          base="$HOME/.local/share/codex-teamwork/venv"
+          case "$RUNNER_OS" in
+            Linux) xvfb-run -a "$base/bin/python" -IB tests/smoke_desktop.py ;;
+            Windows) "$base/Scripts/python.exe" -IB -X utf8 tests/smoke_desktop.py ;;
+            macOS) "$base/bin/python" -IB tests/smoke_desktop.py ;;
+          esac
       - name: Recover a missing dependency in the disposable installation
         if: matrix.os != 'macos-15-intel'
         shell: bash
@@ -62,6 +71,11 @@ jobs:
           subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/install.py", "runtime"], check=True)
           subprocess.run([exe, "-I", "-c", "from cffi import FFI; FFI()"], check=True)
           PYTHON
+      - name: Build and verify offline DMG without publishing
+        if: runner.os == 'macOS'
+        run: |
+          python scripts/bundle.py "$HOME"/.local/share/codex-teamwork/cpython-3.13.18-* .work/Teamwork --dmg
+          hdiutil verify .work/Teamwork.dmg
       - name: Build and verify offline DEB, AppImage or EXE without publishing
         if: runner.os == 'Linux' || runner.os == 'Windows'
         shell: bash

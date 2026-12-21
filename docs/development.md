@@ -17,7 +17,7 @@ On Windows use PowerShell and `./scripts/bootstrap.ps1 -Mode runtime`. Set `$env
 
 1. The entry point in `plugins/codex-pair/main.py` selects the local provider account. The implementation modules live in `plugins/codex-pair/src/codex_pair`.
 2. `agents.py` binds a profile to a local login. `membership.py` validates the signed project roster and checks assignment rules. `files.py` restricts paths and reads bounded text through platform-specific file handles.
-3. `tools.py` defines the MCP schema. `dashboard.py` exposes the local browser API. Owner-only actions such as changing the roster stay outside the MCP schema.
+3. `tools.py` defines the MCP schema. `dashboard.py` exposes the local browser API. The Tk panel in `desktop.py` calls the same Workspace directly. Run `tests/smoke_desktop.py` with the project runtime and a graphical session to exercise the wizard and panel without client registration. Owner-only actions such as changing the roster stay outside the MCP schema.
 4. `store.py` queues each recipient's packet transactionally in SQLite. Batch IDs, prerequisites and attempt limits stay local. Keep status transitions consistent across SQL triggers, progress, collection and dashboard labels.
 5. `link.py` handles iroh and delivery acknowledgements. `local.py` runs the local transport. Test both. A lost acknowledgement must allow replay without rerunning a job. Once transmission starts, retry only the same recipient.
 6. `changes.py` checks the owner's reference and creates a separate proposal branch. `review.py` rechecks the proposal before inspection, assembly or checkout. Tests must preserve unrelated staged and unstaged work.
