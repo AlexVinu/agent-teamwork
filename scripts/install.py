@@ -155,6 +155,8 @@ def shortcut():
 PROBE = """
 import sqlite3, ssl, venv
 import iroh, cffi, _cffi_backend, pycparser
+from cffi import FFI
+FFI()
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 iroh.SecretKey.generate()
 AESGCM.generate_key(bit_length=128)

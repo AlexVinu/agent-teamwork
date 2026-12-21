@@ -49,6 +49,19 @@ jobs:
         run: |
           ./pair --help
           PYTHONPATH=plugins/codex-pair/src "$HOME/.local/share/codex-teamwork/venv/bin/python" -B -m unittest discover -s tests
+      - name: Recover a missing dependency in the disposable installation
+        if: matrix.os != 'macos-15-intel'
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import os, subprocess, sys
+          from pathlib import Path
+          base = Path.home() / ".local/share/codex-teamwork/venv"
+          exe = base / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+          subprocess.run([exe, "-I", "-c", "import cffi, pathlib; pathlib.Path(cffi.__file__).rename(pathlib.Path(cffi.__file__).with_suffix('.bak'))"], check=True)
+          subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/install.py", "runtime"], check=True)
+          subprocess.run([exe, "-I", "-c", "from cffi import FFI; FFI()"], check=True)
+          PYTHON
       - uses: actions/setup-node@v6
         id: node
         with:
@@ -89,4 +102,7 @@ jobs:
           SH
           chmod +x "$shim/gemini"
           PATH="$shim:$PATH" python -I scripts/install.py gemini
-          gemini extensions list | grep -F 'agent-teamwork'
+          inventory="$(gemini extensions list 2>&1)"
+          grep -F 'agent-teamwork (' <<< "$inventory"
+          grep -F 'Enabled (User): true' <<< "$inventory"
+          grep -F 'agent_teamwork' <<< "$inventory"
