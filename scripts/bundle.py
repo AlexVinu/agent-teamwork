@@ -1,0 +1,100 @@
+"""Build an offline installation directory from a standalone CPython distribution."""
+
+import argparse
+import os
+import platform
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = os.name == "nt"
+EXE = Path("python.exe" if WINDOWS else "bin/python")
+
+
+def build(runtime, output):
+    runtime = runtime.resolve(strict=True)
+    if not (runtime / EXE).is_file() or (runtime / "pyvenv.cfg").exists():
+        raise ValueError("Expected a standalone CPython directory")
+    output.mkdir(parents=True)
+    # Copy tracked application files only. Never package a developer's workspace.
+    paths = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "plugins", ".agents", ".claude-plugin",
+         "scripts", "gemini-extension.json", "LICENSE", "requirements.txt",
+         "README.md", "SECURITY.md", "Install.*", "Teamwork.*", "pair", "pair.cmd"],
+        cwd=ROOT,
+    ).decode().rstrip("\0").split("\0")
+    for path in paths:
+        (output / path).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy2(ROOT / path, output / path)
+    embedded = output / "runtime"
+    shutil.copytree(runtime, embedded, symlinks=not WINDOWS)
+    python = embedded / EXE
+    site_dir = Path(subprocess.check_output(
+        [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True,
+    ).strip()).resolve()
+    if not site_dir.is_relative_to(embedded):
+        raise ValueError("Python is not relocatable")
+    subprocess.run(
+        [python, "-I", "-m", "pip", "install", "--disable-pip-version-check",
+         "--target", site_dir, "--only-binary=:all:", "--require-hashes", "-r", output / "requirements.txt"],
+        check=True,
+    )
+    if platform.system() == "Darwin" and platform.machine() == "x86_64":
+        # Intel's native libraries must be built on the build host.
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([python, "-I", "-m", "venv", tmp], check=True)
+            vpy = Path(tmp) / EXE
+            subprocess.run([vpy, "-I", "-m", "pip", "install", "--require-hashes",
+                            "-r", output / "requirements.txt"], check=True)
+            subprocess.run([vpy, "-I", ROOT / "scripts/intel.py"], check=True)
+            for site in Path(tmp).glob("lib/python*/site-packages"):
+                target = embedded / site.relative_to(tmp)
+                for pattern in ("iroh*", "cryptography*"):
+                    for package in site.glob(pattern):
+                        if package.is_dir():
+                            shutil.copytree(package, target / package.name)
+    # uv rewrites build metadata to absolute paths. Keep the image relocatable.
+    for path in embedded.rglob("__pycache__"):
+        if not path.is_symlink():
+            shutil.rmtree(path)
+    for path in embedded.glob("lib/python*/_sysconfigdata_*.py"):
+        path.write_text(path.read_text().replace(str(runtime), "/usr/local"))
+    for path in (site_dir / "bin").glob("cffi-gen-src"):
+        path.unlink()
+    if platform.system() == "Darwin":
+        for path in embedded.glob("lib/libpython*.dylib"):
+            subprocess.run(["install_name_tool", "-id", "@rpath/" + path.name, path],
+                           check=True)
+            subprocess.run(["codesign", "--force", "-s", "-", path], check=True)
+    for path in embedded.rglob("*"):
+        if path.is_symlink():
+            if not path.resolve().is_relative_to(embedded) or path.readlink().is_absolute():
+                raise ValueError(f"External link in runtime: {path.name}")
+        elif path.is_file() and os.fsencode(Path.home()) + os.fsencode(os.sep) in path.read_bytes():
+            raise ValueError(f"Local home path in runtime: {path.name}")
+    subprocess.run([python, "-IB", "-c",
+                    "import iroh, cryptography, sqlite3; iroh.SecretKey.generate()"], check=True)
+    # Exercise relocation and the installed launcher in a fresh temporary home.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PIP_NO_INDEX="1")
+        subprocess.run([python, "-IB", output / "scripts/install.py", "runtime"],
+                       env=env, check=True)
+        base = Path(tmp) / ".local/share/codex-teamwork"
+        subprocess.run([base / ("pair.cmd" if WINDOWS else "pair"), "--help"],
+                       env=env, check=True, stdout=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("runtime", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--dmg", action="store_true")
+    args = parser.parse_args()
+    build(args.runtime, args.output.resolve())
+    if args.dmg:
+        subprocess.run(["hdiutil", "create", "-volname", "Agent Teamwork",
+                        "-srcfolder", args.output, "-format", "UDZO",
+                        str(args.output) + ".dmg"], check=True)

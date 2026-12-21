@@ -12,7 +12,7 @@ from pathlib import Path
 from socketserver import TCPServer
 
 
-def launch(install, preflight, scan, python, entry, intel):
+def launch(install, preflight, scan, python, entry, intel, bundled=False):
     token = secrets.token_urlsafe(32)
     state = {
         "phase": "ready",
@@ -20,6 +20,7 @@ def launch(install, preflight, scan, python, entry, intel):
         "clients": scan(),
         "registered": [],
         "intel": intel,
+        "bundled": bundled,
         "upgrade": entry.is_file(),
     }
     try:

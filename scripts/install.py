@@ -19,6 +19,9 @@ arch = platform.machine().lower()
 windows = system == "Windows"
 intel = system == "Darwin" and arch == "x86_64"
 python = base / ("venv/Scripts/python.exe" if windows else "venv/bin/python")
+bundled = (root / "runtime").resolve() == Path(sys.prefix).resolve()
+if bundled:
+    python = base / "runtime" / ("python.exe" if windows else "bin/python")
 clients = ("codex", "claude", "gemini")
 
 
@@ -43,7 +46,7 @@ def preflight():
         libc, version = platform.libc_ver()
         if libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 28):
             raise ValueError("Для Linux нужна glibc 2.28+")
-    if intel and not (shutil.which("cargo") and shutil.which("clang")):
+    if intel and not bundled and not (shutil.which("cargo") and shutil.which("clang")):
         raise ValueError("Нужны Rust 1.91+, Xcode Command Line Tools и OpenSSL 3")
 
 
@@ -164,29 +167,34 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None)
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     if base.is_symlink() or getattr(base, "is_junction", lambda: False)():
         raise ValueError("Каталог установки не может быть ссылкой")
-    if not python.is_file():
-        venv.create(base / "venv", with_pip=True)
-    progress("Загрузка и проверка зависимостей")
-    subprocess.run(
-        [
-            python,
-            "-I",
-            "-m",
-            "pip",
-            "--disable-pip-version-check",
-            "install",
-            "--only-binary=:all:",
-            "--require-hashes",
-            "-r",
-            root / "requirements.txt",
-        ],
-        check=True,
-    )
-    if intel:
-        progress(
-            "Сборка cryptography и iroh для Intel. Это может занять несколько минут"
+    if bundled:
+        progress("Копирование встроенного Python")
+        if not python.exists():
+            shutil.copytree(root / "runtime", base / "runtime", symlinks=not windows)
+    else:
+        if not python.is_file():
+            venv.create(base / "venv", with_pip=True)
+        progress("Загрузка и проверка зависимостей")
+        subprocess.run(
+            [
+                python,
+                "-I",
+                "-m",
+                "pip",
+                "--disable-pip-version-check",
+                "install",
+                "--only-binary=:all:",
+                "--require-hashes",
+                "-r",
+                root / "requirements.txt",
+            ],
+            check=True,
         )
-        subprocess.run([python, "-I", root / "scripts/intel.py"], check=True)
+        if intel:
+            progress(
+                "Сборка cryptography и iroh для Intel. Это может занять несколько минут"
+            )
+            subprocess.run([python, "-I", root / "scripts/intel.py"], check=True)
     progress("Проверка среды и установка панели")
     subprocess.run(
         [
@@ -240,7 +248,8 @@ def main():
             scan,
             python,
             plugin / "main.py",
-            intel,
+            intel and not bundled,
+            bundled,
         )
     else:
         install([] if args == ["runtime"] else args)

@@ -40,6 +40,7 @@ EXPECTED = {
     "pair",
     "requirements.txt",
     "scripts/install.py",
+    "scripts/bundle.py",
     "scripts/check_public.py",
     "tests/test_team.py",
     "tests/test_git.py",
