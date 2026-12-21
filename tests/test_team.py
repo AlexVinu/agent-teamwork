@@ -258,6 +258,54 @@ class Team(unittest.IsolatedAsyncioTestCase):
         a.receive(b.code, reply)
         self.assertEqual((await a.wait(item["id"], 0))["text"], "ok")
 
+    async def test_signed_roster_rechecked_on_local_change(self):
+        a, b = self.a, self.b
+        previous = b.doc
+        forged = copy.deepcopy(previous)
+        forged["members"][b.code]["areas"] = ["new"]
+        with b.db:
+            b.save("roster", forged)
+        with self.assertRaises(ValueError):
+            b.send("message", "blocked", to="alpha")
+        a.edit(b.code, member("beta", areas=["api"]))
+        with b.db:
+            b.save("roster", a.doc)
+        self.assertEqual(b.team[b.code]["areas"], ["api"])
+        with b.db:
+            b.save("roster", previous)
+        with self.assertRaises(ValueError):
+            b.choose(None)
+
+    async def test_local_sync_holds_queue_until_owner_returns(self):
+        from codex_pair.local import LocalHub, LocalLink
+
+        a, b, c = self.a, self.b, self.c
+        hub = LocalHub()
+        owner, sender, target = [LocalLink(p, 0, hub) for p in (a, b, c)]
+        for link in (sender, target):
+            await link.start()
+            self.addCleanup(link.lock.close)
+        c.configure(["task", "answer"], [], ["beta"])
+        task = b.send("task", "queued", to="gamma")[0]["id"]
+        a.edit(b.code, member("beta", areas=["api"]))
+        c.adopt(a.doc, a.code)
+        with self.assertRaises(ValueError):
+            await sender.deliver(c.code, task)
+        self.assertEqual(b.history()[0]["status"], "queued")
+        self.assertFalse(c.history())
+        await owner.start()
+        self.addCleanup(owner.lock.close)
+        await sender.deliver(c.code, task)
+        self.assertEqual(b.doc, a.doc)
+        self.assertEqual(b.history()[0]["status"], "cancelled")
+        self.assertFalse(c.history())
+        key = b.send("task", "allowed", to="gamma", area="api")[0]["id"]
+        await sender.deliver(c.code, key)
+        self.assertTrue(target.permitted(c.read(key)))
+        a.edit(b.code, None)
+        self.assertFalse(target.permitted(c.read(key)))
+        self.assertEqual(c.history()[0]["status"], "revoked")
+
     async def test_revocation(self):
         a, b, c = self.a, self.b, self.c
         prev = copy.deepcopy(a.doc)

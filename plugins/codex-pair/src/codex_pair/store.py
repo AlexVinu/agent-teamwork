@@ -48,6 +48,8 @@ class Project:
         )
         self.config = self.state / "profile.json"
         self.db = None
+        self._verified_roster = None
+        self._owner = None
 
     async def identity(self, secret):
         identify = self.agent.identity if self.agent else account.identity
@@ -201,7 +203,24 @@ class Project:
 
     @property
     def doc(self):
-        return self.get("roster", {})
+        row = self.db.execute("SELECT v FROM state WHERE k='roster'").fetchone()
+        if not row:
+            check(self._owner is None, "Состав команды отсутствует")
+            return {}
+        raw = row[0]
+        doc = json.loads(raw)
+        if raw != self._verified_roster:
+            check(isinstance(doc, dict) and isinstance(doc.get("owner"), str),
+                  "Некорректный состав команды")
+            team = validate(doc, self._owner or doc["owner"])
+            check(self.code in team, "Профиль отсутствует в составе")
+            if self._verified_roster is not None:
+                previous = json.loads(self._verified_roster)
+                check(doc == previous or doc["revision"] > previous["revision"],
+                      "Конфликт версий состава")
+            self._owner = doc["owner"]
+            self._verified_roster = raw
+        return doc
 
     @property
     def team(self):

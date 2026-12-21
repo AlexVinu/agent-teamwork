@@ -53,8 +53,31 @@ class LocalLink(Link):
     def network_peer(self, peer):
         return peer not in self.hub.known
 
+    def synchronize(self):
+        """Install updates only from this project's active owner in this hub."""
+        current = self.p.doc
+        owner = self.hub.links.get(current["owner"])
+        if owner is None or owner is self:
+            return current
+        check(not owner.p.isolated(self.p.code), "Карантин")
+        latest = owner.p.doc
+        if current != latest:
+            self.p.adopt(latest, owner.p.code)
+        return latest
+
+    def permitted(self, task):
+        try:
+            current = self.synchronize()
+            source = self.hub.links.get(task["sender"])
+            if source and source.p.doc != current:
+                return False
+            return super().permitted(task)
+        except (ValueError, KeyError, TypeError, sqlite3.Error):
+            return False
+
     async def deliver(self, peer, item):
         if self.endpoint and self.network_peer(peer):
+            self.synchronize()
             return await super().deliver(peer, item)
         # A stopped local peer stays local until this panel exits.
 
@@ -65,6 +88,9 @@ class LocalLink(Link):
             self.hub.links.get(peer) is dest and dest.p.code == peer, "Агент отключился"
         )
         sender = self.p.code
+        # An absent owner cannot resolve a fork. Keep the packet queued.
+        current = self.synchronize()
+        check(current == dest.synchronize(), "Сначала синхронизируйте состав")
         if item is None:
             if not (self.can_probe(peer) and dest.can_probe(sender)):
                 return
