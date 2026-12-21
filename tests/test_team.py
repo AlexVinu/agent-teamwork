@@ -780,6 +780,55 @@ class Team(unittest.IsolatedAsyncioTestCase):
             for project in list(active):
                 await stop(project)
 
+    async def test_mixed_transport_uses_one_queue_and_keeps_stopped_peers_local(self):
+        from codex_pair.local import LocalHub, LocalLink
+
+        a, b, c = self.a, self.b, self.c
+        hub = LocalHub()
+        sender = LocalLink(a, 0, hub)
+        local = LocalLink(b, 0, hub)
+        remote = Link(c)
+        await local.start(presence=True)
+        self.addCleanup(local.lock.close)
+        routes = {}
+        for peer in (a, c):
+            with socket.socket(type=socket.SOCK_DGRAM) as sock:
+                sock.bind(("127.0.0.1", 0))
+                routes[peer.code] = f"127.0.0.1:{sock.getsockname()[1]}"
+        await remote.start(listen=routes[c.code], routes=routes, presence=True)
+        self.addAsyncCleanup(remote.close)
+        original = Link.start
+
+        async def loopback(link, *, internet, presence):
+            self.assertTrue(internet)
+            await original(link, listen=routes[a.code], routes=routes, presence=presence)
+
+        with patch.object(Link, "start", loopback):
+            await sender.start(mixed=True, presence=True)
+        self.addAsyncCleanup(sender.close)
+        listener = asyncio.create_task(remote.listen())
+        try:
+            packets = a.send("message", "shared", to="*")
+            for item in packets:
+                await sender.deliver(a.resolve(item["to"]), item["id"])
+            self.assertEqual(sender.contacts[b.code]["path"], "local")
+            self.assertEqual(sender.contacts[c.code]["path"], "direct")
+            for peer in (b, c):
+                self.assertEqual([m["text"] for m in peer.history()], ["shared"])
+            hub.links.pop(b.code)
+            key = a.send("task", "wait", to="beta")[0]["id"]
+            with patch.object(Link, "deliver", AsyncMock()) as wire:
+                with self.assertRaises(KeyError):
+                    await sender.deliver(b.code, key)
+                wire.assert_not_awaited()
+            hub.links[b.code] = local
+            await sender.deliver(b.code, key)
+            await sender.deliver(b.code, key)
+            self.assertEqual([m["text"] for m in b.history()].count("wait"), 1)
+        finally:
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
     async def test_loopback(self):
         a, b, c = self.a, self.b, self.c
         links = [Link(p, 1) for p in (a, b, c)]

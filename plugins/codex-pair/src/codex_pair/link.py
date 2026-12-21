@@ -44,6 +44,7 @@ class Link:
         self.remote = None
         self.active = set()
         self.network = None
+        self.mixed = False
         self.last = "waiting"
         self.error = None
         self.contacts = {}
@@ -80,6 +81,9 @@ class Link:
                 "UPDATE q SET status='interrupted' WHERE status='running'"
             )
 
+    def network_peer(self, peer):
+        return True
+
     async def accept(self, incoming):
         conn = None
         try:
@@ -90,10 +94,10 @@ class Link:
                     conn.alpn() == ALPN and peer in self.p.team and peer != self.p.code,
                     "Неизвестный участник",
                 )
-                check(not self.p.isolated(peer), "Карантин")
+                check(self.network_peer(peer) and not self.p.isolated(peer), "Нет доступа")
                 stream = await conn.accept_bi()
                 raw = await stream.recv().read_to_end(MAX_WIRE)
-                if raw == PING and not self.can_probe(peer):
+                if not self.network_peer(peer) or (raw == PING and not self.can_probe(peer)):
                     return
                 await self.verify()
                 try:
@@ -102,6 +106,7 @@ class Link:
                         ack = PONG
                     else:
                         d = json.loads(raw)
+                        check(self.network_peer(peer), "Маршрут изменился")
                         self.p.receive(peer, d)
                         ack = d["id"].encode()
                     self.seen(peer, conn)
@@ -197,12 +202,14 @@ class Link:
                     check(self.can_probe(peer), "Нет доступа")
                     stream = await conn.open_bi()
                     send = stream.send()
+                    check(self.network_peer(peer), "Маршрут изменился")
                     await send.write_all(PING)
                     await send.finish()
                     if await stream.recv().read_to_end(64) == PONG:
                         self.seen(peer, conn)
                     return
                 stream = await conn.open_bi()
+                check(self.network_peer(peer), "Маршрут изменился")
                 wire = self.p.prepare_delivery(peer, item)
                 if wire is None:
                     return
@@ -333,7 +340,7 @@ class Link:
                 json.dumps(
                     {
                         "timestamp": time.time(),
-                        "mode": self.network,
+                        "mode": "mixed" if self.mixed else self.network,
                         "last_path": self.last,
                         "remaining": self.left,
                         "retry": self.error,

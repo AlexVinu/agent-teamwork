@@ -168,8 +168,9 @@ class Panel:
                 count = int(d["count"])
                 check(not count or p.provider != "gemini", "Gemini работает через MCP")
                 check(0 <= count <= 100, "Лимит 0–100")
-                if d.get("network") == "local":
-                    self.hub.start(self.agent, root, count, d.get("presence") == "yes")
+                if d.get("network") in ("local", "mixed"):
+                    self.hub.start(self.agent, root, count, d.get("presence") == "yes",
+                                   mixed=d["network"] == "mixed")
                 else:
                     check(d.get("network") == "internet", "Выберите способ связи")
                     self.jobs[root] = await asyncio.to_thread(

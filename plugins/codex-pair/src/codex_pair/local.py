@@ -16,12 +16,27 @@ class LocalLink(Link):
     def __init__(self, project, count, hub):
         super().__init__(project, count)
         self.network = "local"
+        self.hub = hub
         self.routes = hub.links
 
-    async def start(self, *, presence=False):
+    async def start(self, *, presence=False, mixed=False):
         await self.verify()
         check(self.p.code in self.p.team, "Нужно приглашение")
-        check(self.p.code not in self.routes, "Агент уже подключён")
+        check(self.p.code not in self.hub.links, "Агент уже подключён")
+        self.mixed = mixed
+        if mixed:
+            try:
+                await super().start(internet=True, presence=presence)
+                check(self.p.code not in self.hub.links, "Агент уже подключён")
+                self.hub.links[self.p.code] = self
+                self.hub.known.add(self.p.code)
+            except BaseException:
+                if self.endpoint:
+                    await self.endpoint.close()
+                if hasattr(self, "lock"):
+                    self.lock.close()
+                raise
+            return
         self.presence = presence
         self.lock = worker_lock(self.p.state)
         try:
@@ -29,16 +44,26 @@ class LocalLink(Link):
                 self.p.db.execute(
                     "UPDATE q SET status='interrupted' WHERE status='running'"
                 )
-            self.routes[self.p.code] = self
+            self.hub.links[self.p.code] = self
+            self.hub.known.add(self.p.code)
         except BaseException:
             self.lock.close()
             raise
 
+    def network_peer(self, peer):
+        return peer not in self.hub.known
+
     async def deliver(self, peer, item):
-        dest = self.routes[peer]
+        if self.endpoint and self.network_peer(peer):
+            return await super().deliver(peer, item)
+        # A stopped local peer stays local until this panel exits.
+
+        dest = self.hub.links[peer]
         await self.verify()
         await dest.verify()
-        check(self.routes.get(peer) is dest and dest.p.code == peer, "Агент отключился")
+        check(
+            self.hub.links.get(peer) is dest and dest.p.code == peer, "Агент отключился"
+        )
         sender = self.p.code
         if item is None:
             if not (self.can_probe(peer) and dest.can_probe(sender)):
@@ -61,6 +86,8 @@ class LocalLink(Link):
     async def serve(self):
         try:
             async with asyncio.TaskGroup() as group:
+                if self.endpoint:
+                    group.create_task(self.listen())
                 for fn in (
                     self.outgoing,
                     self.worker,
@@ -70,32 +97,38 @@ class LocalLink(Link):
                 ):
                     group.create_task(fn())
         finally:
-            self.routes.pop(self.p.code, None)
-            status_io((self.p.state / "status.json").unlink, missing_ok=True)
-            self.lock.close()
-            self.p.db.close()
+            self.hub.links.pop(self.p.code, None)
+            try:
+                if self.endpoint:
+                    await self.close()
+                else:
+                    status_io((self.p.state / "status.json").unlink, missing_ok=True)
+                    self.lock.close()
+            finally:
+                self.p.db.close()
 
 
 class LocalHub:
     def __init__(self):
         self.links = {}
+        self.known = set()
         self.loop = None
         self.tasks = {}
 
-    def start(self, agent, root, count, presence):
+    def start(self, agent, root, count, presence, mixed=False):
         if self.loop is None:
             self.loop = asyncio.new_event_loop()
             self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
             self.thread.start()
         return asyncio.run_coroutine_threadsafe(
-            self._start(agent, root, count, presence), self.loop
+            self._start(agent, root, count, presence, mixed), self.loop
         ).result()
 
-    async def _start(self, agent, root, count, presence):
+    async def _start(self, agent, root, count, presence, mixed):
         project = Project(root, agent=agent)
         link = LocalLink(project, count, self)
         try:
-            await link.start(presence=presence)
+            await link.start(presence=presence, mixed=mixed)
         except BaseException:
             if project.db:
                 project.db.close()

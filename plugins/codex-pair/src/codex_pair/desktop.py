@@ -236,11 +236,15 @@ def launch():
     ttk.Label(network, textvariable=connection, width=19).pack(side="left")
     starts = [
         button(network, label, lambda n=kind: request("start", network=n, count=0))
-        for label, kind in [("Локально", "local"), ("Интернет", "internet")]
+        for label, kind in [
+            ("Локально", "local"),
+            ("Локально + интернет", "mixed"),
+            ("Интернет", "internet"),
+        ]
     ]
     stop = button(network, "Остановить", lambda: request("stop"))
     button(network, "Обновить", lambda: request("status"))
-    ttk.Label(network, text="Запуск без автоответов").pack(side="right")
+
     notice = tk.StringVar(value="Выберите профиль")
     ttk.Label(window, textvariable=notice, wraplength=750).pack(
         side="bottom", anchor="w", padx=20, pady=10
