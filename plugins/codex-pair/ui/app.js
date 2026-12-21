@@ -173,7 +173,7 @@ function policy(){
  <p>Смена правил отменит все ещё не отправленные пакеты с данными.</p><button class="primary">Сохранить разрешения</button></form>`;
 }
 function batchEditor(){
- dialog(`<h2>Разделить работу</h2><p>До 50 независимых заданий. Если хотя бы одно назначение невозможно, вся группа останется без отправки.</p>
+ dialog(`<h2>Разделить работу</h2><p>До 50 заданий. Зависимости задаются номерами предыдущих частей через запятую. Ответы не пересылаются. Если хотя бы одно назначение невозможно, вся группа останется без отправки.</p>
  <form data-op="distribute"><div id="parts"></div><div class="row">${btn('append','＋ Часть')}<button class="primary">Распределить</button></div></form>`);
  appendPart();appendPart();
 }
@@ -185,6 +185,7 @@ function appendPart(){
  <textarea required maxlength="16000" aria-label="Задание" placeholder="Что нужно сделать и как проверить результат"></textarea>
  <div class="row"><input aria-label="Область" placeholder="Область, например api">
  <select aria-label="Исполнитель"><option value="">Автоподбор по области и нагрузке</option>${peers().map(([,m])=>opt(m.name,m.name)).join('')}</select>
+ <input class="after" aria-label="После частей" placeholder="После частей, например 1,2">
  ${btn('drop','Убрать','','danger')}</div></fieldset>`);
  numberParts();
 }
@@ -209,20 +210,20 @@ function summary(group){
  <div class="row">${btn('collect','Обновить сводку',group.batch,'primary')}${btn('progress','К заданиям',group.batch)}</div>`);
 }
 function progress(batch){
- const labels={budget:'Лимит · ответьте вручную',duplicate:'Повтор · ответьте вручную',failed:'Ошибка',queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
+ const labels={waiting:'Ждёт предыдущие части',blocked:'Зависимость не выполнена',budget:'Лимит · ответьте вручную',duplicate:'Повтор · ответьте вручную',failed:'Ошибка',queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
  dialog(`<h2>Группа ${h(batch.slice(0,8))}</h2><p><code>${h(batch)}</code></p>
  ${s.result.map((part,i)=>`<div class="line"><div><b>${i+1}. ${h(part.to)}</b><p>${h(labels[part.status]||part.status)}${part.reassigned?' · переназначено':''}</p></div>
  <div class="row">${btn('read','Задание',part.id)}${part.answer?btn('read','Ответ',part.answer,'primary'):''}</div></div>`).join('')}
  <div class="row">${btn('progress','Обновить группу',batch)}${btn('collect','Собрать ответы',batch,'primary')}</div>`);
 }
 function card(m){
- const labels={queued:'В очереди',received:'Получено',running:'Выполняется',delivered:'Доставлено',answered:'Есть ответ',cancelled:'Отменено',revoked:'Доступ отозван',rejected:'Отклонено',interrupted:'Прервано'};
+ const labels={waiting:'Ждёт предыдущие части',blocked:'Зависимость не выполнена',budget:'Лимит · ответьте вручную',duplicate:'Повтор · ответьте вручную',failed:'Ошибка',queued:'В очереди',received:'Получено',running:'Выполняется',delivered:'Доставлено',answered:'Есть ответ',cancelled:'Отменено',revoked:'Доступ отозван',rejected:'Отклонено',interrupted:'Прервано'};
  return `<button type="button" class="packet" data-action="read" data-key="${h(m.id)}"><b>${m.side==='in'?'От':'Кому'} ${h(m.peer)}</b> · ${h(labels[m.status]||m.status)}<span>${h(m.text)}</span></button>`;
 }
 function board(){
  const columns=[['Очередь',[]],['В работе',[]],['Есть ответ',[]],['Остановлены',[]]];
  for(const m of s.board){
-  const column={queued:0,received:0,running:1,delivered:1,answered:2}[m.status]??3;
+  const column={waiting:0,queued:0,received:0,running:1,delivered:1,answered:2}[m.status]??3;
   columns[column][1].push(m);
  }
  return `<section><h2>Доска задач</h2><p>Последние 100 заданий. Доставка означает ожидание ответа.</p><div class="board">${columns.map(([label,items])=>`<div><h3>${label} · ${items.length}</h3>${items.map(card).join('')}</div>`).join('')}</div></section>`;
@@ -275,7 +276,10 @@ document.addEventListener('click',async e=>{
  if(a==='near')return member('',true);
  if(a==='batch')return batchEditor();
  if(a==='append')return appendPart();
- if(a==='drop'){b.closest('fieldset').remove();numberParts();return}
+ if(a==='drop'){
+  if([...$('parts').querySelectorAll('.after')].some(x=>x.value.trim()))return notice('Очистите зависимости перед удалением части.',true);
+  b.closest('fieldset').remove();numberParts();return
+ }
  if(a==='collect')return run('collect',{batch:k});
  if(a==='progress')return run('progress',{args:{batch:k}});
  if(a==='share')return share();
@@ -304,7 +308,8 @@ document.addEventListener('submit',e=>{
  if(op==='distribute'){
   const jobs=[...$('parts').children].map(field=>{
    const text=field.querySelector('textarea').value.trim(),area=field.querySelector('input').value.trim(),to=field.querySelector('select').value;
-   return {text,...(area?{area}:{}),...(to?{to}:{})};
+   const after=field.querySelector('.after').value.trim();
+   return {text,...(after?{after:after.split(',').map(Number)}:{}),...(area?{area}:{}),...(to?{to}:{})};
   });
   if(jobs.some(j=>!j.text))return notice('Заполните все задания.',true);
   if(confirm('Поставить в очередь заданий: '+jobs.length+'? Автоподбор учитывает роли, области и локальную нагрузку.'))return run(op,{args:{jobs}});

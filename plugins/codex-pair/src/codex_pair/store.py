@@ -124,6 +124,23 @@ class Project:
         CREATE TABLE IF NOT EXISTS results(id TEXT PRIMARY KEY, sha TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v BLOB);
         CREATE TABLE IF NOT EXISTS q(id TEXT PRIMARY KEY,peer TEXT,side TEXT,kind TEXT,status TEXT,data BLOB,parent TEXT UNIQUE);
+        PRAGMA recursive_triggers=ON;
+        CREATE TABLE IF NOT EXISTS dependencies(
+            prerequisite TEXT, task TEXT, PRIMARY KEY(prerequisite,task)
+        );
+        CREATE INDEX IF NOT EXISTS by_task ON dependencies(task);
+        CREATE TRIGGER IF NOT EXISTS advance_tasks AFTER UPDATE OF status ON q
+        WHEN NEW.side='out' AND NEW.kind='task' AND NEW.status IN
+            ('answered','rejected','cancelled','revoked','blocked')
+        BEGIN
+            UPDATE q SET status=CASE WHEN NEW.status='answered' THEN 'queued' ELSE 'blocked' END
+            WHERE status='waiting' AND id IN (
+                SELECT task FROM dependencies WHERE prerequisite=NEW.id
+            ) AND (NEW.status!='answered' OR NOT EXISTS (
+                SELECT 1 FROM dependencies d JOIN q p ON p.id=d.prerequisite
+                WHERE d.task=q.id AND p.status!='answered'
+            ));
+        END;
         CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
         CREATE TABLE IF NOT EXISTS fallback(task TEXT PRIMARY KEY,original TEXT,active INTEGER);
         CREATE TABLE IF NOT EXISTS attempts(
@@ -268,7 +285,7 @@ class Project:
                 },
             )
             self.db.execute(
-                "UPDATE q SET status='cancelled' WHERE side='out' AND status='queued' AND kind!='roster'"
+                "UPDATE q SET status='cancelled' WHERE side='out' AND status IN ('queued','waiting') AND kind!='roster'"
             )
 
     def adopt(self, doc, owner):
@@ -297,11 +314,11 @@ class Project:
             )
             self.save("policy", policy)
             for (key,) in self.db.execute(
-                "SELECT DISTINCT peer FROM q WHERE status IN ('queued','received','running')"
+                "SELECT DISTINCT peer FROM q WHERE status IN ('queued','waiting','received','running','delivered')"
             ).fetchall():
                 if key not in team:
                     self.db.execute(
-                        "UPDATE q SET status='revoked' WHERE peer=? AND status IN ('queued','received','running')",
+                        "UPDATE q SET status='revoked' WHERE peer=? AND status IN ('queued','waiting','received','running','delivered')",
                         (key,),
                     )
             if self.code == owner:
@@ -387,6 +404,11 @@ class Project:
                 else (sender, "out", "task")
             )
             check(row == expected, "Ответ адресован чужой задаче")
+            if target == self.code:
+                state = self.db.execute(
+                    "SELECT status FROM q WHERE id=?", (d["parent"],)
+                ).fetchone()[0]
+                check(state in ("queued", "delivered", "answered"), "Задача закрыта")
         else:
             check("parent" not in d, "Лишняя ссылка")
         if "file" in d:
@@ -486,7 +508,7 @@ class Project:
         check(candidates, "Нет доступного исполнителя в этой области")
         loads = dict(
             self.db.execute(
-                "SELECT peer,count(*) FROM q WHERE side='out' AND kind='task' AND status IN ('queued','delivered') GROUP BY peer"
+                "SELECT peer,count(*) FROM q WHERE side='out' AND kind='task' AND status IN ('queued','waiting','delivered') GROUP BY peer"
             )
         )
         contacts = (self.worker_status() or {}).get("contacts", {})
@@ -625,10 +647,28 @@ class Project:
                     isinstance(job, dict)
                     and isinstance(job.get("text"), str)
                     and job["text"].strip()
-                    and set(job) <= {"text", "area", "to", "file"},
+                    and set(job) <= {"text", "area", "to", "file", "after"},
                     "Неверная часть",
                 )
-                result.extend(self.enqueue("task", **job))
+                args = job.copy()
+                after = args.pop("after", [])
+                check(
+                    isinstance(after, list)
+                    and all(type(n) is int and 1 <= n <= len(result) for n in after)
+                    and len(set(after)) == len(after),
+                    "Зависимости должны ссылаться на разные предыдущие части",
+                )
+                part, = self.enqueue("task", **args)
+                if after:
+                    self.db.executemany(
+                        "INSERT INTO dependencies VALUES(?,?)",
+                        [(result[n - 1]["id"], part["id"]) for n in after],
+                    )
+                    self.db.execute(
+                        "UPDATE q SET status='waiting' WHERE id=?", (part["id"],)
+                    )
+                    part.update(status="waiting", after=after)
+                result.append(part)
             batch = result[0]["id"]
             self.db.executemany(
                 "INSERT INTO batches VALUES(?,?)",
@@ -674,6 +714,12 @@ class Project:
             for key, peer, state, answer, original in rows
         ]
         check(parts, "Группа заданий не найдена")
+        numbers = {part["id"]: i for i, part in enumerate(parts, 1)}
+        for key, prev in self.db.execute(
+            "SELECT d.task,d.prerequisite FROM dependencies d "
+            "JOIN batches b ON d.task=b.task WHERE b.batch=? ORDER BY d.rowid", (batch,)
+        ):
+            parts[numbers[key] - 1].setdefault("after", []).append(numbers[prev])
         return parts
 
     async def collect(self, batch, seconds=30):
@@ -686,7 +732,7 @@ class Project:
         waited = False
         while True:
             parts = self.progress(batch)
-            pending = sum(item["status"] in ("queued", "delivered") for item in parts)
+            pending = sum(item["status"] in ("queued", "waiting", "delivered") for item in parts)
             left = deadline - time.monotonic()
             if not pending or left <= 0:
                 break

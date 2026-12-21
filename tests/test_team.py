@@ -108,6 +108,34 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(a.history()), 2)
         self.assertEqual(len(a.send("message", "shared", to="*")), 2)
 
+    async def test_dependencies(self):
+        a, b = self.a, self.b
+        jobs = [dict(text=str(i), to="beta", after=deps)
+                for i, deps in enumerate([[], [], [1, 2], [3]])]
+        for bad in ([2], [1, 1], [True], [-1]):
+            with self.assertRaises(ValueError):
+                a.distribute([jobs[0], dict(jobs[1], after=bad)])
+        self.assertEqual(a.progress(), [])
+        batch = a.distribute(jobs)
+        group = batch[0]["batch"]
+        self.assertEqual((await a.collect(group, 0))["pending"], 4)
+        self.assertEqual(a.progress(group)[2]["after"], [1, 2])
+        for i in [1, 0]:
+            self.assertIsNone(a.prepare_delivery(b.code, batch[2]["id"]))
+            item = a.read(batch[i]["id"])
+            b.receive(a.code, item)
+            reply = b.send("answer", "private", parent=item["id"])[0]
+            a.receive(b.code, b.read(reply["id"]))
+        wire = a.prepare_delivery(b.code, batch[2]["id"])
+        self.assertNotIn(b"private", wire)
+        self.assertNotIn("after", json.loads(wire))
+        a.change(batch[2]["id"], "queued", "rejected")
+        self.assertEqual(a.progress(group)[3]["status"], "blocked")
+        self.assertEqual((await a.collect(group, 0))["status"], "partial")
+        second = a.distribute(jobs)
+        a.change(second[1]["id"], "queued", "rejected")
+        self.assertEqual(a.progress(second[0]["batch"])[3]["status"], "blocked")
+
     async def test_group_progress(self):
         a, b = self.a, self.b
         result = a.distribute([{"text": str(i), "to": "beta"} for i in range(50)])

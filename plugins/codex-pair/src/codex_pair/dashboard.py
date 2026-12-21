@@ -227,7 +227,7 @@ class Panel:
                     peer: count
                     for peer, count in p.db.execute(
                         "SELECT peer,count(*) FROM q WHERE kind='task' "
-                        "AND status IN ('queued','received','running','delivered') "
+                        "AND status IN ('queued','waiting','received','running','delivered') "
                         "GROUP BY peer"
                     )
                 },

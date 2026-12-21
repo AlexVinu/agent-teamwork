@@ -44,7 +44,7 @@ TOOLS = [
     ),
     tool(
         "distribute",
-        "Split a shared objective yourself and assign its independent parts atomically.",
+        "Split a shared objective yourself and assign parts atomically. Optional after lists earlier 1-based part numbers. Replies are not forwarded.",
         ("jobs",),
     ),
     tool(
@@ -84,7 +84,16 @@ TOOLS[3]["inputSchema"]["properties"]["jobs"] = {
     "type": "array",
     "minItems": 1,
     "maxItems": 50,
-    "items": TOOLS[2]["inputSchema"],
+    "items": {
+        **TOOLS[2]["inputSchema"],
+        "properties": {
+            **TOOLS[2]["inputSchema"]["properties"],
+            "after": {
+                "type": "array", "uniqueItems": True, "maxItems": 49,
+                "items": {"type": "integer", "minimum": 1, "maximum": 49},
+            },
+        },
+    },
 }
 
 
