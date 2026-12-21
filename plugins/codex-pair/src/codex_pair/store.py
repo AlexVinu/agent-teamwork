@@ -20,7 +20,10 @@ from .native import private, status_io
 def secret_check(body):
     check(
         not re.search(
-            r"-----BEGIN [ A-Z]*PRIVATE KEY-----|\bsk-[a-zA-Z0-9_-]{20,}|\bgh[pousr]_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}",
+            r"-----BEGIN [ A-Z]*PRIVATE KEY-----|\bsk-[a-zA-Z0-9_-]{20,}|\bgh[pousr]_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}"
+            r"|(?i:\bbearer\s+[^\s'\"]{12,}|https?://[^/\s:@]+:[^/\s@]+@)"
+            r"|\b(?:xox[baprs]-[\w-]{16,}|AIza[\w-]{35}|AKIA[A-Z0-9]{16})"
+            r"|\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}",
             body,
         ),
         "Возможный секрет",
@@ -122,6 +125,25 @@ class Project:
         CREATE TABLE IF NOT EXISTS q(id TEXT PRIMARY KEY,peer TEXT,side TEXT,kind TEXT,status TEXT,data BLOB,parent TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
         CREATE TABLE IF NOT EXISTS fallback(task TEXT PRIMARY KEY,original TEXT,active INTEGER);
+        CREATE TABLE IF NOT EXISTS audit(
+            seq INTEGER PRIMARY KEY, ts INTEGER, event TEXT, item TEXT,
+            side TEXT, kind TEXT, attachment INTEGER
+        );
+        CREATE TRIGGER IF NOT EXISTS record_packet AFTER INSERT ON q
+        BEGIN
+            INSERT INTO audit VALUES(NULL,strftime('%s','now'),NEW.status,NEW.id,
+                NEW.side,NEW.kind,json_type(CAST(NEW.data AS TEXT),'$.file') IS NOT NULL);
+        END;
+        CREATE TRIGGER IF NOT EXISTS record_status AFTER UPDATE OF status ON q
+        WHEN NEW.status != OLD.status
+        BEGIN
+            INSERT INTO audit VALUES(NULL,strftime('%s','now'),NEW.status,NEW.id,
+                NEW.side,NEW.kind,json_type(CAST(NEW.data AS TEXT),'$.file') IS NOT NULL);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trim_audit AFTER INSERT ON audit
+        BEGIN
+            DELETE FROM audit WHERE seq <= NEW.seq - 10000;
+        END;
         CREATE TRIGGER IF NOT EXISTS stop_edit AFTER UPDATE OF status ON q
         WHEN NEW.side='out' AND NEW.kind='task' AND NEW.status IN ('cancelled','revoked','rejected')
         BEGIN
@@ -211,6 +233,9 @@ class Project:
                 )
                 return list(dict.fromkeys(self.resolve(n) for n in names))
 
+            self.db.execute(
+                "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'policy')"
+            )
             self.save("accept_files", bool(accept_files))
             self.save(
                 "policy",
@@ -253,6 +278,9 @@ class Project:
             policy["auto"] = [k for k in policy["auto"] if k in team]
             if policy.get("peers") is not None:
                 policy["peers"] = [k for k in policy["peers"] if k in team]
+            self.db.execute(
+                "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'roster')"
+            )
             self.save("policy", policy)
             for (key,) in self.db.execute(
                 "SELECT DISTINCT peer FROM q WHERE status IN ('queued','received','running')"
@@ -674,6 +702,16 @@ class Project:
         ).fetchone()
         check(row, "Нет записи")
         return json.loads(row[0])
+
+    def audit(self, limit=100):
+        check(type(limit) is int and 1 <= limit <= 1000, "Лимит 1–1000")
+        fields = ("sequence", "timestamp", "event", "id", "side", "kind", "attachment")
+        return [
+            dict(zip(fields, row, strict=True))
+            for row in self.db.execute(
+                "SELECT * FROM audit ORDER BY seq DESC LIMIT ?", (limit,)
+            )
+        ]
 
     def timeline(self, kind):
         """Independent panel views. Never include private messages in group chat."""

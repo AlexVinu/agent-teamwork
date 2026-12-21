@@ -69,6 +69,7 @@ def parse():
     checkout.add_argument("id")
     checkout.add_argument("destination", type=Path)
     sub.add_parser("rollback").add_argument("id")
+    sub.add_parser("audit").add_argument("--limit", type=int, default=100)
     sub.add_parser("review").add_argument("id")
     sub.add_parser("assemble").add_argument("ids", nargs="+")
     sub.add_parser("release").add_argument("id")
@@ -138,6 +139,8 @@ async def main():
         await p.verify()
         if op == "reference":
             print(changes.configure(p, args["mode"], args["file"], args["repo"]))
+        elif op == "audit":
+            print(json.dumps(p.audit(args["limit"])))
         elif op == "worktree":
             print(json.dumps(review.worktree(p, args["id"], args["destination"])))
         elif op == "rollback":

@@ -258,6 +258,34 @@ class Team(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(a.file_allowed(c.code, "api.txt"))
 
+    async def test_audit_metadata_only(self):
+        a = self.a
+        (a.root / "private.txt").write_text("private body")
+        a.configure(["message"], ["private.txt"], [])
+        item = a.send("message", "private text", file="private.txt", to="beta")[0]
+        a.change(item["id"], "queued", "delivered")
+        rows = a.audit(3)
+        self.assertEqual([x["event"] for x in rows], ["delivered", "queued", "policy"])
+        self.assertTrue(rows[0]["attachment"])
+        for value in ("private", "beta", self.b.code):
+            self.assertNotIn(value, json.dumps(rows))
+        with self.assertRaises(ValueError):
+            a.audit(-1)
+
+    async def test_outgoing_credentials(self):
+        a = self.a
+        file = a.root / "document.txt"
+        file.write_text("ok")
+        a.configure(["message"], [file.name], [])
+        for prefix in ("Bearer ", "xoxb-", "AIza", "AKIA", "https://" + "me:"):
+            value = prefix + "A" * 36 + "@"
+            file.write_text(value)
+            with self.assertRaises(ValueError):
+                a.send("message", value, to="beta")
+            with self.assertRaises(ValueError):
+                a.send("message", "read", file=file.name, to="beta")
+        self.assertEqual(a.history(), [])
+
     async def test_files(self):
         a, b = self.a, self.b
         p = a.root / "data.txt"
