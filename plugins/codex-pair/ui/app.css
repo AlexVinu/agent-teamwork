@@ -72,3 +72,4 @@ summary{cursor:pointer;color:var(--green);font-weight:550}
 .packet{display:block;width:100%;margin-top:10px;text-align:left;font-size:13px;font-weight:400;color:#526561;overflow-wrap:anywhere}
 .packet b{color:var(--green)}
 .packet span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;white-space:pre-wrap;color:#142c2e;font-size:15px;margin-top:5px}
+aside #stopAll{color:#ffbdb5;border-color:#805552}

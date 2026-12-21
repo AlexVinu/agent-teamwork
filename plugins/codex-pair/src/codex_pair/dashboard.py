@@ -221,6 +221,14 @@ class Panel:
                 "folders": self.folders(),
                 "running": self.running(root),
                 "history": p.history(),
+                "active_tasks": {
+                    peer: count
+                    for peer, count in p.db.execute(
+                        "SELECT peer,count(*) FROM q WHERE kind='task' "
+                        "AND status IN ('queued','received','running','delivered') "
+                        "GROUP BY peer"
+                    )
+                },
                 "board": p.timeline("task"),
                 "chat": p.timeline("message"),
                 "groups": p.progress(),
@@ -248,6 +256,9 @@ class Workspace:
         self.lock = threading.Lock()
 
     async def call(self, d):
+        if d["op"] == "stop_all":
+            await asyncio.to_thread(self.close)
+            return {"stopped": True}
         if d["op"] == "connect":
             provider = d["provider"]
             check(provider in PROVIDERS, "Неизвестный агент")

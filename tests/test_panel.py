@@ -57,6 +57,7 @@ class PanelTests(unittest.TestCase):
             {"text": "second", "to": "bob", "area": "api"},
         ]
         group = self.call("distribute", args={"jobs": jobs})
+        self.assertEqual(group["active_tasks"], {b["public_id"]: 2})
         batch = group["groups"][0]["batch"]
         self.assertEqual(group["groups"][0]["total"], 2)
         parts = self.call("progress", args={"batch": batch})["result"]
@@ -192,6 +193,11 @@ class PanelTests(unittest.TestCase):
                 solve.assert_awaited_once()
                 self.assertFalse(request("stop", agent=other)["running"])
                 self.assertTrue(request("status", agent=first)["running"])
+                request("start", agent=other, count=0, network="local")
+                self.assertTrue(request("stop_all")["stopped"])
+                for key in (first, other):
+                    self.assertFalse(request("status", agent=key)["running"])
+                self.assertTrue(request("start", agent=first, count=0, network="local")["running"])
                 self.assertFalse(request("stop", agent=first)["running"])
                 endpoint.assert_not_called()
 

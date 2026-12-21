@@ -45,6 +45,10 @@ async function run(op,data={}){
   const obj=await res.json();
   if(!res.ok)throw Error(obj.error);
   notice();
+  if(op==='stop_all'){
+   $('modal').close();s=null;active=null;$('tabs').replaceChildren();$('projects').replaceChildren();$('refresh').hidden=true;
+   welcome();notice('Все соединения этой панели остановлены.');return;
+  }
   if(op==='connect'){active=obj;agentMenu();home(obj.folders);return}
   if(op==='choose'){if(obj)$('root').value=obj;return}
   if(op==='list'||op==='forget'){home(obj);return}
@@ -99,11 +103,27 @@ function presence(key){
  const path={local:'на этом компьютере',direct:'напрямую',relay:'через ретранслятор'}[contact.path]||'маршрут неизвестен';
  return '<p>На связи · '+path+' · '+h(new Date(contact.timestamp*1000).toLocaleTimeString())+'</p>';
 }
+function hierarchy(){
+ const children=new Map();
+ for(const entry of team()){
+  const parent=entry[1].manager;
+  if(!children.has(parent))children.set(parent,[]);
+  children.get(parent).push(entry);
+ }
+ const stack=(children.get(null)||[]).reverse().map(entry=>[...entry,0]);
+ const result=[];
+ while(stack.length){
+  const [key,person,level]=stack.pop();
+  result.push([key,person,level]);
+  for(const entry of (children.get(key)||[]).reverse())stack.push([...entry,level+1]);
+ }
+ return result;
+}
 function members(){
  const identity=`<section><div class="line"><div><h3>Мой открытый ключ</h3><code>${h(s.public_id)}</code></div>${btn('copy','Копировать',s.public_id)}</div></section>`;
  if(!s.revision)return identity+`<section><h2>Принять приглашение</h2><p>Передайте владельцу свой открытый ключ и отдельно сверьте его ключ.</p><form data-op="join"><label>Открытый ключ владельца<input name="owner" required pattern="[0-9a-f]{64}"></label><label>Подписанное приглашение JSON<textarea required name="invite"></textarea></label><button class="primary">Вступить в команду</button></form></section>`;
  return `<section><div class="line"><div><h2>Участники · ${team().length}</h2><p>Состав № ${s.revision} · ${s.worker?'Связь запущена':'Связь не запущена'}</p></div><div class="row">${admin()?btn('share','Приглашение')+btn('add','＋ Участник','','primary')+(s.neighbors?.length?btn('near','С этого компьютера'):''):''}</div></div>
- ${team().map(([k,m])=>`<div class="line"><div class="row"><span class="avatar">${h(m.name[0].toUpperCase())}</span><div><h3>${h(m.name)} ${k===s.public_id?'· вы':''}</h3><p>${h(m.areas.join(', ')||'Все области')} ${m.manager?'· руководитель '+h(s.team[m.manager].name):''}</p>${presence(k)}</div></div><div class="row"><span class="tag">${roles[m.role]}</span>${admin()&&k!==s.public_id?btn('editMember','Настроить',k):''}</div></div>`).join('')}</section>`+identity;
+ ${hierarchy().map(([k,m,depth])=>`<div class="line"><div class="row">${depth?'<span class="branch">'+('·'.repeat(Math.min(depth,6)))+' ↳</span>':''}<span class="avatar">${h(m.name[0].toUpperCase())}</span><div><h3>${h(m.name)} ${k===s.public_id?'· вы':''}</h3><p>${h(m.areas.join(', ')||'Все области')} ${m.manager?'· руководитель '+h(s.team[m.manager].name):''}</p>${presence(k)}${s.active_tasks[k]?'<p>Совместных задач в работе и очереди · '+s.active_tasks[k]+'</p>':''}</div></div><div class="row"><span class="tag">${roles[m.role]}</span>${admin()&&k!==s.public_id?btn('editMember','Настроить',k):''}</div></div>`).join('')}</section>`+identity;
 }
 function member(k,local=false){
  const m=s.team[k]||{areas:[],role:'worker'};
@@ -239,6 +259,9 @@ function git(){
 }
 $('close').onclick=()=>$('modal').close();
 $('new').onclick=()=>run('list');
+$('stopAll').onclick=()=>{
+ if(confirm('Остановить связь всех проектов и аккаунтов этой панели? Отдельные процессы CLI продолжат работу.'))run('stop_all');
+};
 $('refresh').onclick=()=>run('status');
 document.addEventListener('click',async e=>{
  const b=e.target.closest('[data-action]');if(!b||busy)return;
