@@ -1,9 +1,9 @@
 """Offline desktop setup and per-user shortcuts for bundled distributions."""
 
 import os
+import platform
 import plistlib
 import subprocess
-import platform
 import threading
 from pathlib import Path
 from queue import Empty, Queue
@@ -28,12 +28,12 @@ def mac_app(parent, setup=False):
     for folder in (app, contents, contents / "MacOS"):
         if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
             raise ValueError("Недопустимый каталог приложения")
-    info = dict(
-        CFBundleName=name,
-        CFBundleExecutable="Teamwork",
-        CFBundlePackageType="APPL",
-        CFBundleIdentifier="app.agentteamwork." + ("setup" if setup else "panel"),
-    )
+    info = {
+        "CFBundleName": name,
+        "CFBundleExecutable": "Teamwork",
+        "CFBundlePackageType": "APPL",
+        "CFBundleIdentifier": "app.agentteamwork." + ("setup" if setup else "panel"),
+    }
     write_once(contents / "Info.plist", plistlib.dumps(info))
     base = (
         '$(dirname "$0")/../Resources/teamwork'
@@ -112,7 +112,7 @@ def shortcut(base, system):
 
 def launch(install, scan, base):
     import tkinter as tk
-    from tkinter import ttk, messagebox
+    from tkinter import messagebox, ttk
 
     window = tk.Tk()
     window.title("Agent Teamwork · Установка")
@@ -169,7 +169,7 @@ def launch(install, scan, base):
             )
             if make_link:
                 shortcut(base, platform.system())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - setup thread boundary
             events.put(("error", str(exc)))
         else:
             events.put(("done", "Готово. Перезапустите выбранные клиенты."))

@@ -19,9 +19,24 @@ def members(state):
         )
 
 
+def messages(state, key):
+    for item in state[key]:
+        direction = "←" if item["side"] == "in" else "→"
+        yield (
+            item["id"],
+            (
+                direction + " " + item["peer"],
+                item.get("kind", "message"),
+                item["status"],
+                " ".join(item["text"].splitlines()),
+            ),
+        )
+
+
 def launch():
     import tkinter as tk
     from tkinter import filedialog, messagebox, simpledialog, ttk
+    from tkinter.scrolledtext import ScrolledText
 
     window = tk.Tk()
     window.title("Agent Teamwork")
@@ -55,7 +70,7 @@ def launch():
             busy = False
             try:
                 result = future.result()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - show worker errors in the window
                 notice.set(str(error) or type(error).__name__)
                 return
             if op == "stop_all":
@@ -74,6 +89,19 @@ def launch():
                 folders.set(state["project"])
                 notice.set("Проект · " + state["project"])
             render()
+            if op in ("read", "review"):
+                content = state["result"]
+                preview = tk.Toplevel(window)
+                preview.title(
+                    "Внешние данные · "
+                    + (content["path"] if op == "review" else "Сообщение")
+                )
+                body = ScrolledText(preview, wrap="none" if op == "review" else "word")
+                body.pack(fill="both", expand=True)
+                body.insert(
+                    "1.0", content["diff"] if op == "review" else content["text"]
+                )
+                body.configure(state="disabled")
 
         finish()
 
@@ -82,6 +110,24 @@ def launch():
         if state:
             for row in members(state):
                 team.insert("", "end", values=row)
+        for key, table in tables.items():
+            previous = table.selection()
+            scroll = table.yview()[0]
+            table.delete(*table.get_children())
+            if not state:
+                continue
+            if key == "edits":
+                rows = (
+                    (item["id"], (item["path"], item["state"], item["sha"] or "—"))
+                    for item in state[key]
+                )
+            else:
+                rows = messages(state, key)
+            for item_id, values in rows:
+                table.insert("", "end", iid=item_id, values=values)
+            if previous and table.exists(previous[0]):
+                table.selection_set(previous[0])
+                table.yview_moveto(scroll)
         running = bool(state and state["running"])
         external = bool(state and state["worker"] and not running)
         connection.set(
@@ -186,6 +232,95 @@ def launch():
         team.heading(col, text=col)
         team.column(col, width=120)
     team.pack(fill="both", expand=True)
+
+    def compose(op):
+        if busy or not state:
+            return
+        names = [
+            m["name"] for key, m in state["team"].items() if key != state["public_id"]
+        ]
+        args = {}
+        if op == "answer":
+            selection = tables["board"].selection()
+            incoming = next(
+                (
+                    item
+                    for item in state["board"]
+                    if item["side"] == "in" and selection and item["id"] == selection[0]
+                ),
+                None,
+            )
+            if not incoming:
+                notice.set("Выберите входящее задание")
+                return
+            args["id"] = incoming["id"]
+            recipient = incoming["peer"]
+        elif op == "send":
+            recipient = "вся команда"
+            args["to"] = "*"
+        else:
+            recipient = simpledialog.askstring(
+                "Получатель", "Имя участника · " + ", ".join(names)
+            )
+            if not recipient:
+                return
+            if recipient not in names:
+                notice.set("Нет такого участника")
+                return
+            args["to"] = recipient
+            if op == "direct":
+                op = "send"
+        text = simpledialog.askstring(
+            "Задание" if op == "delegate" else "Сообщение", "Получатель — " + recipient
+        )
+        if text and text.strip():
+            request(op, args=dict(args, text=text), revision=state["revision"])
+
+    def inspect(key):
+        selected = tables[key].selection()
+        if selected:
+            request("review" if key == "edits" else "read", args={"id": selected[0]})
+
+    tables = {}
+    for key, label in (
+        ("chat", "Общий чат"),
+        ("board", "Задания"),
+        ("history", "История"),
+        ("edits", "Git"),
+    ):
+        page = ttk.Frame(tabs, padding=8)
+        tabs.add(page, text=label)
+        controls = ttk.Frame(page)
+        controls.pack(fill="x", pady=6)
+        button(
+            controls,
+            "Сравнить" if key == "edits" else "Прочитать",
+            lambda k=key: inspect(k),
+        )
+        if key == "chat":
+            button(controls, "Написать всем", lambda: compose("send"))
+        elif key == "board":
+            button(controls, "Поручить", lambda: compose("delegate"))
+            button(controls, "Ответить", lambda: compose("answer"))
+        elif key == "history":
+            button(controls, "Личное сообщение", lambda: compose("direct"))
+        columns = (
+            ("Файл", "Состояние", "Коммит")
+            if key == "edits"
+            else ("Участник", "Тип", "Состояние", "Текст")
+        )
+        table = ttk.Treeview(
+            page, columns=columns, show="headings", selectmode="browse"
+        )
+        for col in columns:
+            table.heading(col, text=col)
+            table.column(col, width=360 if col in ("Текст", "Коммит") else 120)
+        scroll = ttk.Scrollbar(page, command=table.yview)
+        scroll.pack(side="right", fill="y")
+        table.configure(yscrollcommand=scroll.set)
+        table.pack(fill="both", expand=True)
+        tables[key] = table
+        table.bind("<Double-1>", lambda _, k=key: inspect(k))
 
     def refresh():
         if state and not busy and window.state() == "normal":

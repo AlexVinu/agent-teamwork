@@ -204,6 +204,8 @@ class Panel:
                 "distribute",
                 "progress",
             ):
+                if "revision" in d:
+                    check(d["revision"] == p.doc.get("revision"), "Состав команды изменился")
                 result = await action(p, op, d["args"])
             elif op not in ("status", "open", "stop"):
                 raise ValueError("Неизвестное действие")

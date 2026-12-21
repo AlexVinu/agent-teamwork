@@ -47,6 +47,8 @@ class PanelTests(unittest.TestCase):
             manager=a["public_id"],
             areas=["api"],
         )
+        with self.assertRaisesRegex(ValueError, "Состав команды изменился"):
+            self.call("send", args={"text": "old roster", "to": "*"}, revision=a["revision"])
         self.assertNotIn("secret", json.dumps(c))
         joined = self.call(
             "join", "work", invite=json.dumps(c["invite"]), owner=a["public_id"]
@@ -252,4 +254,13 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(list(members(state)), [
             ("Ann", "owner", "—", "", 0),
             ("Ben", "worker", "Ann", "api", 2),
+        ])
+
+    def test_chat_uses_only_group_messages(self):
+        from codex_pair.desktop import messages
+
+        row = dict(id="1", peer="Ann", side="in", status="received", text="a\nb")
+        state = {"chat": [row], "history": [dict(row, id="2", text="private")]}
+        self.assertEqual(list(messages(state, "chat")), [
+            ("1", ("← Ann", "message", "received", "a b"))
         ])
