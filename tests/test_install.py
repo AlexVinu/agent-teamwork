@@ -282,8 +282,10 @@ class GraphicalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)):
             home = Path(tmp)
             for system in ("Darwin", "Linux"):
-                gui["shortcut"](home, system)
-                gui["shortcut"](home, system)
+                # Exercise POSIX formats even when the host uses Windows paths.
+                base = home.as_posix()
+                gui["shortcut"](base, system)
+                gui["shortcut"](base, system)
             mac = home / "Applications/Agent Teamwork.app/Contents/MacOS/Teamwork"
             self.assertIn("main.py desktop", mac.read_text())
             self.assertIn("Terminal=false", next(home.rglob("*.desktop")).read_text())
@@ -298,3 +300,20 @@ class GraphicalTests(unittest.TestCase):
             payload = gui["mac_app"](Path(tmp), setup=True)
             command = payload.parents[1] / "MacOS/Teamwork"
             self.assertIn("install.py graphical", command.read_text())
+
+    def test_windows_shortcut_uses_gui_interpreter(self):
+        gui = runpy.run_path(str(ROOT / "scripts/graphical.py"))
+        with (
+            tempfile.TemporaryDirectory(prefix="Team work ") as tmp,
+            patch.dict("os.environ", {"SystemRoot": tmp}),
+            patch("subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
+            patch("subprocess.run") as run,
+        ):
+            base = Path(tmp)
+            gui["shortcut"](base, "Windows")
+            options = run.call_args.kwargs
+            self.assertEqual(options["creationflags"], 0x08000000)
+            self.assertEqual(options["env"]["PAIR_GUI"], str(base / "runtime/pythonw.exe"))
+            self.assertIn('"' + str(base / "market/plugins/codex-pair/main.py") + '"',
+                          options["env"]["PAIR_ARGS"])
+            self.assertTrue(options["env"]["PAIR_ARGS"].endswith(" desktop"))

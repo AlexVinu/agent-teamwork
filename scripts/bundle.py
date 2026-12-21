@@ -18,6 +18,8 @@ def build(runtime, output):
     runtime = runtime.resolve(strict=True)
     if not (runtime / EXE).is_file() or (runtime / "pyvenv.cfg").exists():
         raise ValueError("Expected a standalone CPython directory")
+    if WINDOWS and not (runtime / "pythonw.exe").is_file():
+        raise ValueError("Missing windowed Python launcher")
     output.mkdir(parents=True)
     # Copy tracked application files only. Never package a developer's workspace.
     paths = subprocess.check_output(
@@ -38,11 +40,18 @@ def build(runtime, output):
     ).strip()).resolve()
     if not site_dir.is_relative_to(embedded):
         raise ValueError("Python is not relocatable")
-    subprocess.run(
-        [python, "-I", "-m", "pip", "install", "--disable-pip-version-check",
-         "--target", site_dir, "--only-binary=:all:", "--require-hashes", "-r", output / "requirements.txt"],
-        check=True,
-    )
+    # Build tools belong in the temporary Intel venv, outside the installed runtime.
+    with tempfile.TemporaryDirectory() as scratch:
+        runtime_pins = Path(scratch) / "runtime.txt"
+        runtime_pins.write_text("\n".join(
+            line for line in (output / "requirements.txt").read_text().splitlines()
+            if not line.startswith(("maturin==", "setuptools=="))
+        ))
+        subprocess.run(
+            [python, "-I", "-m", "pip", "install", "--disable-pip-version-check",
+             "--target", site_dir, "--only-binary=:all:", "--require-hashes", "-r", runtime_pins],
+            check=True,
+        )
     if platform.system() == "Darwin" and platform.machine() == "x86_64":
         # Intel's native libraries must be built on the build host.
         with tempfile.TemporaryDirectory() as tmp:
@@ -50,7 +59,12 @@ def build(runtime, output):
             vpy = Path(tmp) / EXE
             subprocess.run([vpy, "-I", "-m", "pip", "install", "--require-hashes",
                             "-r", output / "requirements.txt"], check=True)
-            subprocess.run([vpy, "-I", ROOT / "scripts/intel.py"], check=True)
+            # Keep developer paths out of Rust panic messages and source locations.
+            flags = os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").split("\x1f")
+            flags = [flag for flag in flags if flag]
+            flags.append(f"--remap-path-prefix={Path.home()}=/build")
+            subprocess.run([vpy, "-I", ROOT / "scripts/intel.py"], check=True,
+                           env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)))
             for site in Path(tmp).glob("lib/python*/site-packages"):
                 target = embedded / site.relative_to(tmp)
                 for pattern in ("iroh*", "cryptography*"):
