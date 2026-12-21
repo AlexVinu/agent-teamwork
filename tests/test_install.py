@@ -274,3 +274,27 @@ class Install(unittest.TestCase):
                     run.reset_mock()
                     install([], Mock())
                     self.assertEqual(run.call_count, 3 if app["intel"] else 2)
+
+
+class GraphicalTests(unittest.TestCase):
+    def test_shortcuts(self):
+        gui = runpy.run_path(str(ROOT / "scripts/graphical.py"))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)):
+            home = Path(tmp)
+            for system in ("Darwin", "Linux"):
+                gui["shortcut"](home, system)
+                gui["shortcut"](home, system)
+            mac = home / "Applications/Agent Teamwork.app/Contents/MacOS/Teamwork"
+            self.assertIn("main.py desktop", mac.read_text())
+            self.assertIn("Terminal=false", next(home.rglob("*.desktop")).read_text())
+            mac.write_text("custom")
+            with self.assertRaises(ValueError):
+                gui["shortcut"](home, "Darwin")
+            self.assertEqual(mac.read_text(), "custom")
+
+    def test_setup_entry(self):
+        gui = runpy.run_path(str(ROOT / "scripts/graphical.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = gui["mac_app"](Path(tmp), setup=True)
+            command = payload.parents[1] / "MacOS/Teamwork"
+            self.assertIn("install.py graphical", command.read_text())

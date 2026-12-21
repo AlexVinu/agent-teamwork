@@ -58,7 +58,14 @@ def scan():
     return {name: bool(find_client(name)) for name in clients}
 
 
-def register(target, cli):
+def register(target, cli, graphical=False):
+    def invoke(args):
+        options = {}
+        if graphical:
+            options = dict(stdin=subprocess.DEVNULL, timeout=180,
+                           creationflags=subprocess.CREATE_NO_WINDOW if windows else 0)
+        subprocess.run(args, check=True, **options)
+
     if target == "codex":
         manifest = plugin / ".mcp.json"
         info = {}
@@ -102,15 +109,15 @@ def register(target, cli):
     info["mcpServers"] = {key: mcp}
     manifest.write_text(json.dumps(info), encoding="utf-8")
     if target == "gemini":
-        subprocess.run([cli, "extensions", "install", str(extension)], check=True)
+        invoke([cli, "extensions", "install", str(extension)] + (["--consent"] if graphical else []))
     else:
-        subprocess.run([cli, "plugin", "marketplace", "add", str(market)], check=True)
+        invoke([cli, "plugin", "marketplace", "add", str(market)])
         args = (
             ["add", "codex-pair@codex-pair-local"]
             if target == "codex"
             else ["install", "agent-teamwork@agent-teamwork"]
         )
-        subprocess.run([cli, "plugin", *args], check=True)
+        invoke([cli, "plugin", *args])
 
 
 def shortcut():
@@ -163,7 +170,9 @@ sqlite3.connect(':memory:').execute("select json_type('{}')").fetchone()
 
 
 def verify_runtime(executable):
-    subprocess.run([executable, "-IB", "-c", PROBE], check=True)
+    probe = PROBE + ("\nimport tkinter; tkinter.Tcl()" if bundled else "")
+    subprocess.run([executable, "-IB", "-c", probe], check=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def restore_bundle(progress):
@@ -241,7 +250,7 @@ def populate(progress, tools=False):
         verify_runtime(python)
 
 
-def install(selected, progress=print, *, create_shortcut=False, registered=None, tools=False):
+def install(selected, progress=print, *, create_shortcut=False, registered=None, tools=False, graphical=False):
     preflight()
     if (
         not isinstance(selected, list)
@@ -276,8 +285,8 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None,
         if not windows:
             (base / name).chmod(0o700)
     for target, cli in paths.items():
-        progress("Регистрация " + target + ". Проверьте запросы в терминале")
-        register(target, cli)
+        progress("Регистрация " + target + ("" if graphical else ". Проверьте запросы в терминале"))
+        register(target, cli, graphical)
         if registered is not None:
             registered(target)
     if create_shortcut:
@@ -297,7 +306,13 @@ def main():
                 stream.reconfigure(encoding="utf-8")
     os.umask(0o077)
     args = sys.argv[1:] or ["codex"]
-    if args == ["wizard"]:
+    if args == ["graphical"]:
+        if not bundled:
+            raise ValueError("Для графической установки нужен полный комплект")
+        from functools import partial
+        gui = runpy.run_path(str(root / "scripts/graphical.py"))
+        gui["launch"](partial(install, graphical=True), scan, base)
+    elif args == ["wizard"]:
         wizard = runpy.run_path(str(root / "scripts/wizard.py"))
         wizard["launch"](
             install,

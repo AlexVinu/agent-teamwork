@@ -16,5 +16,5 @@ DisableFinishedPage=yes
 Source: "{#Bundle}\*"; DestDir: "{tmp}\teamwork"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Run]
-Filename: "{tmp}\teamwork\runtime\python.exe"; Parameters: "-IB -X utf8 scripts\install.py wizard"; WorkingDir: "{tmp}\teamwork"; Flags: waituntilterminated skipifsilent
+Filename: "{tmp}\teamwork\runtime\pythonw.exe"; Parameters: "-IB -X utf8 scripts\install.py graphical"; WorkingDir: "{tmp}\teamwork"; Flags: waituntilterminated skipifsilent
 Filename: "{tmp}\teamwork\runtime\python.exe"; Parameters: "-IB -X utf8 scripts\install.py runtime"; WorkingDir: "{tmp}\teamwork"; Flags: waituntilterminated skipifnotsilent

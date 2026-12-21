@@ -102,7 +102,12 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--dmg", action="store_true")
     args = parser.parse_args()
-    build(args.runtime, args.output.resolve())
+    if args.dmg:
+        from graphical import mac_app
+        args.output.mkdir(parents=True)
+        build(args.runtime, mac_app(args.output.resolve(), setup=True))
+    else:
+        build(args.runtime, args.output.resolve())
     if args.dmg:
         subprocess.run(["hdiutil", "create", "-volname", "Agent Teamwork",
                         "-srcfolder", args.output, "-format", "UDZO",

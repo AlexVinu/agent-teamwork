@@ -37,13 +37,13 @@ def appimage(bundle, output):
     shutil.copy2(bundle / "plugins/codex-pair/ui/teamwork.svg", app / "teamwork.svg")
     (app / "teamwork.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=Agent Teamwork Setup\n"
-        "Exec=AppRun\nIcon=teamwork\nTerminal=true\nCategories=Development;\n"
+        "Exec=AppRun\nIcon=teamwork\nTerminal=false\nCategories=Development;\n"
     )
     launcher = app / "AppRun"
     launcher.write_text(
         '#!/bin/sh\nset -eu\ncd "$(dirname "$0")/teamwork"\n'
         'if [ "${1-}" = --runtime ]; then exec ./pair install runtime; fi\n'
-        'exec ./pair install wizard\n'
+        'exec ./pair install graphical\n'
     )
     launcher.chmod(0o755)
     image = output / f"Agent-Teamwork-{arch}.AppImage"
@@ -68,15 +68,19 @@ def deb(bundle, output, version):
     (metadata / "control").write_text(
         f"Package: agent-teamwork-installer\nVersion: {version}\nArchitecture: {arch}\n"
         "Maintainer: Agent Teamwork\nSection: devel\nPriority: optional\n"
-        "Depends: libc6 (>= 2.28)\nDescription: Offline Agent Teamwork setup wizard\n"
+        "Depends: libc6 (>= 2.28), libx11-6, libxft2, libxss1, libxext6, libxrender1\nDescription: Offline Agent Teamwork setup wizard\n"
     )
     folder = staging / "opt/agent-teamwork"
     folder.parent.mkdir()
     bundle.rename(folder)
     launcher = staging / "usr/bin/agent-teamwork-install"
     launcher.parent.mkdir(parents=True)
-    launcher.write_text('#!/bin/sh\nexec /opt/agent-teamwork/pair install wizard\n')
+    launcher.write_text('#!/bin/sh\nexec /opt/agent-teamwork/pair install graphical\n')
     launcher.chmod(0o755)
+    entry = staging / "usr/share/applications/agent-teamwork-setup.desktop"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("[Desktop Entry]\nType=Application\nName=Agent Teamwork Setup\n"
+                     "Exec=/usr/bin/agent-teamwork-install\nTerminal=false\nCategories=Development;\n")
     subprocess.run(["dpkg-deb", "--root-owner-group", "--build", staging, package], check=True)
     unpacked = bundle.parent / "unpacked"
     subprocess.run(["dpkg-deb", "--extract", package, unpacked], check=True)
