@@ -64,9 +64,22 @@ jobs:
           python -I scripts/install.py claude
           claude plugin list --json | python -c "import json,sys; assert any(p['id']=='agent-teamwork@agent-teamwork' and p['enabled'] for p in json.load(sys.stdin))"
       - name: Register Gemini CLI in the disposable runner home
+        timeout-minutes: 4
         if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
         run: |
           version=0.74.1
           npm install --global --ignore-scripts --no-audit --no-fund "@google/gemini-cli@${version}"
-          printf 'y\ny\n' | python -I scripts/install.py gemini
+          # Consent applies only to our local manifest on this disposable runner.
+          export GEMINI_CLI_TRUST_WORKSPACE=true
+          export GEMINI_BIN="$(command -v gemini)"
+          shim="$(mktemp -d)"
+          cat > "$shim/gemini" <<'SH'
+          #!/bin/sh
+          set -eu
+          test "$1" = extensions && test "$2" = install || exit 1
+          test "$3" = "$HOME/.local/share/codex-teamwork/gemini"
+          exec "$GEMINI_BIN" "$@" --consent
+          SH
+          chmod +x "$shim/gemini"
+          PATH="$shim:$PATH" python -I scripts/install.py gemini
           gemini extensions list | grep -F 'agent-teamwork'
