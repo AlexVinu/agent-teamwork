@@ -90,6 +90,7 @@ class Link:
                     conn.alpn() == ALPN and peer in self.p.team and peer != self.p.code,
                     "Неизвестный участник",
                 )
+                check(not self.p.isolated(peer), "Карантин")
                 stream = await conn.accept_bi()
                 raw = await stream.recv().read_to_end(MAX_WIRE)
                 if raw == PING and not self.can_probe(peer):
@@ -247,6 +248,7 @@ class Link:
             while True:
                 pending = {k: t for k, t in pending.items() if not t.done()}
                 rows = self.p.db.execute("""SELECT peer,id FROM q WHERE side='out' AND status='queued'
+                    AND peer NOT IN (SELECT peer FROM quarantine)
                     ORDER BY kind='roster' DESC,rowid""")
                 for peer, key in rows:
                     if len(pending) >= 8:

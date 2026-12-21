@@ -124,7 +124,11 @@ class Panel:
             if "revision" in d:
                 check(d["revision"] == p.doc.get("revision"), "Состав команды изменился")
             result = None
-            if op == "join":
+            if op == "quarantine":
+                check(p.doc.get("owner") == p.code, "Только владелец")
+                self.stop(root)
+                p.quarantine(d["key"], d["enabled"], d["revision"])
+            elif op == "join":
                 p.adopt(json.loads(d["invite"]), d["owner"])
             elif op == "invite":
                 p.edit(
@@ -225,6 +229,7 @@ class Panel:
                 **status(p),
                 "folders": self.folders(),
                 "running": self.running(root),
+                "isolated": [key for key in p.team if p.isolated(key)],
                 "history": p.history(),
                 "active_tasks": {
                     peer: count

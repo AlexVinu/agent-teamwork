@@ -53,6 +53,43 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(p.db.close)
         return p
 
+    async def test_quarantine_survives_restart_and_holds_work(self):
+        a, b, c = self.a, self.b, self.c
+        a.configure(["message", "task", "answer"], [], ["beta"])
+        sent = a.send("task", "out", to="beta")[0]["id"]
+        task = b.read(b.send("task", "in", to="alpha")[0]["id"])
+        a.receive(b.code, task)
+        revision = a.doc["revision"]
+        a.quarantine(b.code, True, revision)
+        other = Project(a.root, a.state)
+        await other.verify()
+        self.addCleanup(other.db.close)
+        self.assertTrue(other.isolated(b.code))
+        self.assertFalse(other.claim_task(task))
+        self.assertIsNone(other.prepare_delivery(b.code, sent))
+        self.assertEqual(other.choose(None), c.code)
+        self.assertEqual(other.reroute(b.code, {c.code}), 0)
+        self.assertFalse(Link(other, 1).permitted(task))
+        with self.assertRaises(ValueError):
+            other.receive(b.code, task)
+        with self.assertRaises(ValueError):
+            other.send("message", "test", to="beta")
+        self.assertEqual(other.send("message", "test", to="*")[0]["to"], "gamma")
+        a.quarantine(b.code, False, revision)
+        self.assertTrue(other.claim_task(task))
+        self.assertIsNotNone(other.prepare_delivery(b.code, sent))
+
+    async def test_quarantine_requires_stopped_worker_owner_and_current_roster(self):
+        a, b = self.a, self.b
+        rev = a.doc["revision"]
+        with self.assertRaises(ValueError):
+            b.quarantine(a.code, True, rev)
+        with self.assertRaises(ValueError):
+            a.quarantine(b.code, True, rev - 1)
+        with worker_lock(a.state), self.assertRaises(ValueError):
+            a.quarantine(b.code, True, rev)
+        self.assertFalse(a.isolated(b.code))
+
     async def test_policy_scopes_routing_and_broadcast(self):
         a, b, c = self.a, self.b, self.c
         a.configure(["task", "message"], [], [], peers=["gamma"])

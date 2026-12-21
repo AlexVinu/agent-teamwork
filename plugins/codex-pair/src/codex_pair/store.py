@@ -15,7 +15,7 @@ import iroh
 from . import account
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, private_file, sign, unwrap, validate
-from .native import private, status_io
+from .native import private, status_io, worker_lock
 
 
 def secret_check(body):
@@ -150,6 +150,7 @@ class Project:
         END;
         CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
         CREATE TABLE IF NOT EXISTS fallback(task TEXT PRIMARY KEY,original TEXT,active INTEGER);
+        CREATE TABLE IF NOT EXISTS quarantine(peer TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS attempts(
             item TEXT PRIMARY KEY, ts INTEGER, fingerprint TEXT
         );
@@ -353,9 +354,34 @@ class Project:
             members[key] = member
         self.adopt(sign(self.key, members, doc["revision"] + 1), self.code)
 
+    def isolated(self, peer):
+        return self.db.execute("SELECT 1 FROM quarantine WHERE peer=?", (peer,)).fetchone() is not None
+
+    def quarantine(self, peer, enabled, revision):
+        """Keep the worker stopped until the new policy is durable."""
+        try:
+            lock = worker_lock(self.state)
+        except OSError as exc:
+            raise ValueError("Сначала остановите внешний процесс связи") from exc
+        with lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            doc = self.doc
+            check(doc.get("owner") == self.code, "Только владелец")
+            check(revision == doc["revision"] and peer in self.team and peer != self.code,
+                  "Проверьте состав команды")
+            check(type(enabled) is bool and self.isolated(peer) != enabled,
+                  "Обновите состояние карантина")
+            if enabled:
+                self.db.execute("INSERT INTO quarantine VALUES(?)", (peer,))
+            else:
+                self.db.execute("DELETE FROM quarantine WHERE peer=?", (peer,))
+            self.db.execute("INSERT INTO audit(ts,event,item) VALUES(?,?,?)",
+                            (int(time.time()), "quarantine" if enabled else "resume",
+                             hashlib.sha256(peer.encode()).hexdigest()[:16]))
+
     def allowed(self, key):
         peers = self.policy.get("peers")
-        return peers is None or key in peers
+        return not self.isolated(key) and (peers is None or key in peers)
 
     def authorize(self, sender, target, d):
         team = self.team
@@ -461,7 +487,7 @@ class Project:
             self.db.execute("UPDATE q SET status='answered' WHERE id=?", (d["parent"],))
 
     def receive(self, peer, d):
-        check(peer in self.team, "Чужой ключ")
+        check(peer in self.team and not self.isolated(peer), "Обмен запрещён")
         if d["kind"] == "roster":
             check(
                 peer == self.doc["owner"] and MSG_ID.fullmatch(d["id"]),
@@ -512,6 +538,7 @@ class Project:
             for k in team
             if (pool is None or k in pool)
             and (permitted is None or k in permitted)
+            and not self.isolated(k)
             and eligible(team, self.code, k, area)
         ]
         check(candidates, "Нет доступного исполнителя в этой области")
@@ -593,7 +620,7 @@ class Project:
                 "SELECT data FROM q WHERE id=? AND status='queued' AND peer=? AND side='out'",
                 (item, peer),
             ).fetchone()
-            if not row:
+            if not row or self.isolated(peer):
                 return None
             data = json.loads(row[0])
             if data["kind"] == "roster":
@@ -613,7 +640,7 @@ class Project:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             pool = set(self.policy.get("fallback", [])).intersection(contacts) - {peer}
-            if not pool:
+            if not pool or self.isolated(peer):
                 return 0
             rows = self.db.execute(
                 """

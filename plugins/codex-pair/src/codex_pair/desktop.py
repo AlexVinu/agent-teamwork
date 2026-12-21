@@ -14,7 +14,7 @@ def members(state):
         manager = team.get(member["manager"], {})
         yield (
             member["name"],
-            member["role"],
+            "Карантин" if key in state.get("isolated", []) else member["role"],
             manager.get("name", "—"),
             ", ".join(member["areas"]),
             state["active_tasks"].get(key, 0),
@@ -126,8 +126,8 @@ def launch():
     def render():
         team.delete(*team.get_children())
         if state:
-            for row in members(state):
-                team.insert("", "end", values=row)
+            for key, values in zip(state["team"], members(state), strict=True):
+                team.insert("", "end", iid=key, values=values)
         for key, table in tables.items():
             previous = table.selection()
             scroll = table.yview()[0]
@@ -282,7 +282,7 @@ def launch():
         except tk.TclError:
             notice.set("Скопируйте текст приглашения")
             return
-        if len(invite.encode()) > 256*1024:
+        if len(invite.encode()) > 256 * 1024:
             notice.set("Приглашение больше 256 КиБ")
             return
         accept_invite(invite)
@@ -303,8 +303,8 @@ def launch():
             if not selected:
                 notice.set("Выберите участника")
                 return
-            name = team.item(selected[0], "values")[0]
-            key = next(k for k, m in state["team"].items() if m["name"] == name)
+            key = selected[0]
+            name = state["team"][key]["name"]
             if key != state["public_id"] and messagebox.askyesno(
                 "Исключить участника",
                 f"Исключить {name} из {state['project']}?\n{key}\nПереданные копии файлов могут остаться у участника.",
@@ -347,6 +347,24 @@ def launch():
                 areas=[a.strip() for a in areas.split(",") if a.strip()],
                 revision=state["revision"],
             )
+
+    def isolate():
+        selection = team.selection()
+        if busy or not selection or selection[0] == state["public_id"]:
+            notice.set("Выберите другого участника")
+            return
+        key = selection[0]
+        enabled = key not in state["isolated"]
+        action = (
+            "Приостановить обмен и очередь"
+            if enabled
+            else "Возобновить обмен, включая старую очередь"
+        )
+        if messagebox.askyesno(
+            "Локальный карантин",
+            f"{state['project']}\n{state['team'][key]['name']} · {key}\n{action}?\nСвязь панели для всего проекта на этом профиле остановится. Запустите её заново вручную.",
+        ):
+            request("quarantine", key=key, enabled=enabled, revision=state["revision"])
 
     def permissions():
         if busy or not state["revision"]:
@@ -400,6 +418,7 @@ def launch():
     ]
     owner_actions = [
         button(actions, "Участник…", change_member),
+        button(actions, "Карантин", isolate),
         button(actions, "Исключить", lambda: change_member(True)),
         button(actions, "Копировать JSON", lambda: copy(json.dumps(state["invite"]))),
     ]
