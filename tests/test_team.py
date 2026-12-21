@@ -480,6 +480,33 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(a.worker_status()["contacts"])
         self.assertEqual(a.choose(None), b.code)
 
+    async def test_restart_after_lost_ack(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer"], [], [], accept_from=["alpha"])
+        for name in ("input.txt", "blocked.txt"):
+            (a.root / name).write_text("2+3")
+        a.configure(["task", "answer"], ["input.txt"], [])
+        with self.assertRaises(ValueError):
+            a.distribute([{"text": "deny", "file": "blocked.txt", "to": "beta"}])
+        job = a.distribute([{"text": "sum", "file": "input.txt", "to": "beta"}])[0]
+        item = job["id"]
+        # Receiver commits, sender never learns about the acknowledgement.
+        b.receive(a.code, json.loads(a.prepare_delivery(b.code, item)))
+        self.assertEqual(b.read(item)["file"]["content"], "2+3")
+        answer = b.send("answer", "5", parent=item)[0]["id"]
+        for p in (a, b):
+            p.db.close()
+            p.db = None
+            await p.verify()
+            self.addCleanup(p.db.close)
+        b.receive(a.code, json.loads(a.prepare_delivery(b.code, item)))
+        for _ in range(2):
+            a.receive(b.code, json.loads(b.prepare_delivery(a.code, answer)))
+        self.assertEqual(len(b.history()), 2)
+        result = await a.collect(job["batch"], 0)
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual([x["text"] for x in result["parts"]], ["5"])
+
     async def test_loopback(self):
         a, b, c = self.a, self.b, self.c
         links = [Link(p, 1) for p in (a, b, c)]
