@@ -127,6 +127,43 @@ class PanelTests(unittest.TestCase):
                 request("status", agent=first)
             self.assertEqual(request("connect", provider="codex")["folders"], [])
 
+    def test_local_preset_revisions_and_isolation(self):
+        from codex_pair.presets import drafts, validate
+
+        workspace = dashboard.Workspace(self.root / "profiles")
+        self.addCleanup(workspace.close)
+        root = str(self.root.resolve())
+        def request(op, **data):
+            return asyncio.run(workspace.call(dict(op=op,root=root,**data)))
+
+        with patch.object(dashboard, "Project", Project), patch(
+            "codex_pair.agents.login", AsyncMock(return_value="test@localhost")
+        ):
+            first=request("connect",provider="codex")["id"]
+            owner=request("open",agent=first,mode="owner",name="first")
+            second=request("connect",provider="claude")["id"]
+            peer=request("open",agent=second,mode="member")
+            def history(**kwargs):
+                return asyncio.run(drafts(workspace.panels[first],root,owner["public_id"],**kwargs))
+            data=validate("Иллюстратор","Занят",["Акварель","Обложки"],"local draft")
+            self.assertEqual(history(expected=0,fields=data)[0]["version"],1)
+            with self.assertRaises(ValueError):
+                history(expected=0,fields=data)
+            with self.assertRaises(ValueError):
+                validate("a","b",["Test","test"],"")
+            with self.assertRaises(ValueError):
+                validate("a","b",[],"sk-"+"a"*32)
+            self.assertEqual(asyncio.run(drafts(workspace.panels[second],root,peer["public_id"])),[])
+            with self.assertRaises(ValueError):
+                asyncio.run(drafts(workspace.panels[first],root,peer["public_id"]))
+            for rev in range(1,22):
+                history(expected=rev,fields=data)
+            self.assertEqual([x["version"] for x in history()],list(range(22,2,-1)))
+            snapshot=request("status",agent=first)
+            self.assertNotIn("local draft",json.dumps(snapshot))
+            self.assertEqual(snapshot["invite"],owner["invite"])
+            self.assertEqual(snapshot["policy"],owner["policy"])
+
     def test_local_join(self):
         workspace = dashboard.Workspace(self.root / "profiles")
         self.addCleanup(workspace.close)

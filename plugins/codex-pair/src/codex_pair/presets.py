@@ -1,0 +1,138 @@
+"""Private, versioned project drafts. Never injected into model or transport data."""
+
+from .store import Project, check, secret_check
+
+
+def validate(role, status, skills, instructions):
+    def label(value):
+        check(
+            isinstance(value, str)
+            and 0 < len(value.strip()) <= 100
+            and value.isprintable(),
+            "Укажите название от 1 до 100 печатных символов",
+        )
+        secret_check(value)
+        return value.strip()
+
+    check(isinstance(skills, list) and len(skills) <= 32, "Допускается до 32 навыков")
+    names = [label(s) for s in skills]
+    check(len({s.casefold() for s in names}) == len(names), "Навык указан дважды")
+    check(
+        isinstance(instructions, str)
+        and len(instructions) <= 8000
+        and "\0" not in instructions,
+        "Указания должны занимать до 8000 символов",
+    )
+    secret_check(instructions)
+    return {
+        "role": label(role),
+        "status": label(status),
+        "skills": names,
+        "instructions": instructions.strip(),
+    }
+
+
+async def drafts(panel, root, public_id, *, expected=None, fields=None):
+    check(root in panel.folders(), "Сначала откройте проект")
+    project = Project(root, agent=panel.agent)
+    try:
+        await project.verify()
+        check(project.code == public_id, "Профиль изменился")
+        with project.db:
+            project.db.execute("BEGIN IMMEDIATE" if fields is not None else "BEGIN")
+            history = project.get("local_presets", [])
+            if fields is not None:
+                current = history[0]["version"] if history else 0
+                check(
+                    type(expected) is int and expected == current,
+                    "Черновик изменён в другом окне. Скопируйте правки и откройте заново.",
+                )
+                checked = validate(**fields)
+                history = [{"version": current + 1, **checked}, *history[:19]]
+                project.save("local_presets", history)
+            return history
+    finally:
+        if project.db:
+            project.db.close()
+
+
+def editor(window, history, save):
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+    from tkinter.scrolledtext import ScrolledText
+
+    dialog = tk.Toplevel(window)
+    dialog.title("Мой пресет · локальный черновик")
+    dialog.transient(window)
+    dialog.grab_set()
+    page = ttk.Frame(dialog, padding=16)
+    page.pack(fill="both", expand=True)
+    ttk.Label(
+        page,
+        text="Только для моего профиля в этой папке",
+        font=("Helvetica", 15, "bold"),
+    ).pack(anchor="w")
+    ttk.Label(
+        page,
+        text="Черновик не передаётся команде и модели. Действующие права не меняются.",
+    ).pack(anchor="w", pady=6)
+    versions = ttk.Combobox(
+        page, state="readonly", values=[f"Версия {h['version']}" for h in history]
+    )
+    if history:
+        versions.pack(fill="x", pady=5)
+        versions.current(0)
+    inputs = {}
+    for name, caption in (
+        ("role", "Роль"),
+        ("status", "Статус"),
+        ("skills", "Навыки · по одному в строке"),
+        ("instructions", "Дополнительные указания"),
+    ):
+        ttk.Label(page, text=caption).pack(anchor="w", pady=(6, 2))
+        if name in ("role", "status"):
+            field = ttk.Entry(page)
+            field.pack(fill="x")
+        else:
+            field = ScrolledText(
+                page, width=64, height=4 if name == "skills" else 7, wrap="word"
+            )
+            field.pack(fill="both", expand=True)
+        inputs[name] = field
+
+    def load_version(*_):
+        data = history[versions.current()]
+        for name, field in inputs.items():
+            if name in ("role", "status"):
+                field.delete(0, "end")
+                field.insert(0, data[name])
+            else:
+                field.delete("1.0", "end")
+                field.insert(
+                    "1.0", "\n".join(data[name]) if name == "skills" else data[name]
+                )
+
+    if history:
+        load_version()
+        versions.bind("<<ComboboxSelected>>", load_version)
+
+    def commit():
+        try:
+            fields = validate(
+                inputs["role"].get(),
+                inputs["status"].get(),
+                [
+                    s.strip()
+                    for s in inputs["skills"].get("1.0", "end-1c").splitlines()
+                    if s.strip()
+                ],
+                inputs["instructions"].get("1.0", "end-1c"),
+            )
+        except ValueError as exc:
+            messagebox.showerror("Проверьте пресет", str(exc), parent=dialog)
+            return
+        save(dialog, history[0]["version"] if history else 0, fields)
+
+    ttk.Button(page, text="Сохранить новую версию", command=commit).pack(
+        anchor="e", pady=(12, 0)
+    )

@@ -83,6 +83,26 @@ def exercise(window):
                 isinstance(w, tk.Toplevel) and "beta" in w.title()
                 for w in widgets(window)
             )
+            captured = []
+
+            def save(dialog, revision, fields):
+                captured.append((revision, fields))
+                dialog.destroy()
+
+            preset = {
+                "role": "Custom",
+                "status": "Ready",
+                "skills": ["Design", "Review"],
+                "instructions": "demo",
+            }
+            desktop.presets.editor(window, [dict(preset, version=3)], save)
+            next(
+                w
+                for w in widgets(window)
+                if w.winfo_class() == "TButton"
+                and w.cget("text") == "Сохранить новую версию"
+            ).invoke()
+            assert captured == [(3, preset)]
             completed[:] = ["panel"]
             window.tk.call(window.protocol("WM_DELETE_WINDOW"))
             return

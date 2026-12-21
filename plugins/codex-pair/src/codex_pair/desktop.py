@@ -5,6 +5,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from . import presets
 from .dashboard import Workspace
 from .directory import card, directory
 
@@ -139,6 +140,47 @@ def launch():
                     "1.0", content["diff"] if op == "review" else content["text"]
                 )
                 body.configure(state="disabled")
+
+        finish()
+
+    def preset(dialog=None, expected=None, fields=None):
+        nonlocal busy
+        if busy or not state:
+            return
+        busy = True
+        notice.set("Проверка профиля…")
+        task = presets.drafts(
+            workspace.panels[agent],
+            state["project"],
+            state["public_id"],
+            expected=expected,
+            fields=fields,
+        )
+        future = executor.submit(asyncio.run, task)
+
+        def finish():
+            nonlocal busy
+            if not future.done():
+                window.after(50, finish)
+                return
+            busy = False
+            try:
+                history = future.result()
+            except Exception as exc:  # noqa: BLE001 - handle worker errors on the Tk thread
+                notice.set(str(exc))
+                messagebox.showerror(
+                    "Пресет",
+                    str(exc),
+                    parent=dialog if dialog and dialog.winfo_exists() else window,
+                )
+                return
+            if fields is None:
+                notice.set("Локальный черновик")
+                presets.editor(window, history, preset)
+            else:
+                if dialog.winfo_exists():
+                    dialog.destroy()
+                notice.set(f"Черновик сохранён · версия {history[0]['version']}")
 
         finish()
 
@@ -505,6 +547,7 @@ def launch():
     actions = ttk.Frame(roster)
     actions.pack(fill="x", pady=6)
     project_actions = [
+        button(actions, "Мой пресет", preset),
         button(actions, "Мой ключ", lambda: copy(state["public_id"])),
         button(actions, "Файл…", join),
         button(actions, "Вставить JSON", paste_invite),
