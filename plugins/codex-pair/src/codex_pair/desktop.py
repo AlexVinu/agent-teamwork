@@ -1,7 +1,9 @@
 """Desktop controller. Tk stays on the main thread, Workspace owns the workers."""
 
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from .dashboard import Workspace
 
@@ -31,6 +33,22 @@ def messages(state, key):
                 " ".join(item["text"].splitlines()),
             ),
         )
+
+
+def text_policy(state, peers, types):
+    """Restrict communication without dropping local spending limits."""
+    limits = {
+        name: state["policy"].get(name) for name in ("daily", "per_sender", "repeats")
+    }
+    return dict(
+        revision=state["revision"],
+        peers=peers,
+        types=types,
+        files=[],
+        auto=[],
+        accept=False,
+        **limits,
+    )
 
 
 def launch():
@@ -128,6 +146,11 @@ def launch():
             if previous and table.exists(previous[0]):
                 table.selection_set(previous[0])
                 table.yview_moveto(scroll)
+        owner = bool(state and state["invite"].get("owner") == state["public_id"])
+        for control in owner_actions:
+            control.configure(state="normal" if owner else "disabled")
+        for control in project_actions:
+            control.configure(state="normal" if state else "disabled")
         running = bool(state and state["running"])
         external = bool(state and state["worker"] and not running)
         connection.set(
@@ -226,6 +249,160 @@ def launch():
     tabs.pack(fill="both", expand=True, padx=18, pady=10)
     roster = ttk.Frame(tabs)
     tabs.add(roster, text="Команда")
+
+    def copy(value):
+        window.clipboard_clear()
+        window.clipboard_append(value)
+        notice.set("Скопировано в буфер обмена")
+
+    def join():
+        if busy:
+            return
+        path = filedialog.askopenfilename(filetypes=[("Приглашение", "*.json")])
+        if not path:
+            return
+        try:
+            if not Path(path).is_file():
+                raise ValueError("Выберите обычный файл")
+            with Path(path).open("rb") as f:
+                data = f.read(256 * 1024 + 1)
+            if len(data) > 256 * 1024:
+                raise ValueError("Приглашение больше 256 КиБ")
+            invite = data.decode("utf-8-sig")
+        except (ValueError, OSError) as exc:
+            notice.set(str(exc))
+            return
+        accept_invite(invite)
+
+    def paste_invite():
+        if busy:
+            return
+        try:
+            invite = window.clipboard_get()
+        except tk.TclError:
+            notice.set("Скопируйте текст приглашения")
+            return
+        if len(invite.encode()) > 256*1024:
+            notice.set("Приглашение больше 256 КиБ")
+            return
+        accept_invite(invite)
+
+    def accept_invite(invite):
+        owner = simpledialog.askstring(
+            "Проверка владельца",
+            "Вставьте открытый ключ владельца, полученный отдельно",
+        )
+        if owner:
+            request("join", invite=invite, owner=owner.strip())
+
+    def change_member(remove=False):
+        if busy:
+            return
+        if remove:
+            selected = team.selection()
+            if not selected:
+                notice.set("Выберите участника")
+                return
+            name = team.item(selected[0], "values")[0]
+            key = next(k for k, m in state["team"].items() if m["name"] == name)
+            if key != state["public_id"] and messagebox.askyesno(
+                "Исключить участника",
+                f"Исключить {name} из {state['project']}?\n{key}\nПереданные копии файлов могут остаться у участника.",
+            ):
+                request("remove", key=key, revision=state["revision"])
+            return
+        key = simpledialog.askstring("Добавить или изменить", "Открытый ключ участника")
+        if not key:
+            return
+        key = key.strip()
+        current = state["team"].get(key, {})
+        name = simpledialog.askstring(
+            "Участник", "Имя", initialvalue=current.get("name", "")
+        )
+        if not name:
+            return
+        role = simpledialog.askstring(
+            "Роль",
+            "worker · lead · observer",
+            initialvalue=current.get("role", "worker"),
+        )
+        if not role:
+            return
+        areas = simpledialog.askstring(
+            "Области", "Через запятую", initialvalue=", ".join(current.get("areas", []))
+        )
+        if areas is None:
+            return
+        manager = current.get("manager")
+        if messagebox.askyesno(
+            "Состав команды",
+            f"{state['project']}\n{name} · {role} · {areas}\n{key}\nСохранить участника и обновить приглашение?",
+        ):
+            request(
+                "invite",
+                key=key,
+                name=name,
+                role=role,
+                manager=manager,
+                areas=[a.strip() for a in areas.split(",") if a.strip()],
+                revision=state["revision"],
+            )
+
+    def permissions():
+        if busy or not state["revision"]:
+            return
+        popup = tk.Toplevel(window)
+        popup.title("Права · только текст")
+        popup.transient(window)
+        popup.grab_set()
+        ttk.Label(
+            popup, text="Разрешить обмен с выбранными участниками", padding=12
+        ).pack()
+        peers = tk.Listbox(popup, selectmode="multiple", exportselection=False)
+        peers.pack(fill="both", expand=True, padx=12)
+        allowed = state["policy"].get("peers")
+        for key, member in state["team"].items():
+            if key != state["public_id"]:
+                peers.insert("end", member["name"])
+                if allowed is None or key in allowed:
+                    peers.selection_set(peers.size() - 1)
+        flags = {}
+        for kind, label in [
+            ("message", "Сообщения"),
+            ("task", "Задания"),
+            ("answer", "Ответы"),
+        ]:
+            flags[kind] = tk.BooleanVar(value=kind in state["policy"]["types"])
+            ttk.Checkbutton(popup, text=label, variable=flags[kind]).pack(
+                anchor="w", padx=12
+            )
+
+        def save():
+            names = [peers.get(i) for i in peers.curselection()]
+            types = [k for k, v in flags.items() if v.get()]
+            if messagebox.askyesno(
+                "Изменить права",
+                f"{state['project']}\nУчастники · {', '.join(names) or 'никто'}\nТипы · {', '.join(types) or 'нет'}\nОтключить передачу и приём файлов, автоответы и переназначение. Отменить ожидающие отправки?",
+                parent=popup,
+            ):
+                popup.destroy()
+                request("policy", **text_policy(state, names, types))
+
+        ttk.Button(popup, text="Применить…", command=save).pack(pady=12)
+
+    actions = ttk.Frame(roster)
+    actions.pack(fill="x", pady=6)
+    project_actions = [
+        button(actions, "Мой ключ", lambda: copy(state["public_id"])),
+        button(actions, "Файл…", join),
+        button(actions, "Вставить JSON", paste_invite),
+        button(actions, "Права", permissions),
+    ]
+    owner_actions = [
+        button(actions, "Участник…", change_member),
+        button(actions, "Исключить", lambda: change_member(True)),
+        button(actions, "Копировать JSON", lambda: copy(json.dumps(state["invite"]))),
+    ]
     columns = ("Участник", "Роль", "Руководитель", "Области", "Задач")
     team = ttk.Treeview(roster, columns=columns, show="headings")
     for col in columns:
@@ -323,7 +500,12 @@ def launch():
         table.bind("<Double-1>", lambda _, k=key: inspect(k))
 
     def refresh():
-        if state and not busy and window.state() == "normal":
+        if (
+            state
+            and not busy
+            and window.state() == "normal"
+            and not window.grab_current()
+        ):
             request("status")
         window.after(10000, refresh)
 

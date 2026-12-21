@@ -121,6 +121,8 @@ class Panel:
             else:
                 check(root in self.folders(), "Сначала выберите проект")
                 await p.verify()
+            if "revision" in d:
+                check(d["revision"] == p.doc.get("revision"), "Состав команды изменился")
             result = None
             if op == "join":
                 p.adopt(json.loads(d["invite"]), d["owner"])
@@ -204,8 +206,6 @@ class Panel:
                 "distribute",
                 "progress",
             ):
-                if "revision" in d:
-                    check(d["revision"] == p.doc.get("revision"), "Состав команды изменился")
                 result = await action(p, op, d["args"])
             elif op not in ("status", "open", "stop"):
                 raise ValueError("Неизвестное действие")

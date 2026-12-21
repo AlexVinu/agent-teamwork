@@ -264,3 +264,13 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(list(messages(state, "chat")), [
             ("1", ("← Ann", "message", "received", "a b"))
         ])
+
+    def test_text_only_explicit_peers(self):
+        from codex_pair.desktop import text_policy
+
+        request = text_policy({"revision": 7, "policy": {"daily": 3, "auto": ["a"],
+                              "files": ["demo"]}}, [], ["message"])
+        self.assertEqual(request["peers"], [])
+        self.assertEqual(request["revision"], 7)
+        self.assertEqual(request["daily"], 3)
+        self.assertFalse(request["auto"] or request["files"] or request["accept"])
