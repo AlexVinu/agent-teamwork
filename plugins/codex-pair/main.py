@@ -27,6 +27,7 @@ def parse():
     cli.add_argument("--project", type=Path, default=Path.cwd())
     sub = cli.add_subparsers(dest="op", required=True)
     sub.add_parser("ui")
+    sub.add_parser("desktop")
     sub.add_parser("init").add_argument("--owner", metavar="NAME")
     add = sub.add_parser("invite")
     add.add_argument("name")
@@ -112,6 +113,10 @@ async def main():
     op = args.pop("op")
     provider = args.pop("provider")
     expected = args.pop("agent_id")
+    if op == "desktop":
+        from codex_pair.desktop import launch
+
+        return launch()
     if op == "ui":
         from codex_pair.dashboard import launch
 

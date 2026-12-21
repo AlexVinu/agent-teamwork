@@ -236,3 +236,20 @@ class PanelTests(unittest.TestCase):
                     self.assertNotIn(token.encode(), page.read())
             finally:
                 srv.shutdown()
+
+
+class DesktopTests(unittest.TestCase):
+    def test_roster(self):
+        from codex_pair.desktop import members
+
+        state = {
+            "team": {
+                "a": dict(name="Ann", manager=None, areas=[], role="owner"),
+                "b": dict(name="Ben", manager="a", areas=["api"], role="worker"),
+            },
+            "active_tasks": {"b": 2},
+        }
+        self.assertEqual(list(members(state)), [
+            ("Ann", "owner", "—", "", 0),
+            ("Ben", "worker", "Ann", "api", 2),
+        ])
