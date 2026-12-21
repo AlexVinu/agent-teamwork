@@ -62,8 +62,9 @@ def build(runtime, output):
             shutil.rmtree(path)
     for path in embedded.glob("lib/python*/_sysconfigdata_*.py"):
         path.write_text(path.read_text().replace(str(runtime), "/usr/local"))
-    for path in (site_dir / "bin").glob("cffi-gen-src"):
-        path.unlink()
+    for folder in ("bin", "Scripts"):
+        for path in (site_dir / folder).glob("cffi-gen-src*"):
+            path.unlink()
     if platform.system() == "Darwin":
         for path in embedded.glob("lib/libpython*.dylib"):
             subprocess.run(["install_name_tool", "-id", "@rpath/" + path.name, path],

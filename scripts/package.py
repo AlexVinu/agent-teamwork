@@ -1,0 +1,72 @@
+"""Create and smoke-test local installer packages. No signing or publication."""
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from bundle import ROOT, build
+
+
+def deb(bundle, output, version):
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    package = output / f"agent-teamwork_{version}_{arch}.deb"
+    staging = bundle.parent / "deb"
+    metadata = staging / "DEBIAN"
+    metadata.mkdir(parents=True)
+    (metadata / "control").write_text(
+        f"Package: agent-teamwork-installer\nVersion: {version}\nArchitecture: {arch}\n"
+        "Maintainer: Agent Teamwork\nSection: devel\nPriority: optional\n"
+        "Depends: libc6 (>= 2.28)\nDescription: Offline Agent Teamwork setup wizard\n"
+    )
+    folder = staging / "opt/agent-teamwork"
+    folder.parent.mkdir()
+    bundle.rename(folder)
+    launcher = staging / "usr/bin/agent-teamwork-install"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text('#!/bin/sh\nexec /opt/agent-teamwork/pair install wizard\n')
+    launcher.chmod(0o755)
+    subprocess.run(["dpkg-deb", "--root-owner-group", "--build", staging, package], check=True)
+    unpacked = bundle.parent / "unpacked"
+    subprocess.run(["dpkg-deb", "--extract", package, unpacked], check=True)
+    env = dict(os.environ, HOME=str(bundle.parent / "home"), PIP_NO_INDEX="1")
+    subprocess.run([unpacked / "opt/agent-teamwork/pair", "install", "runtime"],
+                   env=env, check=True)
+    subprocess.run([Path(env["HOME"]) / ".local/share/codex-teamwork/pair", "--help"],
+                   env=env, check=True)
+
+
+def exe(bundle, output, version):
+    compiler = shutil.which("iscc") or str(
+        Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe"
+    )
+    subprocess.run(
+        [compiler, "/Qp", f"/DVersion={version}", f"/DBundle={bundle}",
+         f"/DOutDir={output}", ROOT / "scripts/windows.iss"], check=True,
+    )
+    # Exercise silent runtime-only setup in a clean, disposable profile.
+    home = bundle.parent / "profile"
+    home.mkdir()
+    env = dict(os.environ, USERPROFILE=str(home), HOME=str(home), PIP_NO_INDEX="1")
+    subprocess.run([output / "Agent-Teamwork-windows-x64.exe", "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES", "/NORESTART"], env=env, check=True, timeout=300)
+    subprocess.run([home / ".local/share/codex-teamwork/pair.cmd", "--help"],
+                   env=env, check=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("runtime", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    version = json.loads((ROOT / "gemini-extension.json").read_bytes())["version"]
+    package = {"Linux": deb, "Windows": exe}[platform.system()]
+    args.output.mkdir(parents=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle = Path(tmp).resolve() / "bundle"
+        build(args.runtime, bundle)
+        package(bundle, args.output.resolve(), version)

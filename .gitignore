@@ -51,3 +51,4 @@
 !/docs/*.md
 !/scripts/bootstrap.sh
 !/scripts/bootstrap.ps1
+!/scripts/windows.iss

@@ -42,6 +42,8 @@ EXPECTED = {
     "requirements.txt",
     "scripts/install.py",
     "scripts/bundle.py",
+    "scripts/package.py",
+    "scripts/windows.iss",
     "scripts/bench_queue.py",
     "scripts/bootstrap.ps1",
     "scripts/bootstrap.sh",

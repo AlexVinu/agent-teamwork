@@ -62,6 +62,16 @@ jobs:
           subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/install.py", "runtime"], check=True)
           subprocess.run([exe, "-I", "-c", "from cffi import FFI; FFI()"], check=True)
           PYTHON
+      - name: Build and verify offline DEB or EXE without publishing
+        if: runner.os == 'Linux' || runner.os == 'Windows'
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import subprocess, sys
+          from pathlib import Path
+          runtime, = (Path.home() / ".local/share/codex-teamwork").glob("cpython-3.13.18-*")
+          subprocess.run([sys.executable, "scripts/package.py", runtime, ".work/packages"], check=True)
+          PYTHON
       - uses: actions/setup-node@v6
         id: node
         with:
