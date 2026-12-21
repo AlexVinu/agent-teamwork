@@ -100,6 +100,15 @@ def launch():
             except Exception as error:  # noqa: BLE001 - show worker errors in the window
                 notice.set(str(error) or type(error).__name__)
                 return
+            if op == "preview_join":
+                notice.set("Вступление отменено")
+                if messagebox.askyesno(
+                    "Вступление в проект",
+                    result["warning"] + "\n\nПринять условия и вступить?",
+                    default="no",
+                ):
+                    request("join", token=result["token"], consent=True)
+                return
             if op == "stop_all":
                 if exit_panel:
                     window.destroy()
@@ -381,7 +390,7 @@ def launch():
             "Вставьте открытый ключ владельца, полученный отдельно",
         )
         if owner:
-            request("join", invite=invite, owner=owner.strip())
+            request("preview_join", invite=invite, owner=owner.strip())
 
     def change_member(remove=False):
         if busy:
@@ -479,8 +488,15 @@ def launch():
                 f"{state['project']}\n{other['provider']} · {other['id']}\n{fields['name']} · worker · {', '.join(fields['areas']) or 'все области'}\nПередать подписанный состав команды этому профилю?",
                 parent=chooser,
             ):
+                if not messagebox.askyesno(
+                    "Согласие пользователя второго профиля",
+                    f"Проект неравноправный. Глава может менять роль, руководителя и области агента {fields['name']}.\n{state['public_id']}\nЕсли вы управляете профилем {other['provider']}, разрешить эти изменения? Иначе передайте пользователю приглашение.",
+                    parent=chooser,
+                    default="no",
+                ):
+                    return
                 chooser.destroy()
-                request("local_join", **fields)
+                request("local_join", consent_owner=state["public_id"], **fields)
 
         ttk.Button(chooser, text="Добавить исполнителя…", command=confirm).pack(pady=10)
 

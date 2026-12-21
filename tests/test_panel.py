@@ -50,9 +50,24 @@ class PanelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Состав команды изменился"):
             self.call("send", args={"text": "old roster", "to": "*"}, revision=a["revision"])
         self.assertNotIn("secret", json.dumps(c))
-        joined = self.call(
-            "join", "work", invite=json.dumps(c["invite"]), owner=a["public_id"]
-        )
+        fields = dict(invite=json.dumps(c["invite"]), owner=a["public_id"])
+        with self.assertRaises(ValueError):
+            self.call("join", "work", **fields)
+        preview = self.call("preview_join", "work", **fields)
+        self.assertIn("неравноправный", preview["warning"])
+        self.assertIn("bob", preview["warning"])
+        with self.assertRaises(ValueError):
+            self.call("join", "work", token=preview["token"], consent=False)
+        with self.assertRaises(ValueError):
+            self.call("join", "work", token=preview["token"], consent=True)
+        preview = self.call("preview_join", "work", **fields)
+        with self.assertRaises(ValueError):
+            self.call("join", "work", token=preview["token"], consent=True, **fields)
+        self.assertFalse(self.call("status", "work")["revision"])
+        preview = self.call("preview_join", "work", **fields)
+        joined = self.call("join", "work", token=preview["token"], consent=True)
+        with self.assertRaises(ValueError):
+            self.call("join", "work", token=preview["token"], consent=True)
         self.assertEqual(len(joined["team"]), 2)
         jobs = [
             {"text": "first", "area": "api"},
@@ -114,12 +129,13 @@ class PanelTests(unittest.TestCase):
                 manager=None,
                 areas=[],
             )
-            joined = request(
-                "join",
+            preview = request(
+                "preview_join",
                 agent=second,
                 invite=json.dumps(invited["invite"]),
                 owner=owner["public_id"],
             )
+            joined = request("join", agent=second, token=preview["token"], consent=True)
             self.assertEqual(len(joined["team"]), 2)
             self.assertNotEqual(owner["public_id"], joined["public_id"])
             login.return_value = "different@localhost"
@@ -194,6 +210,9 @@ class PanelTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "Состав команды изменился"):
                 request("local_join", revision=0, **fields)
+            with self.assertRaisesRegex(ValueError, "полномочия главы"):
+                request("local_join", **fields)
+            fields["consent_owner"] = owner["public_id"]
             result = request("local_join", **fields)
             self.assertEqual(result["team"][waiting["public_id"]]["areas"], ["api"])
             self.assertEqual(request("status", agent=other)["team"], result["team"])

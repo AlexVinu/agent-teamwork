@@ -45,6 +45,11 @@ async function run(op,data={}){
   const obj=await res.json();
   if(!res.ok)throw Error(obj.error);
   notice();
+  if(op==='preview_join'){
+   if(!confirm(obj.warning+'\n\nПринять условия и вступить?'))return;
+   busy=false;
+   return await run('join',{token:obj.token,consent:true});
+  }
   if(op==='stop_all'){
    $('modal').close();s=null;active=null;$('tabs').replaceChildren();$('projects').replaceChildren();$('refresh').hidden=true;
    welcome();notice('Все соединения этой панели остановлены.');return;
@@ -308,6 +313,7 @@ document.addEventListener('click',async e=>{
 document.addEventListener('submit',e=>{
  e.preventDefault();if(busy)return;
  const form=e.target,f=new FormData(form),op=form.dataset.op,d=Object.fromEntries(f);
+ if(op==='join')return run('preview_join',d);
  if(op==='lookup')return run('progress',{args:{batch:d.batch}});
  if(op==='distribute'){
   const jobs=[...$('parts').children].map(field=>{
@@ -326,6 +332,11 @@ document.addEventListener('submit',e=>{
  }
  if(op==='invite'||op==='local_join'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
  if(op==='local_join'&&!confirm('Включить выбранного агента в команду с указанными правами и передать ему состав?'))return;
+ if(op==='local_join'){
+  if(!confirm('Проект неравноправный. Глава может менять роль, руководителя и области агента '+d.name+'.\n'+s.public_id+'\nЕсли вы управляете вторым профилем, разрешить это? Иначе передайте пользователю приглашение.'))return;
+  d.consent_owner=s.public_id;
+  d.revision=s.revision;
+ }
  if(op==='assemble'){
   const ids=f.getAll('ids');
   if(ids.length<2||ids.length>20)return notice('Выберите от 2 до 20 правок.',true);

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +16,7 @@ from socketserver import TCPServer
 from . import changes, review
 from .agents import PROVIDERS, Agent
 from .local import LocalHub
+from .membership import join_notice
 from .store import Project, check
 from .tools import action, status
 
@@ -30,7 +32,8 @@ class Panel:
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.index = self.home / "folders.json"
         self.jobs = {}
-        self.lock = threading.Lock()
+        self.pending_join = None
+        self.lock = threading.RLock()
 
     def folders(self):
         return json.loads(self.index.read_text()) if self.index.exists() else []
@@ -128,8 +131,21 @@ class Panel:
                 check(p.doc.get("owner") == p.code, "Только владелец")
                 self.stop(root)
                 p.quarantine(d["key"], d["enabled"], d["revision"])
+            elif op == "preview_join":
+                doc = json.loads(d["invite"])
+                warning = join_notice(doc, d["owner"], p.code)
+                token = secrets.token_urlsafe(24)
+                with self.lock:
+                    self.pending_join = (token, root, p.code, doc, d["owner"], time.monotonic() + 300)
+                return {"warning": warning, "token": token}
             elif op == "join":
-                p.adopt(json.loads(d["invite"]), d["owner"])
+                with self.lock:
+                    pending = self.pending_join
+                    self.pending_join = None
+                check(pending and pending[:3] == (d.get("token"), root, p.code)
+                      and pending[5] > time.monotonic() and d.get("consent") is True and "invite" not in d and "owner" not in d,
+                      "Сначала проверьте приглашение и подтвердите полномочия главы")
+                p.adopt(pending[3], pending[4])
             elif op == "invite":
                 p.edit(
                     d["key"], {k: d[k] for k in ("name", "areas", "manager", "role")}
@@ -306,9 +322,11 @@ class Workspace:
         if d["op"] == "local_join":
             return await self.local_join(panel, d)
         result = await panel.call(d)
-        if isinstance(result, dict) and result.get("invite", {}).get(
-            "owner"
-        ) == result.get("public_id"):
+        if (
+            isinstance(result, dict)
+            and result.get("public_id")
+            and result.get("invite", {}).get("owner") == result["public_id"]
+        ):
             result["neighbors"] = [
                 {"id": key, "provider": item.agent.provider}
                 for key, item in self.panels.items()
@@ -327,6 +345,8 @@ class Workspace:
         current = await owner.call({"op": "status", "root": root})
         check(current["public_id"] == current["invite"].get("owner"), "Только владелец")
         check(d.get("revision", current["revision"]) == current["revision"], "Состав команды изменился")
+        check(d.get("consent_owner") == current["public_id"],
+              "Подтвердите полномочия главы для второго профиля")
         info = await member.call({"op": "status", "root": root})
         check(not info["revision"], "Этот агент уже состоит в команде")
         key = info["public_id"]
@@ -349,14 +369,15 @@ class Workspace:
                 "Сверьте уже выданные права в составе",
             )
         try:
-            await member.call(
+            preview = await member.call(
                 {
-                    "op": "join",
+                    "op": "preview_join",
                     "root": root,
                     "invite": json.dumps(current["invite"]),
                     "owner": current["public_id"],
                 }
             )
+            await member.call({"op":"join", "root":root, "token":preview["token"], "consent":True})
         except Exception as exc:
             raise ValueError(
                 "Приглашение создано, но вступление не подтверждено. Повторите с теми же правами или исключите участника."

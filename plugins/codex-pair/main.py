@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from codex_pair import __version__, changes, review
 from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
-from codex_pair.membership import encode, private_file, wrap
+from codex_pair.membership import encode, join_notice, private_file, wrap
 from codex_pair.native import worker_lock
 from codex_pair.store import Project, check
 from codex_pair.tools import action, serve
@@ -172,7 +172,11 @@ async def main():
             check(p.doc, "Нет состава")
             private_file(args["output"], encode(p.doc))
         elif op == "join":
-            p.adopt(json.loads(args["input"].read_bytes()), args["owner_key"])
+            doc = json.loads(args["input"].read_bytes())
+            print(join_notice(doc, args["owner_key"], p.code), file=sys.stderr)
+            check(sys.stdin.isatty() and input("Принять условия и вступить? [yes/N] ").strip() == "yes",
+                  "Вступление требует подтверждения пользователя")
+            p.adopt(doc, args["owner_key"])
         elif op == "policy":
             p.configure(
                 args["types"],

@@ -31,7 +31,7 @@ P="$HOME/.local/share/codex-teamwork/pair"
 
 1. On A run `"$P" init --owner alpha`. On B run `"$P" init`. Exchange only the displayed public keys over a trusted channel.
 2. On A replace B_KEY with B's verified key and run `"$P" invite beta B_KEY --role worker --area qa`. Export a signed roster with `"$P" roster ../invite.json`. Transfer it privately to B.
-3. On B run `"$P" join ../invite.json --owner-key A_KEY` with A's independently verified key. Then run `"$P" policy --peer alpha`. On A run `"$P" policy --peer beta`.
+3. On B run `"$P" join ../invite.json --owner-key A_KEY` with A's independently verified key. Review the owner's authority and assigned role, then type `yes` in the interactive terminal to join. Then run `"$P" policy --peer alpha`. On A run `"$P" policy --peer beta`.
 4. Run `"$P" run --internet --presence` on both computers. Leave each process running. External iroh discovery and relays may be used. Presence exposes connection activity. For the first test leave automatic replies disabled.
 5. In another terminal on A run the command below. Save the batch ID. On B check `"$P" inbox`, then `"$P" read ID` and `"$P" answer ID "5"`. Use the real task ID. Answer the second task when it arrives. Check the batch on A.
 

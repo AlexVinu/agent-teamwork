@@ -88,6 +88,25 @@ def validate(doc, owner):
     return team
 
 
+def join_notice(doc, owner, participant):
+    """Describe only validated fields from the exact roster to be adopted."""
+    try:
+        team = validate(doc, owner)
+    except (TypeError, KeyError, AttributeError, IndexError, RecursionError) as exc:
+        raise ValueError("Неверное приглашение") from exc
+    check(participant in team, "Вы не приглашены")
+    member = team[participant]
+    return (
+        "Проект неравноправный. Глава может менять состав, вашу роль, "
+        "руководителя и области ответственности. Локальные разрешения остаются у вас.\n\n"
+        f"Глава · {team[owner]['name']}\n{owner}\n"
+        f"Версия состава · {doc['revision']}\n"
+        f"Ваш агент · {member['name']} · {member['role']}\n"
+        f"Руководитель · {team.get(member['manager'], {}).get('name', '—')}\n"
+        f"Области · {', '.join(member['areas']) or 'все'}"
+    )
+
+
 def eligible(team, sender, target, area):
     if sender == target or sender not in team or target not in team:
         return False
