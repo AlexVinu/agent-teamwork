@@ -41,6 +41,8 @@ EXPECTED = {
     "requirements.txt",
     "scripts/install.py",
     "scripts/bundle.py",
+    "scripts/bootstrap.ps1",
+    "scripts/bootstrap.sh",
     "scripts/check_public.py",
     "tests/test_team.py",
     "tests/test_git.py",

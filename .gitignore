@@ -49,3 +49,5 @@
 !/.github/workflows/native.yml
 !/docs/
 !/docs/*.md
+!/scripts/bootstrap.sh
+!/scripts/bootstrap.ps1

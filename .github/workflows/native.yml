@@ -8,7 +8,7 @@ permissions:
 jobs:
   test:
     concurrency:
-      group: verify-${{ github.ref }}-${{ matrix.os }}
+      group: bootstrap-${{ github.ref }}-${{ matrix.os }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
@@ -27,8 +27,15 @@ jobs:
           python-version: '3.13'
       - name: Validate release files
         run: python scripts/check_public.py
-      - name: Install runtime without connecting any client
-        run: python -I -X utf8 scripts/install.py runtime
+      - name: Bootstrap private Python on Unix
+        if: runner.os != 'Windows'
+        run: TEAMWORK_PRIVATE_PYTHON=1 ./pair install runtime
+      - name: Bootstrap private Python on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:TEAMWORK_PRIVATE_PYTHON = '1'
+          ./scripts/bootstrap.ps1 -Mode runtime
       - name: Exercise Windows launcher and tests
         if: runner.os == 'Windows'
         shell: pwsh

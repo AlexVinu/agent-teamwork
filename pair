@@ -10,7 +10,7 @@ if [ "${1-}" = install ]; then
   if test -x "$(dirname "$0")/runtime/bin/python"; then
     exec "$(dirname "$0")/runtime/bin/python" -IB "$(dirname "$0")/scripts/install.py" "$@"
   fi
-  exec python3 -I "$(dirname "$0")/scripts/install.py" "$@"
+  exec sh "$(dirname "$0")/scripts/bootstrap.sh" "$@"
 fi
 if test -x "$BASE/runtime/bin/python"; then
   exec "$BASE/runtime/bin/python" -IB "$BASE/market/plugins/codex-pair/main.py" "$@"
