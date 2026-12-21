@@ -155,6 +155,8 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(
                 request("status", agent=first)["neighbors"][0]["id"], other
             )
+            with self.assertRaisesRegex(ValueError, "Состав команды изменился"):
+                request("local_join", revision=0, **fields)
             result = request("local_join", **fields)
             self.assertEqual(result["team"][waiting["public_id"]]["areas"], ["api"])
             self.assertEqual(request("status", agent=other)["team"], result["team"])
@@ -274,3 +276,13 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(request["revision"], 7)
         self.assertEqual(request["daily"], 3)
         self.assertFalse(request["auto"] or request["files"] or request["accept"])
+
+    def test_route_label_distinguishes_last_exchange(self):
+        from codex_pair.desktop import route_label
+
+        state = {"worker": {"mode": "mixed", "last_path": "waiting"}}
+        self.assertEqual(route_label(state), "Смешанный")
+        state["worker"]["last_path"] = "local"
+        self.assertEqual(route_label(state), "Смешанный · последний обмен локально")
+        state["worker"]["last_path"] = "relay"
+        self.assertIn("ретранслятор", route_label(state))

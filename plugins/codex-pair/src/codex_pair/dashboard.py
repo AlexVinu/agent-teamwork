@@ -326,6 +326,7 @@ class Workspace:
         )
         current = await owner.call({"op": "status", "root": root})
         check(current["public_id"] == current["invite"].get("owner"), "Только владелец")
+        check(d.get("revision", current["revision"]) == current["revision"], "Состав команды изменился")
         info = await member.call({"op": "status", "root": root})
         check(not info["revision"], "Этот агент уже состоит в команде")
         key = info["public_id"]
@@ -333,6 +334,7 @@ class Workspace:
             current = await owner.call(
                 {
                     "op": "invite",
+                    "revision": current["revision"],
                     "root": root,
                     "key": key,
                     **{k: d[k] for k in ("name", "role", "manager", "areas")},

@@ -21,6 +21,22 @@ def members(state):
         )
 
 
+def route_label(state):
+    worker = state.get("worker") or {}
+    mode = {
+        "mixed": "Смешанный",
+        "local": "Локальный",
+        "internet": "Интернет",
+        "direct": "Напрямую",
+    }.get(worker.get("mode"), "Запуск")
+    last = {
+        "local": "локально",
+        "direct": "напрямую",
+        "relay": "через ретранслятор",
+    }.get(worker.get("last_path"))
+    return mode + (f" · последний обмен {last}" if last else "")
+
+
 def messages(state, key):
     for item in state[key]:
         direction = "←" if item["side"] == "in" else "→"
@@ -66,10 +82,14 @@ def launch():
     state = None
     busy = False
 
-    def request(op, **fields):
+    def request(op, *, exit_panel=False, **fields):
         nonlocal busy
         if op == "open":
             folders.set(state["project"] if state else "")
+        if busy and op == "stop_all":
+            notice.set("Остановка после текущей операции…")
+            window.after(100, lambda: request("stop_all", exit_panel=exit_panel))
+            return
         if busy or (not state and op not in ("open", "connect", "stop_all")):
             return
         busy = True
@@ -92,7 +112,16 @@ def launch():
                 notice.set(str(error) or type(error).__name__)
                 return
             if op == "stop_all":
-                window.destroy()
+                if exit_panel:
+                    window.destroy()
+                else:
+                    if state and state["running"]:
+                        state["running"] = False
+                        state["worker"] = None
+                        render()
+                    notice.set(
+                        "Подключения этой панели остановлены. Внешние процессы работают независимо."
+                    )
                 return
             if op == "connect":
                 state = None
@@ -124,10 +153,13 @@ def launch():
         finish()
 
     def render():
+        selected = team.selection()
         team.delete(*team.get_children())
         if state:
             for key, values in zip(state["team"], members(state), strict=True):
                 team.insert("", "end", iid=key, values=values)
+        if selected and team.exists(selected[0]):
+            team.selection_set(selected[0])
         for key, table in tables.items():
             previous = table.selection()
             scroll = table.yview()[0]
@@ -154,7 +186,7 @@ def launch():
         running = bool(state and state["running"])
         external = bool(state and state["worker"] and not running)
         connection.set(
-            "Связь активна"
+            route_label(state)
             if running
             else "Внешний процесс"
             if external
@@ -199,7 +231,7 @@ def launch():
             if not choice:
                 window.iconify()
                 return
-        request("stop_all")
+        request("stop_all", exit_panel=True)
 
     def row():
         bar = ttk.Frame(window)
@@ -233,7 +265,7 @@ def launch():
     button(bar, "Я участник", lambda: choose("member"))
     network = row()
     connection = tk.StringVar()
-    ttk.Label(network, textvariable=connection, width=19).pack(side="left")
+    ttk.Label(window, textvariable=connection).pack(anchor="w", padx=22)
     starts = [
         button(network, label, lambda n=kind: request("start", network=n, count=0))
         for label, kind in [
@@ -244,6 +276,7 @@ def launch():
     ]
     stop = button(network, "Остановить", lambda: request("stop"))
     button(network, "Обновить", lambda: request("status"))
+    button(network, "Остановить все связи", lambda: request("stop_all"))
 
     notice = tk.StringVar(value="Выберите профиль")
     ttk.Label(window, textvariable=notice, wraplength=750).pack(
@@ -352,6 +385,54 @@ def launch():
                 revision=state["revision"],
             )
 
+    def add_neighbor():
+        if busy:
+            return
+        choices = state.get("neighbors", [])
+        if not choices:
+            notice.set(
+                "Откройте эту же папку в другом профиле через «Я участник», затем вернитесь к владельцу."
+            )
+            return
+        chooser = tk.Toplevel(window)
+        chooser.title("Подключить профиль этого компьютера")
+        chooser.transient(window)
+        chooser.grab_set()
+        options = ttk.Combobox(
+            chooser,
+            state="readonly",
+            width=48,
+            values=[item["provider"] + " · " + item["id"][:16] for item in choices],
+        )
+        options.pack(padx=18, pady=12)
+        options.current(0)
+        ttk.Label(chooser, text="Имя нового участника").pack()
+        name = ttk.Entry(chooser, width=36)
+        name.pack(pady=8)
+        ttk.Label(chooser, text="Области через запятую").pack()
+        areas = ttk.Entry(chooser, width=36)
+        areas.pack(pady=8)
+
+        def confirm():
+            other = choices[options.current()]
+            fields = {
+                "neighbor": other["id"],
+                "name": name.get().strip(),
+                "role": "worker",
+                "manager": state["public_id"],
+                "areas": [a.strip() for a in areas.get().split(",") if a.strip()],
+                "revision": state["revision"],
+            }
+            if fields["name"] and messagebox.askyesno(
+                "Добавить исполнителя",
+                f"{state['project']}\n{other['provider']} · {other['id']}\n{fields['name']} · worker · {', '.join(fields['areas']) or 'все области'}\nПередать подписанный состав команды этому профилю?",
+                parent=chooser,
+            ):
+                chooser.destroy()
+                request("local_join", **fields)
+
+        ttk.Button(chooser, text="Добавить исполнителя…", command=confirm).pack(pady=10)
+
     def isolate():
         selection = team.selection()
         if busy or not selection or selection[0] == state["public_id"]:
@@ -420,7 +501,10 @@ def launch():
         button(actions, "Вставить JSON", paste_invite),
         button(actions, "Права", permissions),
     ]
+    actions = ttk.Frame(roster)
+    actions.pack(fill="x", pady=4)
     owner_actions = [
+        button(actions, "С этого компьютера", add_neighbor),
         button(actions, "Участник…", change_member),
         button(actions, "Карантин", isolate),
         button(actions, "Исключить", lambda: change_member(True)),
