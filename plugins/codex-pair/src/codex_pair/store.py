@@ -317,12 +317,16 @@ class Project:
                 "UPDATE q SET status='cancelled' WHERE side='out' AND status IN ('queued','waiting') AND kind!='roster'"
             )
 
-    def adopt(self, doc, owner):
+    def adopt(self, doc, owner, *, invitation=None):
         team = validate(doc, owner)
         check(self.code in team, "Вы не приглашены")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             prev = self.doc
+            if invitation is not None:
+                from .invites import ACTIVE, link
+                check(self.code == owner and invitation == link(self), "Ссылка недействительна")
+                self.save(ACTIVE, None)
             check(not prev or prev["owner"] == owner, "Другой проект")
             if prev == doc:
                 return
@@ -427,6 +431,8 @@ class Project:
                 "file",
                 "parent",
                 "group",
+                "trail",
+                "source",
             },
             "Лишние поля",
         )
@@ -445,6 +451,16 @@ class Project:
             and len(d["text"]) <= 16000,
             "Текст от 1 до 16000 символов",
         )
+        if "trail" in d or "source" in d:
+            trail = d.get("trail")
+            source = d.get("source")
+            check(kind == "task" and isinstance(source, str) and MSG_ID.fullmatch(source)
+                  and source != d["id"] and isinstance(trail, list) and 1 <= len(trail) <= 2
+                  and all(isinstance(k, str) and k in team and self.allowed(k) for k in trail)
+                  and len({*trail, sender, target}) == len(trail) + 2,
+                  "Недопустимая цепочка делегирования")
+            if sender == self.code:
+                check(trail == self.delegation_trail(source), "Изменился источник")
         if kind == "task":
             check(not d.get("area") or LABEL.fullmatch(d["area"]), "Неверная область")
             check(eligible(team, sender, target, d.get("area")), "Назначение запрещено")
@@ -571,15 +587,40 @@ class Project:
             candidates,
             key=lambda k: (
                 k not in contacts,
+                not (contacts.get(k, {}).get("slot") is True and not loads.get(k)),
                 not bool(team[k]["areas"]),
                 loads.get(k, 0),
                 k,
             ),
         )
 
-    def enqueue(self, kind, text, to=None, area=None, file=None, parent=None):
+    def delegation_trail(self, source):
+        """Only an open inbound task can be the parent of a delegated text job."""
+        check(isinstance(source,str) and MSG_ID.fullmatch(source),"Неверный ID источника")
+        row = self.db.execute(
+            "SELECT data,peer FROM q WHERE id=? AND side='in' AND kind='task' AND status='received'",
+            (source,),
+        ).fetchone()
+        check(row, "Нужно открытое входящее задание")
+        job = json.loads(row[0])
+        trail = job.get("trail", [])
+        check(isinstance(trail,list) and len(trail) < 2, "Достигнут предел делегирования")
+        self.authorize(row[1], self.code, job)
+        check_payload(job)
+        return [*trail, row[1]]
+
+    def enqueue(self, kind, text, to=None, area=None, file=None, parent=None, source=None):
         secret_check(text)
         team = self.team
+        trail = None
+        if source is not None:
+            check(kind == "task" and not file, "Повторное делегирование только текстом")
+            trail = self.delegation_trail(source)
+            check(not self.db.execute(
+                "SELECT 1 FROM q WHERE side='out' AND kind='task' "
+                "AND json_extract(CAST(data AS TEXT),'$.source')=? AND "
+                "json_extract(CAST(data AS TEXT),'$.text')=? LIMIT 1", (source,text)
+            ).fetchone(), "Поручение уже выдано")
         if parent:
             check(kind == "answer", "Нужен ответ")
             targets = [self.read(parent)["sender"]]
@@ -588,6 +629,8 @@ class Project:
             targets = [k for k in team if k != self.code and self.allowed(k)]
         elif not to and kind == "task":
             pool = self.policy.get("file_peers", {}).get(file) if file else None
+            if trail:
+                pool = set(team).difference(trail)
             targets = [self.choose(area, pool)]
         else:
             targets = [self.resolve(to)]
@@ -605,6 +648,8 @@ class Project:
                 "to": key,
                 "project": self.doc["owner"],
             }
+            if trail:
+                d.update(trail=trail, source=source)
             if area:
                 d["area"] = area
             if parent:
@@ -703,12 +748,13 @@ class Project:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             result = []
+            reviews = {}
             for job in jobs:
                 check(
                     isinstance(job, dict)
                     and isinstance(job.get("text"), str)
                     and job["text"].strip()
-                    and set(job) <= {"text", "area", "to", "file", "after"},
+                    and set(job) <= {"text", "area", "to", "file", "after", "review_of", "source"},
                     "Неверная часть",
                 )
                 args = job.copy()
@@ -719,7 +765,28 @@ class Project:
                     and len(set(after)) == len(after),
                     "Зависимости должны ссылаться на разные предыдущие части",
                 )
+                if "review_of" in args:
+                    n = args.pop("review_of")
+                    check(type(n) is int and 1 <= n <= len(result),
+                          "Проверять можно только предыдущую часть")
+                    author = result[n - 1]
+                    author_key = self.resolve(author["to"])
+                    if not args.get("to"):
+                        pool = set(self.team) - {author_key}
+                        grants = self.policy.get("file_peers", {}).get(args.get("file"))
+                        if grants is not None:
+                            pool.intersection_update(grants)
+                        args["to"] = self.team[self.choose(args.get("area"), pool)]["name"]
+                    check(self.resolve(args["to"]) != author_key,
+                          "Проверяющий должен отличаться от исполнителя")
+                    # An automatic fallback must never turn review into self-review.
+                    self.db.execute("UPDATE fallback SET active=0 WHERE task=?", (author["id"],))
+                    if n not in after:
+                        after = [*after, n]
+                    reviews[str(len(result))] = n
                 part, = self.enqueue("task", **args)
+                if str(len(result)) in reviews:
+                    part["review_of"] = reviews[str(len(result))]
                 if after:
                     self.db.executemany(
                         "INSERT INTO dependencies VALUES(?,?)",
@@ -731,6 +798,8 @@ class Project:
                     part.update(status="waiting", after=after)
                 result.append(part)
             batch = result[0]["id"]
+            if reviews:
+                self.save("reviews:" + batch, reviews)
             self.db.executemany(
                 "INSERT INTO batches VALUES(?,?)",
                 [(batch, item["id"]) for item in result],
@@ -775,6 +844,8 @@ class Project:
             for key, peer, state, answer, original in rows
         ]
         check(parts, "Группа заданий не найдена")
+        for index, n in self.get("reviews:" + batch, {}).items():
+            parts[int(index)]["review_of"] = n
         numbers = {part["id"]: i for i, part in enumerate(parts, 1)}
         for key, prev in self.db.execute(
             "SELECT d.task,d.prerequisite FROM dependencies d "
@@ -836,6 +907,31 @@ class Project:
             )
         ]
 
+    def current_tasks(self):
+        """Show one recent active title per permitted peer, preferring running work."""
+        rows = self.db.execute("""
+            SELECT peer,data FROM q WHERE rowid IN (
+                SELECT seq FROM (
+                    SELECT rowid AS seq, row_number() OVER (
+                        PARTITION BY peer ORDER BY status='running' DESC, rowid DESC
+                    ) AS priority
+                    FROM q WHERE kind='task'
+                        AND status IN ('queued','waiting','received','running','delivered')
+                ) WHERE priority=1
+            )
+        """)
+        titles = {}
+        for peer, data in rows:
+            item = json.loads(data)
+            try:
+                self.authorize(item["sender"], item["to"], item)
+                check_payload(item)
+            except ValueError:
+                titles[peer] = "Скрыто"
+            else:
+                titles[peer] = " ".join(item["text"].split())[:100]
+        return titles
+
     def timeline(self, kind):
         """Independent panel views. Never include private messages in group chat."""
         check(kind in ("task", "message"), "Неизвестный раздел")
@@ -894,6 +990,8 @@ class Project:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             policy = self.policy
+            if "trail" in item or "source" in item:
+                return False
             if item["sender"] not in policy["auto"] or "answer" not in policy["types"]:
                 return False
             try:

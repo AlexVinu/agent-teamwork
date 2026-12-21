@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from codex_pair import __version__, changes, review
+from codex_pair import __version__, changes, maintenance, review
 from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, join_notice, private_file, wrap
@@ -23,9 +23,15 @@ def parse():
     cli = argparse.ArgumentParser(description="Agent Teamwork")
     cli.add_argument("--version", action="version", version="Agent Teamwork " + __version__)
     cli.add_argument("--provider", choices=PROVIDERS, default="codex")
+    cli.add_argument("--local-settings", type=json.loads, help="JSON параметров локальной модели")
     cli.add_argument("--agent-id", help=argparse.SUPPRESS)
     cli.add_argument("--project", type=Path, default=Path.cwd())
     sub = cli.add_subparsers(dest="op", required=True)
+    update = sub.add_parser("update", help="Проверить подписанный пакет")
+    update.add_argument("package", type=Path)
+    update.add_argument("--apply", action="store_true")
+    sub.add_parser("stop-all", help="Остановить все панели и связь этой установки")
+    sub.add_parser("update-window",help="Выбрать подписанный пакет в отдельном окне")
     sub.add_parser("ui")
     sub.add_parser("desktop")
     sub.add_parser("init").add_argument("--owner", metavar="NAME")
@@ -65,6 +71,7 @@ def parse():
     mode.add_argument("--listen")
     run.add_argument("--route", action="append", default=[], metavar="NAME=IP:PORT")
     run.add_argument("--presence", action="store_true")
+    run.add_argument("--share-slot", action="store_true", help="Сообщать разрешённым отправителям о свободном месте вместе с --presence")
     run.add_argument("--auto", type=int, default=0)
     cfg = sub.add_parser("reference")
     cfg.add_argument("mode", choices=["commit", "pr", "off"])
@@ -76,6 +83,7 @@ def parse():
     sub.add_parser("rollback").add_argument("id")
     sub.add_parser("audit").add_argument("--limit", type=int, default=100)
     sub.add_parser("review").add_argument("id")
+    sub.add_parser("publish").add_argument("id")
     sub.add_parser("assemble").add_argument("ids", nargs="+")
     sub.add_parser("release").add_argument("id")
     edit = sub.add_parser("edit")
@@ -93,6 +101,7 @@ def parse():
             cmd.add_argument("--to", required=name == "send")
         if name == "delegate":
             cmd.add_argument("--area")
+            cmd.add_argument("--source")
         cmd.add_argument("text")
         cmd.add_argument("--file")
     sub.add_parser("distribute").add_argument("jobs", type=json.loads)
@@ -109,10 +118,28 @@ def parse():
 
 async def main():
     args = parse()
+    if args["op"] == "stop-all":
+        with maintenance.gate(maintenance.BASE), maintenance.shutdown(maintenance.BASE):
+            print("Связь остановлена для всех профилей")
+        return
+    if args["op"] == "update-window":
+        from codex_pair.update import window
+        return window()
+    if args["op"] == "update":
+        from codex_pair.update import run
+        return run(args["package"], args["apply"])
+    if args["op"] == "mcp":
+        return await execute(args)
+    with maintenance.session(args["op"]):
+        return await execute(args)
+
+
+async def execute(args):
     root = args.pop("project").resolve(strict=True)
     op = args.pop("op")
     provider = args.pop("provider")
     expected = args.pop("agent_id")
+    settings = args.pop("local_settings")
     if op == "desktop":
         from codex_pair.desktop import launch
 
@@ -122,8 +149,9 @@ async def main():
 
         return launch()
     if op == "mcp":
+        check(provider != "local", "Используйте панель или CLI для локальной модели")
         return await serve(root, provider)
-    agent = await Agent.connect(provider)
+    agent = await Agent.connect(provider, settings=settings)
     check(not expected or expected == agent.id, "Сменился аккаунт")
     p = Project(root, agent=agent)
     try:
@@ -156,6 +184,14 @@ async def main():
             print(json.dumps(review.rollback(p, args["id"])))
         elif op == "assemble":
             print(json.dumps(review.assemble(p, args["ids"]), ensure_ascii=False))
+        elif op == "publish":
+            preview = changes.publication(p, args["id"])
+            print(json.dumps(preview, ensure_ascii=False, indent=2))
+            check(sys.stdin.isatty() and input(
+                "Отправить эту ветку на GitHub и создать черновик PR? Введите SHA коммита: "
+            ).strip() == preview["commit"], "Публикация отменена")
+            await p.verify()
+            print(changes.publication(p, args["id"], preview))
         elif op == "release":
             changes.release(p, args["id"])
         elif op == "invite":
@@ -210,7 +246,8 @@ async def main():
                 args["internet"] != bool(routes),
                 "Нужен --internet или --listen с --route",
             )
-            await Link(p, args["auto"]).run(
+            check(not args["share_slot"] or args["presence"], "Для --share-slot включите --presence")
+            await Link(p, args["auto"], share_slot=args["share_slot"]).run(
                 internet=args["internet"],
                 listen=args["listen"],
                 routes=routes,

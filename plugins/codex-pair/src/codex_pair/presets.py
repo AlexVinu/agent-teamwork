@@ -1,5 +1,7 @@
 """Private, versioned project drafts. Never injected into model or transport data."""
 
+import json
+
 from .store import Project, check, secret_check
 
 
@@ -30,6 +32,23 @@ def validate(role, status, skills, instructions):
         "skills": names,
         "instructions": instructions.strip(),
     }
+
+
+def parse_preset(raw):
+    check(
+        isinstance(raw, str) and len(raw.encode("utf-8")) <= 65536,
+        "Нужен JSON до 64 КиБ",
+    )
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Неверный JSON пресета") from exc
+    check(
+        isinstance(data, dict)
+        and set(data) == {"role", "status", "skills", "instructions"},
+        "Пресет должен содержать только роль, статус, навыки и инструкции",
+    )
+    return validate(**data)
 
 
 async def drafts(panel, root, public_id, *, expected=None, fields=None):
@@ -100,8 +119,7 @@ def editor(window, history, save):
             field.pack(fill="both", expand=True)
         inputs[name] = field
 
-    def load_version(*_):
-        data = history[versions.current()]
+    def populate(data):
         for name, field in inputs.items():
             if name in ("role", "status"):
                 field.delete(0, "end")
@@ -112,11 +130,14 @@ def editor(window, history, save):
                     "1.0", "\n".join(data[name]) if name == "skills" else data[name]
                 )
 
+    def load_version(*_):
+        populate(history[versions.current()])
+
     if history:
         load_version()
         versions.bind("<<ComboboxSelected>>", load_version)
 
-    def commit():
+    def commit(copy_only=False):
         try:
             fields = validate(
                 inputs["role"].get(),
@@ -131,8 +152,32 @@ def editor(window, history, save):
         except ValueError as exc:
             messagebox.showerror("Проверьте пресет", str(exc), parent=dialog)
             return
+        if copy_only:
+            dialog.clipboard_clear()
+            dialog.clipboard_append(json.dumps(fields, ensure_ascii=False, indent=2))
+            return
         save(dialog, history[0]["version"] if history else 0, fields)
 
-    ttk.Button(page, text="Сохранить новую версию", command=commit).pack(
-        anchor="e", pady=(12, 0)
+    def paste():
+        try:
+            draft = parse_preset(dialog.clipboard_get())
+        except (ValueError, tk.TclError) as exc:
+            messagebox.showerror("Импорт пресета", str(exc), parent=dialog)
+            return
+        if messagebox.askyesno(
+            "Импорт пресета",
+            "Заменить поля редактора? Проверьте указания до сохранения. Права не изменятся.",
+            parent=dialog,
+            default="no",
+        ):
+            populate(draft)
+
+    buttons = ttk.Frame(page)
+    buttons.pack(fill="x", pady=(12, 0))
+    ttk.Button(buttons, text="Копировать", command=lambda: commit(True)).pack(
+        side="left"
+    )
+    ttk.Button(buttons, text="Вставить JSON", command=paste).pack(side="left")
+    ttk.Button(buttons, text="Сохранить новую версию", command=commit).pack(
+        side="right"
     )

@@ -78,8 +78,10 @@ def build(runtime, output):
     for path in embedded.glob("lib/python*/_sysconfigdata_*.py"):
         path.write_text(path.read_text().replace(str(runtime), "/usr/local"))
     for folder in ("bin", "Scripts"):
-        for path in (site_dir / folder).glob("cffi-gen-src*"):
-            path.unlink()
+        # pip's optional CLI wrappers embed the build interpreter path.
+        for pattern in ("cffi-gen-src*", "segno", "segno.exe", "segno-script.py"):
+            for path in (site_dir / folder).glob(pattern):
+                path.unlink()
     if platform.system() == "Darwin":
         for path in embedded.glob("lib/libpython*.dylib"):
             subprocess.run(["install_name_tool", "-id", "@rpath/" + path.name, path],
@@ -99,7 +101,7 @@ def build(runtime, output):
                     continue
             raise ValueError(f"Local home path in runtime: {path.name}")
     subprocess.run([python, "-IB", "-c",
-                    "import iroh, cryptography, sqlite3; iroh.SecretKey.generate()"], check=True)
+                    "import iroh, cryptography, sqlite3, segno; iroh.SecretKey.generate()"], check=True)
     # Exercise relocation and the installed launcher in a fresh temporary home.
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PIP_NO_INDEX="1")

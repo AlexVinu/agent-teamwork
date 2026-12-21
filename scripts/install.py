@@ -62,8 +62,11 @@ def register(target, cli, graphical=False):
     def invoke(args):
         options = {}
         if graphical:
-            options = dict(stdin=subprocess.DEVNULL, timeout=180,
-                           creationflags=subprocess.CREATE_NO_WINDOW if windows else 0)
+            options = {
+                "stdin": subprocess.DEVNULL,
+                "timeout": 180,
+                "creationflags": subprocess.CREATE_NO_WINDOW if windows else 0,
+            }
         subprocess.run(args, check=True, **options)
 
     if target == "codex":
@@ -159,7 +162,7 @@ def shortcut():
 
 PROBE = """
 import sqlite3, ssl, venv
-import iroh, cffi, _cffi_backend, pycparser
+import iroh, segno, cffi, _cffi_backend, pycparser
 from cffi import FFI
 FFI()
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -266,11 +269,28 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None,
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     if base.is_symlink() or getattr(base, "is_junction", lambda: False)():
         raise ValueError("Каталог установки не может быть ссылкой")
+    folder = base / "maintenance"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    native = runpy.run_path(str(root / "plugins/codex-pair/src/codex_pair/native.py"))
+    lock = native["worker_lock"]
+    with lock(folder):
+        for session in folder.glob("*-*"):
+            if session.is_dir():
+                try:
+                    lock(session).close()
+                except OSError as exc:
+                    raise ValueError("Закройте панель и активные подключения") from exc
+        native["recover"](base)
+        install_locked(paths, progress, create_shortcut, registered, tools, graphical)
+
+
+def install_locked(paths, progress, create_shortcut, registered, tools, graphical):
     if bundled:
         restore_bundle(progress)
     else:
         install_packages(progress, tools)
     progress("Установка панели")
+    shutil.copy2(root / "plugins/codex-pair/src/codex_pair/native.py", base / "recover.py")
     for path in [".agents/plugins", "plugins/codex-pair"]:
         shutil.copytree(
             root / path,

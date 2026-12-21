@@ -120,19 +120,34 @@ def snapshot(p, cfg, name):
     return raw, entry[:6].decode()
 
 
+def reservations(p):
+    """Expose active assignments only for editable paths in the current project."""
+    if p.doc.get("owner") != p.code:
+        return {}
+    allowed = set(p.get("git", {}).get("files", []))
+    if not allowed:
+        return {}
+    team = p.team
+    return {
+        path: {"id": key, "agent": team.get(peer, {}).get("name", "—"), "state": state}
+        for path, key, peer, state in p.db.execute(
+            "SELECT e.path,e.id,q.peer,e.state FROM edits e LEFT JOIN q ON e.id=q.id "
+            "WHERE e.state IN ('pending','committed','published','pr_error')"
+        )
+        if path in allowed
+    }
+
+
 def assign(p, file, text, to=None, area=None):
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
         cfg = p.get("git", {})
         check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")
-        check(
-            not p.db.execute(
-                "SELECT 1 FROM edits WHERE path=? AND state IN ('pending','committed','published','pr_error')",
-                (file,),
-            ).fetchone(),
-            "Файл уже занят",
-        )
         check(file in cfg["files"], "Нет разрешения на изменение файла")
+        check(p.doc.get("owner") == p.code, "Только владелец")
+        busy = reservations(p).get(file)
+        if busy:
+            raise ValueError(f"Файл уже занят · {busy['agent']} · задача {busy['id']}")
         job = p.enqueue("task", PREFIX + text, file=file, to=to, area=area)[0]
         # The transaction rolls the job back if verification fails.
         raw, _ = snapshot(p, cfg, file)
@@ -256,7 +271,6 @@ def integrate(p):
             branch, sha = commit(p, key, path, base, json.loads(data)["text"])
             p.db.execute("INSERT INTO results VALUES(?,?)", (key, sha))
             state, detail = "committed", branch
-            cfg = p.get("git")
 
         except (
             ValueError,
@@ -269,18 +283,38 @@ def integrate(p):
         p.db.execute(
             "UPDATE edits SET state=?,detail=? WHERE id=?", (state, detail, key)
         )
-    if state == "committed" and cfg["mode"] == "pr":
-        try:
-            detail = publish(p, branch, sha, cfg)
-            state = "published"
-        except (ValueError, OSError, IndexError, subprocess.SubprocessError):
-            state = "pr_error"
-        with p.db:
-            p.db.execute(
-                "UPDATE edits SET state=?,detail=? WHERE id=? AND state='committed'",
-                (state, detail, key),
-            )
     return state
+
+
+def publication(p, key, confirmed=None):
+    """Prepare a preview, or publish exactly the preview approved at the terminal."""
+    from .review import verified
+
+    with p.db:
+        p.db.execute("BEGIN IMMEDIATE")
+        cfg = p.get("git", {})
+        check(cfg.get("mode") == "pr", "Включите режим PR")
+        path, _, _, sha = verified(p, key, cfg)
+        check(p.db.execute("SELECT state FROM edits WHERE id=?", (key,)).fetchone()
+              == ("committed",), "Повторная публикация запрещена")
+        check(remote(p) == cfg["repo"], "Изменён origin")
+        diff = git(p, "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                   cfg["base"], sha, "--", path).decode()
+        secret_check(diff)
+        branch = "teamwork/" + key
+        preview = {"repository":cfg["repo"],"target":cfg["branch"],"base":cfg["base"],
+                   "branch":branch,"commit":sha,"path":path,"revision":p.doc["revision"],
+                   "diff":diff}
+        if confirmed is None:
+            return preview
+        check(preview == confirmed, "Изменились параметры публикации")
+        # Reserve before network I/O. Never automatically retry a partial push.
+        p.db.execute("UPDATE edits SET state='pr_error' WHERE id=?", (key,))
+    url = publish(p, branch, sha, cfg)
+    with p.db:
+        p.db.execute("UPDATE edits SET state='published',detail=? WHERE id=? AND state='pr_error'",
+                     (url,key))
+    return url
 
 
 def release(p, key):

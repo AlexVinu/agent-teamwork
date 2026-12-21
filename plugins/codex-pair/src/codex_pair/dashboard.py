@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
-from . import changes, review
+from . import changes, invites, maintenance, review
 from .agents import PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
@@ -51,6 +51,10 @@ class Panel:
             self.hub.stop((self.agent.id, root))
         job = self.jobs.pop(root, None)
         if job and job.poll() is None:
+            if maintenance.stopping():
+                # Child workers close their endpoints and cancel model calls themselves.
+                job.wait()
+                return
             job.terminate()
             try:
                 job.wait(timeout=5)
@@ -127,7 +131,16 @@ class Panel:
             if "revision" in d:
                 check(d["revision"] == p.doc.get("revision"), "Состав команды изменился")
             result = None
-            if op == "quarantine":
+            if op == "issue_link":
+                result = invites.issue(p, d["minutes"])
+            elif op == "reply_link":
+                result = invites.respond(p, d["link"], d["owner"])
+            elif op == "cancel_link":
+                invites.revoke(p,d["link"])
+            elif op == "approve_link":
+                check(d.get("consent") is True, "Подтвердите приём")
+                invites.approve(p,d["link"],d["reply"],d["key"],d["name"],d["revision"])
+            elif op == "quarantine":
                 check(p.doc.get("owner") == p.code, "Только владелец")
                 self.stop(root)
                 p.quarantine(d["key"], d["enabled"], d["revision"])
@@ -181,12 +194,13 @@ class Panel:
                     not status(p)["worker"] and not self.running(root),
                     "Связь уже запущена",
                 )
+                maintenance.ready()
                 count = int(d["count"])
                 check(not count or p.provider != "gemini", "Gemini работает через MCP")
                 check(0 <= count <= 100, "Лимит 0–100")
                 if d.get("network") in ("local", "mixed"):
                     self.hub.start(self.agent, root, count, d.get("presence") == "yes",
-                                   mixed=d["network"] == "mixed")
+                                   mixed=d["network"] == "mixed", share_slot=d.get("share_slot") is True)
                 else:
                     check(d.get("network") == "internet", "Выберите способ связи")
                     self.jobs[root] = await asyncio.to_thread(
@@ -207,12 +221,15 @@ class Panel:
                                 if self.agent
                                 else []
                             ),
+                            *(["--local-settings", json.dumps(vars(self.agent.model))]
+                              if self.agent and self.agent.provider == "local" else []),
                             "--project",
                             root,
                             "run",
                             "--internet",
                             "--auto",
                             str(count),
+                            *(["--share-slot"] if d.get("share_slot") is True else []),
                             *(["--presence"] if d.get("presence") == "yes" else []),
                         ],
                         stdin=subprocess.DEVNULL,
@@ -248,6 +265,7 @@ class Panel:
                 "running": self.running(root),
                 "isolated": [key for key in p.team if p.isolated(key)],
                 "history": p.history(),
+                "current_tasks": p.current_tasks(),
                 "active_tasks": {
                     peer: count
                     for peer, count in p.db.execute(
@@ -260,6 +278,7 @@ class Panel:
                 "chat": p.timeline("message"),
                 "groups": p.progress(),
                 "invite": p.doc,
+                "active_link": invites.link(p),
                 "result": result,
                 "edits": edits,
             }
@@ -290,11 +309,17 @@ class Workspace:
             provider = d["provider"]
             check(provider in PROVIDERS, "Неизвестный агент")
             try:
-                agent = await Agent.connect(provider, self.base)
+                if provider == "local":
+                    agent = await Agent.connect(provider, self.base, settings=d.get("settings"))
+                else:
+                    agent = await Agent.connect(provider, self.base)
             except FileNotFoundError as e:
                 raise ValueError(
                     "Клиент не найден. Установите его и войдите в аккаунт."
                 ) from e
+            if provider == "local" and agent.id in self.panels:
+                check(self.panels[agent.id].agent.model == agent.model,
+                      "Чтобы изменить лимиты, перезапустите панель")
             if agent.id not in self.panels:
                 panel = Panel(agent.home, agent, self.hub)
                 legacy = agent.base / "folders.json"
@@ -439,6 +464,7 @@ def server(panel, token):
                 check(0 < size <= 1024 * 1024, "Размер запроса")
                 body = json.loads(self.rfile.read(size))
                 with panel.lock:
+                    maintenance.ready()
                     result = asyncio.run(panel.call(body))
                 self.respond(json.dumps(result).encode())
             except Exception as exc:  # noqa: BLE001
@@ -466,6 +492,9 @@ def launch():
         if not webbrowser.open(url):
             print(url)
         try:
-            srv.serve_forever()
+            srv.timeout = 0.3
+            while not maintenance.stopping():
+                srv.handle_request()
         finally:
-            panel.close()
+            with panel.lock:
+                panel.close()

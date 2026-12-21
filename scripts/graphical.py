@@ -116,6 +116,7 @@ def launch(install, scan, base):
 
     window = tk.Tk()
     window.title("Agent Teamwork · Установка")
+    window.minsize(540, 398)
     panel = ttk.Frame(window, padding=26)
     panel.pack(fill="both", expand=True)
     ttk.Label(panel, text="Agent Teamwork", font=("Helvetica", 22, "bold")).pack(
@@ -151,12 +152,13 @@ def launch(install, scan, base):
     busy = False
 
     def detect():
-        for key, found in scan().items():
+        available = scan()
+        for key, found in available.items():
             if not found:
                 choices[key].set(False)
             boxes[key].configure(state="normal" if found else "disabled")
         status.set(
-            "Недоступные клиенты отмечены серым. Перед обновлением закройте панель."
+            f"Найдено клиентов · {sum(available.values())} из {len(available)}. Недоступные отмечены серым. Перед обновлением закройте панель."
         )
 
     def work(names, make_link):

@@ -62,6 +62,8 @@ def exercise(window):
         controls = [w for w in widgets(window) if w.winfo_class() == "TButton"]
         if window.title() == "Agent Teamwork":
             buttons = {w.cget("text"): w for w in controls}
+            qr = tk.PhotoImage(master=window, data=desktop.invites.qr_png("teamwork://invite/demo"))
+            assert qr.width() == qr.height() > 100
             folders = next(w for w in widgets(window) if w.winfo_class() == "TCombobox")
             if not completed:
                 buttons["Codex"].invoke()

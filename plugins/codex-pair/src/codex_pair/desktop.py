@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import presets
-from .dashboard import Workspace
-from .directory import card, directory
+from . import __version__, invites, maintenance, presets
+from .dashboard import ENTRY, Workspace
+from .directory import card, hierarchy
 
 
 def route_label(state):
@@ -23,6 +25,8 @@ def route_label(state):
         "direct": "напрямую",
         "relay": "через ретранслятор",
     }.get(worker.get("last_path"))
+    if worker.get("reconnecting"):
+        return mode + " · восстановление сети"
     return mode + (f" · последний обмен {last}" if last else "")
 
 
@@ -63,7 +67,7 @@ def launch():
 
     window = tk.Tk()
     window.title("Agent Teamwork")
-    window.geometry("960x620")
+    window.geometry("1120x665")
     window.minsize(800, 500)
     workspace = Workspace()
     executor = ThreadPoolExecutor(max_workers=1)
@@ -123,6 +127,8 @@ def launch():
                 return
             if op in ("connect", "open"):
                 search.set("")
+                presence.set(False)
+                share_slot.set(False)
             if op == "connect":
                 state = None
                 agent = result["id"]
@@ -136,6 +142,10 @@ def launch():
                 folders.set(state["project"])
                 notice.set("Проект · " + state["project"])
             render()
+            if op in ("issue_link", "reply_link"):
+                show_link(state["result"])
+            elif op == "approve_link":
+                notice.set("Участник добавлен. Передайте ему обновлённый JSON состава.")
             if op in ("read", "review"):
                 content = state["result"]
                 preview = tk.Toplevel(window)
@@ -195,10 +205,19 @@ def launch():
 
     def render_agents(*_):
         selected = team.selection()
+        scroll = team.yview()[0]
+        collapsed = {k for k in (state or {}).get("team", {})
+                     if team.exists(k) and team.get_children(k) and not team.item(k, "open")}
         team.delete(*team.get_children())
         if state:
-            for key, values in directory(state, search.get()):
-                team.insert("", "end", iid=key, values=values)
+            roles = {"owner": "Владелец", "lead": "Координатор", "worker": "Исполнитель",
+                     "observer": "Наблюдатель"}
+            for parent, key, values in hierarchy(state, search.get()):
+                name, _, role, _, areas, contact, count = values
+                current = state.get("current_tasks", {}).get(key, "—")
+                team.insert(parent, "end", iid=key, text=name, open=key not in collapsed,
+                            values=(roles.get(role,role), areas or "—", contact, count, current))
+        team.yview_moveto(scroll)
         if selected and team.exists(selected[0]):
             team.selection_set(selected[0])
 
@@ -236,6 +255,9 @@ def launch():
             if external
             else "Отключено"
         )
+        totals = (state or {}).get("active_tasks", {})
+        usage = (state or {}).get("auto_usage", {}).get("used",0)
+        stats.set(f"В команде · {len(state['team'])}     Активных задач · {sum(totals.values())}     Автопопыток за сутки · {usage}" if state else "")
         stop.configure(state="normal" if running else "disabled")
         for button in starts:
             button.configure(
@@ -295,6 +317,36 @@ def launch():
         button(
             header, provider.title(), lambda p=provider: request("connect", provider=p)
         )
+    def connect_model():
+        dialog = tk.Toplevel(window)
+        dialog.title("Модель на этом устройстве")
+        dialog.transient(window)
+        dialog.grab_set()
+        ttk.Label(dialog, text="Только 127.0.0.1 · без файлов и инструментов").pack(padx=16,pady=8)
+        entries = {}
+        for key, label, default in [
+            ("model", "Модель из /v1/models", ""),
+            ("port", "Порт", "11434"),
+            ("context", "Максимум байт на входе", "16384"),
+            ("timeout", "Время ответа в секундах", "120")
+        ]:
+            ttk.Label(dialog, text=label).pack(anchor="w",padx=16)
+            field = ttk.Entry(dialog,width=36)
+            field.insert(0,default)
+            field.pack(padx=16,pady=4)
+            entries[key]=field
+        def submit():
+            try:
+                settings={k:v.get() if k=="model" else int(v.get()) for k,v in entries.items()}
+            except ValueError:
+                messagebox.showerror("Настройки", "Введите целые числа", parent=dialog)
+                return
+            dialog.destroy()
+            request("connect", provider="local", settings=settings)
+        ttk.Button(dialog,text="Проверить и подключить",command=submit).pack(pady=12)
+        entries["model"].focus_set()
+
+    button(header,"Локальная",connect_model)
     identity = tk.StringVar(value="Выберите профиль")
     ttk.Label(header, textvariable=identity).pack(side="right")
     bar = row()
@@ -309,9 +361,38 @@ def launch():
     button(bar, "Я участник", lambda: choose("member"))
     network = row()
     connection = tk.StringVar()
-    ttk.Label(window, textvariable=connection).pack(anchor="w", padx=22)
+    info = row()
+    stats = tk.StringVar()
+    ttk.Label(info, textvariable=connection).pack(side="left")
+    ttk.Label(info, textvariable=stats).pack(side="right")
+    presence = tk.BooleanVar(value=False)
+    share_slot = tk.BooleanVar(value=False)
+    options = ttk.Frame(window)
+    options.pack(fill="x",padx=18)
+    ttk.Checkbutton(options,text="Проверять доступность и маршрут",variable=presence,
+                    command=lambda:share_slot.set(False) if not presence.get() else None).pack(side="left")
+    ttk.Checkbutton(options,text="Сообщать о свободном месте для автоответа",variable=share_slot,
+                    command=lambda:presence.set(True) if share_slot.get() else None).pack(side="left")
+
+    def start_network(kind):
+        if not state or busy:
+            return
+        count = 0
+        senders = [state["team"][key]["name"] for key in state["policy"]["auto"]
+                   if key in state["team"]]
+        if senders and state.get("provider") != "gemini":
+            count = simpledialog.askinteger(
+                "Лимит на запуск",
+                "Разрешены автоответы для " + ", ".join(senders) +
+                "\nКаждая попытка расходует ресурсы модели. Введите 0 для связи без автоответов.",
+                minvalue=0, maxvalue=100, initialvalue=0, parent=window)
+            if count is None:
+                return
+        request("start", network=kind, count=count, presence="yes" if presence.get() else "no",
+                share_slot=bool(count and presence.get() and share_slot.get()))
+
     starts = [
-        button(network, label, lambda n=kind: request("start", network=n, count=0))
+        button(network, label, lambda n=kind: start_network(n))
         for label, kind in [
             ("Локально", "local"),
             ("Локально + интернет", "mixed"),
@@ -323,9 +404,18 @@ def launch():
     button(network, "Остановить все связи", lambda: request("stop_all"))
 
     notice = tk.StringVar(value="Выберите профиль")
-    ttk.Label(window, textvariable=notice, wraplength=750).pack(
-        side="bottom", anchor="w", padx=20, pady=10
-    )
+    footer = ttk.Frame(window)
+    footer.pack(side="bottom",fill="x",padx=20,pady=8)
+    ttk.Label(footer,textvariable=notice,wraplength=730).pack(side="left")
+    def select_update():
+        try:
+            subprocess.Popen([sys.executable, "-IB", "-X", "utf8", ENTRY, "update-window"],
+                             stdin=subprocess.DEVNULL)
+        except OSError as exc:
+            messagebox.showerror("Обновление",str(exc),parent=window)
+
+    ttk.Button(footer,text="Обновить плагин…",command=select_update).pack(side="right")
+    ttk.Label(footer,text=__version__).pack(side="right",padx=10)
     tabs = ttk.Notebook(window)
     tabs.pack(fill="both", expand=True, padx=18, pady=10)
     roster = ttk.Frame(tabs)
@@ -351,6 +441,77 @@ def launch():
         window.clipboard_clear()
         window.clipboard_append(value)
         notice.set("Скопировано в буфер обмена")
+
+    def show_link(value):
+        import time
+
+        popup = tk.Toplevel(window)
+        popup.transient(window)
+        popup.grab_set()
+        is_invite = value.startswith(invites.PREFIX)
+        popup.title("Приглашение" if is_invite else "Заявка участника")
+        if is_invite:
+            expiry = time.strftime("%d.%m %H:%M",time.localtime(int(value.rsplit("/",1)[1])))
+            hint = f"Одна заявка до {expiry}. Передайте ключ владельца отдельно."
+        else:
+            hint = "Верните заявку владельцу. Передайте свой открытый ключ отдельно."
+        ttk.Label(popup,text=hint,wraplength=390).pack(padx=18,pady=12)
+        try:
+            image = tk.PhotoImage(data=invites.qr_png(value))
+            label = ttk.Label(popup,image=image)
+            label.image = image
+            label.pack()
+        except ImportError:
+            ttk.Label(popup,text="Для QR обновите комплект с Python").pack()
+        ttk.Button(popup,text="Копировать",command=lambda:copy(value)).pack(pady=8)
+        if not is_invite:
+            return
+
+        def approve():
+            reply = simpledialog.askstring("Заявка","Вставьте teamwork://request/…", parent=popup)
+            if not reply:
+                return
+            key = simpledialog.askstring("Сверка","Открытый ключ участника из другого канала",parent=popup)
+            if not key:
+                return
+            name = simpledialog.askstring("Участник","Имя исполнителя (a–z, 0–9, _ и -)",parent=popup)
+            if name and messagebox.askyesno("Подтверждение",
+                f"{state['project']}\n{key.strip()}\nДобавить {name} как worker без ограничения областей под руководством владельца? Ссылка будет погашена.",
+                parent=popup,default="no"):
+                popup.destroy()
+                request("approve_link",link=value,reply=reply.strip(),key=key.strip(),
+                        name=name.strip(),revision=state["revision"],consent=True)
+
+        def cancel():
+            popup.destroy()
+            request("cancel_link",link=value)
+
+        ttk.Button(popup,text="Принять заявку…",command=approve).pack(pady=4)
+        ttk.Button(popup,text="Отозвать ссылку",command=cancel).pack(pady=6)
+
+    def invitation():
+        import time
+
+        if busy or not state:
+            return
+        if state["invite"].get("owner") == state["public_id"]:
+            active = state.get("active_link")
+            if active and int(active.rsplit("/",1)[1]) > time.time():
+                show_link(active)
+                return
+            minutes = simpledialog.askinteger("Одноразовое приглашение",
+                "Срок в минутах. Изменение состава погасит ссылку.",
+                initialvalue=30,minvalue=1,maxvalue=1440)
+            if minutes:
+                request("issue_link",minutes=minutes,revision=state["revision"])
+        elif not state["revision"]:
+            link = simpledialog.askstring("Вступление","Вставьте teamwork://invite/…")
+            if link:
+                owner = simpledialog.askstring("Сверка","Ключ владельца из другого канала")
+                if owner:
+                    request("reply_link",link=link.strip(),owner=owner.strip())
+        else:
+            notice.set("Приглашения создаёт владелец проекта")
 
     def join():
         if busy:
@@ -547,16 +708,40 @@ def launch():
                 anchor="w", padx=12
             )
 
+        auto = tk.BooleanVar(value=False)
+        if state.get("provider") != "gemini":
+            ttk.Checkbutton(popup, text="Разрешить автоответы выбранным участникам",
+                            variable=auto).pack(anchor="w", padx=12)
+        daily = tk.StringVar(value=str(state["policy"].get("daily") if state["policy"].get("daily") is not None else 10))
+        if state.get("provider") != "gemini":
+            ttk.Label(popup, text="Попыток за 24 часа для проекта (0–10000)").pack(anchor="w",padx=12)
+            ttk.Entry(popup, textvariable=daily).pack(anchor="w",padx=12)
+
         def save():
             names = [peers.get(i) for i in peers.curselection()]
             types = [k for k, v in flags.items() if v.get()]
+            policy = text_policy(state, names, types)
+            summary = "Автоответы отключены"
+            if auto.get():
+                if not names or not {"task","answer"} <= set(types):
+                    messagebox.showerror("Права","Выберите участников, задания и ответы",parent=popup)
+                    return
+                try:
+                    limit = int(daily.get())
+                    if not 0 <= limit <= 10000:
+                        raise ValueError
+                except ValueError:
+                    messagebox.showerror("Права","Нужно число от 0 до 10000",parent=popup)
+                    return
+                policy.update(auto=names,daily=limit)
+                summary = f"Автоответы выбранным участникам · до {limit} попыток за 24 часа"
             if messagebox.askyesno(
                 "Изменить права",
-                f"{state['project']}\nУчастники · {', '.join(names) or 'никто'}\nТипы · {', '.join(types) or 'нет'}\nОтключить передачу и приём файлов, автоответы и переназначение. Отменить ожидающие отправки?",
+                f"{state['project']}\nУчастники · {', '.join(names) or 'никто'}\nТипы · {', '.join(types) or 'нет'}\n{summary}\nОтключить передачу и приём файлов и переназначение. Отменить ожидающие отправки?",
                 parent=popup,
             ):
                 popup.destroy()
-                request("policy", **text_policy(state, names, types))
+                request("policy", **policy)
 
         ttk.Button(popup, text="Применить…", command=save).pack(pady=12)
 
@@ -565,6 +750,7 @@ def launch():
     project_actions = [
         button(actions, "Мой пресет", preset),
         button(actions, "Мой ключ", lambda: copy(state["public_id"])),
+        button(actions, "QR / ссылка", invitation),
         button(actions, "Файл…", join),
         button(actions, "Вставить JSON", paste_invite),
         button(actions, "Права", permissions),
@@ -587,24 +773,20 @@ def launch():
     )
     button(filters, "Сбросить", lambda: search.set(""))
     button(filters, "Карточка", show_card)
-    columns = (
-        "Участник",
-        "Проект",
-        "Роль",
-        "Руководитель",
-        "Области",
-        "Контакт",
-        "Задач",
-    )
-    team = ttk.Treeview(roster, columns=columns, show="headings", selectmode="browse")
+    columns = ("Роль", "Области", "Контакт", "Задач", "Текущая задача")
+    ttk.Style(window).configure("Roster.Treeview",rowheight=30)
+    team = ttk.Treeview(roster, columns=columns, show="tree headings", selectmode="browse",
+                        style="Roster.Treeview")
+    team.heading("#0",text="Участник",anchor="w")
+    team.column("#0",width=175,minwidth=110)
     team.bind("<Double-1>", lambda event: show_card())
     search.trace_add("write", render_agents)
     scrollbar = ttk.Scrollbar(roster, command=team.yview)
     scrollbar.pack(side="right", fill="y")
     team.configure(yscrollcommand=scrollbar.set)
-    for col in columns:
-        team.heading(col, text=col)
-        team.column(col, width=65 if col in ("Проект", "Задач") else 125)
+    for col,width in zip(columns,(135,110,145,60,280),strict=True):
+        team.heading(col, text=col,anchor="w")
+        team.column(col, width=width, minwidth=55)
     team.pack(fill="both", expand=True)
 
     def compose(op):
@@ -708,6 +890,13 @@ def launch():
 
     render()
     window.after(10000, refresh)
+    def check_update():
+        if maintenance.stopping():
+            window.destroy()
+        else:
+            window.after(300, check_update)
+
+    window.after(300, check_update)
     window.protocol("WM_DELETE_WINDOW", close)
     try:
         window.mainloop()

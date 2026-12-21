@@ -11,8 +11,9 @@ from pathlib import Path
 
 from . import account
 from .files import check, project_dir
+from .inference import Model
 
-PROVIDERS = ("codex", "claude", "gemini")
+PROVIDERS = ("codex", "claude", "gemini", "local")
 
 
 async def claude_cli(args, prompt=None):
@@ -38,7 +39,7 @@ async def claude_cli(args, prompt=None):
 
 
 async def login(provider):
-    check(provider in PROVIDERS, "Неизвестная платформа")
+    check(provider in PROVIDERS and provider != "local", "Неизвестная платформа")
     if provider == "codex":
         return await account.codex_login()
     if provider == "claude":
@@ -66,6 +67,7 @@ def binding(provider, email, secret):
 
 class Agent:
     def __init__(self, provider, email, base):
+        self.model = None
         self.provider = provider
         self._email = email
         self.base = base
@@ -88,7 +90,14 @@ class Agent:
         self.home = base / "agents" / self.id
 
     @classmethod
-    async def connect(cls, provider, base=None):
+    async def connect(cls, provider, base=None, *, settings=None):
+        if provider == "local":
+            check(isinstance(settings,dict) and "model" in settings, "Выберите локальную модель")
+            model = Model(**settings)
+            await model.probe()
+            agent = cls(provider, model.identity, base or Path.home() / ".local/share/codex-teamwork")
+            agent.model = model
+            return agent
         return cls(
             provider,
             await login(provider),
@@ -96,6 +105,8 @@ class Agent:
         )
 
     async def identity(self, secret):
+        if self.model:
+            return binding(self.provider, self.model.identity, secret)
         current = await login(self.provider)
         check(current == self._email, "Сменился аккаунт агента")
         return binding(self.provider, current, secret)
@@ -120,6 +131,8 @@ class Agent:
         )
 
     async def solve(self, task):
+        if self.model:
+            return await self.model.solve(task, self.base)
         if self.provider == "codex":
             return await account.solve(task)
         check(self.provider == "claude", "Для Gemini используйте ответы через MCP")

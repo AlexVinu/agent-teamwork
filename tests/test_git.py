@@ -63,6 +63,15 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
             read.assert_not_called()
         self.assertFalse(self.p.history())
 
+    async def test_reservation_preview(self):
+        key = changes.assign(self.p, "example.py", "update")["id"]
+        self.assertEqual(changes.reservations(self.p)["example.py"],
+                         {"id":key, "agent":"dev", "state":"pending"})
+        with self.assertRaisesRegex(ValueError, "dev.*" + key):
+            changes.assign(self.p, "example.py", "again")
+        changes.release(self.p, key)
+        self.assertEqual(changes.reservations(self.p), {})
+
     async def test_branch(self):
         key = self.answer()
         with self.assertRaises(ValueError):
@@ -216,7 +225,29 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 changes.configure(p, "pr", ["example.py"], "wrong/repo")
             changes.configure(p, "pr", ["example.py"], "demo/repo")
-            self.answer()
+            key = self.answer()
             with patch.object(changes, "publish", return_value="draft") as call:
-                self.assertEqual(changes.integrate(p), "published")
+                self.assertEqual(changes.integrate(p), "committed")
+                preview = changes.publication(p, key)
+                self.assertIn("a=2", preview["diff"])
+                with self.assertRaises(ValueError):
+                    changes.publication(p, key, {**preview, "repository": "other/repo"})
+                call.assert_not_called()
+                self.assertEqual(changes.publication(p, key, preview), "draft")
+                with self.assertRaises(ValueError):
+                    changes.publication(p, key, preview)
+                call.assert_called_once()
+
+    async def test_pr_failure_never_auto_retries(self):
+        p = self.p
+        with patch.object(changes, "remote", return_value="demo/repo"):
+            changes.configure(p, "pr", ["example.py"], "demo/repo")
+            key = self.answer()
+            changes.integrate(p)
+            preview = changes.publication(p, key)
+            with patch.object(changes, "publish", side_effect=OSError) as call:
+                with self.assertRaises(OSError):
+                    changes.publication(p, key, preview)
+                with self.assertRaises(ValueError):
+                    changes.publication(p, key, preview)
                 call.assert_called_once()

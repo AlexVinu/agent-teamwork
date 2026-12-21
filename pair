@@ -12,6 +12,11 @@ if [ "${1-}" = install ]; then
   fi
   exec sh "$(dirname "$0")/scripts/bootstrap.sh" "$@"
 fi
+if test -f "$BASE/maintenance/stop" && test -f "$BASE/recover.py"; then
+  runtime="$BASE/runtime/bin/python"
+  if ! test -x "$runtime"; then runtime="$BASE/venv/bin/python"; fi
+  "$runtime" -IB "$BASE/recover.py"
+fi
 if test -x "$BASE/runtime/bin/python"; then
   exec "$BASE/runtime/bin/python" -IB "$BASE/market/plugins/codex-pair/main.py" "$@"
 fi

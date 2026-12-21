@@ -9,7 +9,14 @@ def contact(state, key):
         return "Карантин"
     if peers is not None and key not in peers:
         return "Запрещён"
-    return "Разрешён" if state["policy"]["types"] else "Нет обмена"
+    if not state["policy"]["types"]:
+        return "Нет обмена"
+    worker = state.get("worker") or {}
+    info = worker.get("contacts", {}).get(key, {})
+    path = info.get("path")
+    return {"direct": "Напрямую", "local": "Локально", "relay": "Ретранслятор"}.get(
+        path, "Разрешён"
+    ) + (" · свободен" if info.get("slot") else "")
 
 
 def directory(state, query=""):
@@ -73,3 +80,20 @@ def card(state, key):
             ]
         )
     return "\n".join(lines)
+
+
+def hierarchy(state, query=""):
+    """Emit the matching forest parent first, including unassigned contributors."""
+    rows = dict(directory(state, query))
+    children = {}
+    for key in rows:
+        parent = state["team"][key]["manager"]
+        children.setdefault(parent if parent in rows else "", []).append(key)
+    owner = state["invite"].get("owner")
+    for group in children.values():
+        group.sort(key=lambda k: (k != owner, rows[k][0]), reverse=True)
+    pending = [("", k) for k in children.get("", [])]
+    while pending:
+        parent, key = pending.pop()
+        yield parent, key, rows[key]
+        pending.extend((key, child) for child in children.get(key, []))

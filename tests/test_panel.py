@@ -36,6 +36,51 @@ class PanelTests(unittest.TestCase):
         path.mkdir(exist_ok=True)
         return asyncio.run(self.panel.call(dict(op=op, root=str(path), **kwargs)))
 
+    def test_one_time_qr_invitation(self):
+        from codex_pair.invites import qr_png
+
+        owner = self.call("open", mode="owner", name="first")
+        new = self.call("open", "work", mode="member")
+        link = self.call("issue_link", minutes=10)["result"]
+        self.assertTrue(qr_png(link).startswith(b"iVBOR"))
+        with self.assertRaises(ValueError):
+            self.call("reply_link", "work", link=link, owner=new["public_id"])
+        reply = self.call("reply_link", "work", link=link, owner=owner["public_id"])["result"]
+        fields = {"link":link, "reply":reply, "name":"second", "key":new["public_id"],
+                  "revision":owner["revision"], "consent":True}
+        for change in ({"consent":False},{"reply":reply[:-1]+("0" if reply[-1]!="0" else "1")},
+                       {"key":owner["public_id"]},{"name":"first"}):
+            with self.assertRaises(ValueError):
+                self.call("approve_link", **{**fields, **change})
+        self.assertEqual(self.call("status")["active_link"], link)
+        result = self.call("approve_link", **fields)
+        self.assertIsNone(result["active_link"])
+        self.assertEqual(result["team"][new["public_id"]]["role"], "worker")
+        with self.assertRaises(ValueError):
+            self.call("approve_link", **{**fields, "revision":result["revision"]})
+        preview = self.call("preview_join","work",invite=json.dumps(result["invite"]),
+                            owner=owner["public_id"])
+        joined = self.call("join","work",token=preview["token"],consent=True)
+        self.assertEqual(joined["team"],result["team"])
+        with self.assertRaises(ValueError):
+            self.call("issue_link","work",minutes=10)
+
+    def test_invite_expiry_and_revocation(self):
+        owner = self.call("open", mode="owner", name="first")
+        new = self.call("open","work",mode="member")
+        link = self.call("issue_link",minutes=1)["result"]
+        reply = self.call("reply_link","work",link=link,owner=owner["public_id"])["result"]
+        fields = {"link":link,"reply":reply,"name":"second","key":new["public_id"],
+                  "revision":owner["revision"],"consent":True}
+        with patch("codex_pair.invites.time.time", return_value=int(link.rsplit("/",1)[1])), self.assertRaises(ValueError):
+            self.call("approve_link",**fields)
+        self.call("cancel_link",link=link)
+        with self.assertRaises(ValueError):
+            self.call("approve_link",**fields)
+        new_link = self.call("issue_link",minutes=10)["result"]
+        with self.assertRaises(ValueError):
+            self.call("approve_link",**{**fields,"link":new_link})
+
     def test_project_controls(self):
         a = self.call("open", mode="owner", name="alice")
         b = self.call("open", "work", mode="member")
@@ -50,7 +95,7 @@ class PanelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Состав команды изменился"):
             self.call("send", args={"text": "old roster", "to": "*"}, revision=a["revision"])
         self.assertNotIn("secret", json.dumps(c))
-        fields = dict(invite=json.dumps(c["invite"]), owner=a["public_id"])
+        fields = {"invite": json.dumps(c["invite"]), "owner": a["public_id"]}
         with self.assertRaises(ValueError):
             self.call("join", "work", **fields)
         preview = self.call("preview_join", "work", **fields)
@@ -142,6 +187,16 @@ class PanelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 request("status", agent=first)
             self.assertEqual(request("connect", provider="codex")["folders"], [])
+
+    def test_preset_import_restricts_fields_and_secrets(self):
+        from codex_pair.presets import parse_preset
+
+        fields = {"role":"Design", "status":"Ready", "skills":["Review"], "instructions":"Hello"}
+        self.assertEqual(parse_preset(json.dumps(fields)),fields)
+        for extra in ({"auto":["agent"]},{"version":2},{"instructions":"sk-"+"a"*32},
+                      {"skills":["test","TEST"]},{"instructions":"a"*9000}):
+            with self.assertRaises(ValueError):
+                parse_preset(json.dumps({**fields, **extra}))
 
     def test_local_preset_revisions_and_isolation(self):
         from codex_pair.presets import drafts, validate
@@ -304,8 +359,8 @@ class DesktopTests(unittest.TestCase):
 
         state = {
             "team": {
-                "a": dict(name="Ann", manager=None, areas=[], role="owner"),
-                "b": dict(name="Ben", manager="a", areas=["api"], role="worker"),
+                "a": {"name": "Ann", "manager": None, "areas": [], "role": "owner"},
+                "b": {"name": "Ben", "manager": "a", "areas": ["api"], "role": "worker"},
             },
             "active_tasks": {"b": 2},
         }
@@ -320,14 +375,28 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual([k for k,_ in directory(state, "API ben")], ["b"])
         self.assertIn("yes.txt", card(state,"b"))
         self.assertNotIn("no.txt", card(state,"b"))
+        state["worker"] = {"contacts": {"b": {"path": "relay"}}}
+        self.assertIn("Ретранслятор", card(state, "b"))
         state["isolated"]=["b"]
         self.assertNotIn("yes.txt", card(state,"b"))
-        self.assertEqual(list(directory(state,"Карантин"))[0][1][2], "worker")
+        self.assertEqual(next(iter(directory(state,"Карантин")))[1][2], "worker")
+
+    def test_hierarchy_search_keeps_orphaned_matches(self):
+        from codex_pair.directory import hierarchy
+
+        state = {"public_id":"a","invite":{"owner":"a"},"active_tasks":{},
+                 "isolated":[],"policy":{"types":["task"]},"team":{
+                 key: {"name":key,"role":"lead","areas":[],"manager":parent}
+                 for key,parent in [("third","second"),("second","a"),("a",None)]}}
+        self.assertEqual([(parent,k) for parent,k,_ in hierarchy(state)],
+                         [("","a"),("a","second"),("second","third")])
+        self.assertEqual([(parent,k) for parent,k,_ in hierarchy(state,"third")],
+                         [("","third")])
 
     def test_chat_uses_only_group_messages(self):
         from codex_pair.desktop import messages
 
-        row = dict(id="1", peer="Ann", side="in", status="received", text="a\nb")
+        row = {"id": "1", "peer": "Ann", "side": "in", "status": "received", "text": "a\nb"}
         state = {"chat": [row], "history": [dict(row, id="2", text="private")]}
         self.assertEqual(list(messages(state, "chat")), [
             ("1", ("← Ann", "message", "received", "a b"))

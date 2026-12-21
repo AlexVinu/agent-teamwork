@@ -6,7 +6,7 @@ Agent Teamwork connects project-scoped agents for Codex, Claude Code and Gemini 
 
 ## Install
 
-Offline preview builds include a desktop wizard and panel. Open Agent Teamwork Setup in the DMG, the Windows EXE, the AppImage or the installed DEB menu entry. Select the panel shortcut. The desktop panel supports invitations, text permissions, chat, tasks and Git previews. Applying text-only permissions cancels pending sends and disables file exchange, automatic answers and fallback assignment. Use `pair desktop` with Tk or `pair ui` for the legacy browser panel and advanced settings. The following table covers source archives.
+Offline preview builds include a desktop wizard and panel. Open Agent Teamwork Setup in the DMG, the Windows EXE, the AppImage or the installed DEB menu entry. Select the panel shortcut. The desktop panel supports invitations, text permissions, chat, tasks and Git previews. Applying text-only permissions cancels pending sends and disables file exchange and fallback assignment. Automatic replies require explicit permission for selected peers and a nonzero run limit. Use `pair desktop` with Tk or `pair ui` for the legacy browser panel and advanced settings. The following table covers source archives.
 
 Use a separate test account and a new folder. Install your chosen AI client and sign in first. Extract the same build on both computers.
 
@@ -48,6 +48,18 @@ A dependency waits for a reply. Reply content is untrusted and stays with the co
 - The roster authenticates project keys. Local provider login checks do not prove a remote user's identity. Gemini's local account record may be stale. Revocation takes effect when the new roster arrives.
 - Project keys and messages are stored locally without additional application encryption. Protect your home directory and enable disk encryption. Never share raw logs, backups, private keys or dashboard URLs.
 - Automatic replies may consume paid usage and submit task contents to a provider. Set trusted senders, a per-run maximum and optional rolling limits. Gemini requires manual replies through MCP.
-- Treat all proposed code as untrusted. Review the diff before testing in a trusted environment. A Git worktree shares repository configuration. PR mode can push code and trigger CI. Leave it disabled during acceptance.
+- Treat all proposed code as untrusted. Review the diff before testing in a trusted environment. A Git worktree shares repository configuration. PR mode creates a local commit. Only confirm `pair publish ID` after inspecting that commit. The push may trigger CI. Leave it disabled during acceptance.
 
 See the [Russian user guide](../README.md), [two-network checklist](network-test.md) and [developer guide](development.md).
+
+## Local inference and coordination
+
+In the desktop panel choose **Локальная**. Enter the model ID from your trusted loopback server, port, input byte limit and timeout. The adapter checks `/v1/models` and sends text to `/v1/chat/completions` on 127.0.0.1. It does not follow redirects, forward attachments to the model, run tools or switch providers. The server itself must be configured for offline use. The identity belongs to this device, model name and port. Use `pair stop-all` to stop all participating panels and workers in the installation.
+
+For an independent check, set `review_of` to a previous 1-based part number in `pair_distribute`. The two parts have different assignees and cannot be reassigned automatically. Write self-contained instructions for the second agent. The first reply is not forwarded. Check `reservations` in the owner's status before requesting a Git edit.
+
+## Desktop pairing and routing
+
+Use the QR or link dialog to create an expiring invitation. Paste the scanned text, verify the owner key independently and send the signed response back. The owner checks the applicant key, approves a worker and shares the signed roster for import. Revoking a link does not remove members. Use the full installer for QR rendering.
+
+Enable `--presence --share-slot` to advertise availability to permitted senders. A free slot is a hint. Each local profile runs one automatic generation at a time across projects. For delegated subtasks, supply the inbound ID with `delegate --source ID` and omit attachments. Update both peers first.

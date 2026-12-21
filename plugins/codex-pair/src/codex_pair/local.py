@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 
+from . import maintenance
 from .files import check
 from .link import Link
 from .native import status_io, worker_lock
@@ -13,13 +14,14 @@ from .store import Project
 
 
 class LocalLink(Link):
-    def __init__(self, project, count, hub):
-        super().__init__(project, count)
+    def __init__(self, project, count, hub, share_slot=False):
+        super().__init__(project, count, share_slot=share_slot)
         self.network = "local"
         self.hub = hub
         self.routes = hub.links
 
     async def start(self, *, presence=False, mixed=False):
+        maintenance.ready()
         await self.verify()
         check(self.p.code in self.p.team, "Нужно приглашение")
         check(self.p.code not in self.hub.links, "Агент уже подключён")
@@ -76,7 +78,7 @@ class LocalLink(Link):
             return False
 
     async def deliver(self, peer, item):
-        if self.endpoint and self.network_peer(peer):
+        if self.mixed and self.network_peer(peer):
             self.synchronize()
             return await super().deliver(peer, item)
         # A stopped local peer stays local until this panel exits.
@@ -108,6 +110,8 @@ class LocalLink(Link):
             link.last = "local"
             if link.can_probe(other):
                 link.contacts[other] = {"timestamp": time.time(), "path": "local"}
+        if item is None and dest.offers_slot(sender):
+            self.contacts[peer]["slot"] = True
 
     async def serve(self):
         try:
@@ -125,7 +129,7 @@ class LocalLink(Link):
         finally:
             self.hub.links.pop(self.p.code, None)
             try:
-                if self.endpoint:
+                if self.mixed:
                     await self.close()
                 else:
                     status_io((self.p.state / "status.json").unlink, missing_ok=True)
@@ -141,18 +145,18 @@ class LocalHub:
         self.loop = None
         self.tasks = {}
 
-    def start(self, agent, root, count, presence, mixed=False):
+    def start(self, agent, root, count, presence, mixed=False, share_slot=False):
         if self.loop is None:
             self.loop = asyncio.new_event_loop()
             self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
             self.thread.start()
         return asyncio.run_coroutine_threadsafe(
-            self._start(agent, root, count, presence, mixed), self.loop
+            self._start(agent, root, count, presence, mixed, share_slot), self.loop
         ).result()
 
-    async def _start(self, agent, root, count, presence, mixed):
+    async def _start(self, agent, root, count, presence, mixed, share_slot=False):
         project = Project(root, agent=agent)
-        link = LocalLink(project, count, self)
+        link = LocalLink(project, count, self, share_slot)
         try:
             await link.start(presence=presence, mixed=mixed)
         except BaseException:

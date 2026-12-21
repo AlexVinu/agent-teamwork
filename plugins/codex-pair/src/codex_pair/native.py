@@ -76,3 +76,32 @@ def status_io(operation, *args, **kwargs):
             if os.name != "nt" or attempt == 5:
                 raise
             time.sleep(0.005 * (2**attempt))
+
+
+def recover(base):
+    """Stable launcher helper. Called under the installation gate, even without main.py."""
+    import tempfile
+
+    marker = base / "maintenance/stop"
+    pending = base / "pending-plugin"
+    plugin = base / "market/plugins/codex-pair"
+    if not marker.exists() and not pending.exists():
+        return
+    if pending.exists():
+        if pending.is_symlink() or not (pending / "main.py").is_file():
+            raise ValueError("Повреждена резервная копия плагина")
+        if plugin.exists():
+            failed = tempfile.mkdtemp(prefix="unverified-", dir=base)
+            plugin.rename(os.path.join(failed, "codex-pair"))
+        pending.rename(plugin)
+    if not (plugin / "main.py").is_file():
+        raise ValueError("Восстановите установку из полного комплекта")
+    marker.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    from pathlib import Path
+
+    base = Path(__file__).resolve().parent
+    with worker_lock(base / "maintenance"):
+        recover(base)

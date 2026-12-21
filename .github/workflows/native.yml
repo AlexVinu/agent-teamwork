@@ -130,3 +130,33 @@ jobs:
           grep -F 'agent-teamwork (' <<< "$inventory"
           grep -F 'Enabled (User): true' <<< "$inventory"
           grep -F 'agent_teamwork' <<< "$inventory"
+      - name: Collect verified installers for manual review
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import hashlib, os, shutil
+          from pathlib import Path
+          system = os.environ["RUNNER_OS"]
+          extensions = {"Linux": [".deb", ".AppImage"], "Windows": [".exe"], "macOS": [".dmg"]}
+          source = Path(".work" if system == "macOS" else ".work/packages")
+          dest = Path(".work/review")
+          dest.mkdir()
+          with (dest / "SHA256SUMS").open("w", encoding="ascii", newline="\n") as sums:
+              for ext in extensions[system]:
+                  package, = source.glob("*" + ext)
+                  if not package.stat().st_size or package.is_symlink():
+                      raise ValueError(package)
+                  target = dest / ("Agent-Teamwork-${{ matrix.os }}" + ext)
+                  shutil.copyfile(package, target)
+                  with target.open("rb") as stream:
+                      print(hashlib.file_digest(stream, "sha256").hexdigest(), target.name, sep="  ", file=sums)
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: Agent-Teamwork-${{ matrix.os }}
+          path: .work/review/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

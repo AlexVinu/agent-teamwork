@@ -5,15 +5,17 @@ import ipaddress
 import json
 import sqlite3
 import time
+from contextlib import nullcontext
 
 import iroh
 
-from . import account
+from . import account, maintenance
 from .files import MAX_WIRE, check
 from .native import status_io, worker_lock
 
 PING = b'{"kind":"presence"}'
 PONG = b"available"
+SLOT = b"available:slot"
 ALPN = b"codex-teamwork/2"
 
 
@@ -37,10 +39,13 @@ def address(value):
 
 
 class Link:
-    def __init__(self, project, auto=0):
+    def __init__(self, project, auto=0, *, share_slot=False):
+        self.share_slot = share_slot
         self.p = project
         self.left = auto
         self.endpoint = None
+        self.reconnecting = False
+        self.closing = False
         self.remote = None
         self.active = set()
         self.network = None
@@ -62,7 +67,7 @@ class Link:
         )
         await self.verify()
         check(self.p.code in self.p.team, "Нужно приглашение")
-        self.lock = worker_lock(self.p.state)
+        maintenance.ready()
         self.network = "internet" if internet else "direct"
         self.presence = presence
         self.routes = routes or {}
@@ -75,11 +80,26 @@ class Link:
                 bind_addr=address(listen),
                 relay_mode=iroh.RelayMode.disabled(),
             )
-        self.endpoint = await iroh.Endpoint.bind(iroh.EndpointOptions(**opts))
-        with self.p.db:
-            self.p.db.execute(
-                "UPDATE q SET status='interrupted' WHERE status='running'"
-            )
+        self.options = opts
+        self.lock = worker_lock(self.p.state)
+        self.closing = False
+        try:
+            self.endpoint = await self.bind()
+            with self.p.db:
+                self.p.db.execute(
+                    "UPDATE q SET status='interrupted' WHERE status='running'"
+                )
+        except BaseException:
+            try:
+                if self.endpoint:
+                    await self.endpoint.close()
+                    self.endpoint = None
+            finally:
+                self.lock.close()
+            raise
+
+    async def bind(self):
+        return await iroh.Endpoint.bind(iroh.EndpointOptions(**self.options))
 
     def network_peer(self, peer):
         return True
@@ -103,7 +123,7 @@ class Link:
                 try:
                     if raw == PING:
                         check(self.can_probe(peer), "Нет доступа")
-                        ack = PONG
+                        ack = SLOT if self.offers_slot(peer) else PONG
                     else:
                         d = json.loads(raw)
                         check(self.network_peer(peer), "Маршрут изменился")
@@ -137,13 +157,42 @@ class Link:
                 conn.close(0, b"done")
 
     async def listen(self):
-        while incoming := await self.endpoint.accept_next():
-            if len(self.active) >= 12:
-                await incoming.refuse()
-                continue
-            task = asyncio.create_task(self.accept(incoming))
-            self.active.add(task)
-            task.add_done_callback(self.active.discard)
+        while not self.closing:
+            try:
+                while incoming := await self.endpoint.accept_next():
+                    if len(self.active) >= 12:
+                        await incoming.refuse()
+                        continue
+                    task = asyncio.create_task(self.accept(incoming))
+                    self.active.add(task)
+                    task.add_done_callback(self.active.discard)
+            except (iroh.IrohError, OSError):
+                pass
+            if self.closing:
+                return
+            self.reconnecting = True
+            self.contacts = {k:v for k,v in self.contacts.items() if v["path"] == "local"}
+            if not self.endpoint.is_closed():
+                await self.endpoint.close()
+            # Drop the native handle before binding the same local port.
+            self.endpoint = None
+            delay = 1
+            while not self.closing:
+                await asyncio.sleep(delay)
+                maintenance.ready()
+                await self.verify()
+                try:
+                    endpoint = await self.bind()
+                except (iroh.IrohError, OSError):
+                    delay = min(60, delay * 2)
+                    continue
+                if self.closing:
+                    await endpoint.close()
+                    return
+                self.endpoint = endpoint
+                self.reconnecting = False
+                self.last = "waiting"
+                break
 
     def can_probe(self, peer):
         return (
@@ -153,9 +202,37 @@ class Link:
             and self.p.allowed(peer)
         )
 
-    def seen(self, peer, conn):
+    def generation_slot(self):
+        if not self.p.agent:
+            return nullcontext()
+        folder = self.p.agent.home / "generation"
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        return worker_lock(folder)
+
+    def offers_slot(self, peer):
+        if not self.share_slot or not self.left or not self.can_probe(peer):
+            return False
+        policy = self.p.policy
+        if peer not in policy["auto"] or not {"task","answer"} <= set(policy["types"]):
+            return False
+        usage = self.p.auto_usage()
+        limit = policy.get("daily")
+        individual = policy.get("per_sender")
+        if limit is not None and usage["used"] >= limit:
+            return False
+        if individual is not None and usage["by_sender"].get(self.p.team[peer]["name"],0) >= individual:
+            return False
+        try:
+            with self.generation_slot():
+                return True
+        except OSError:
+            return False
+
+    def seen(self, peer, conn, free=False):
         if self.can_probe(peer):
             self.contacts[peer] = {"timestamp": time.time(), "path": route(conn)}
+            if free:
+                self.contacts[peer]["slot"] = True
 
     async def probe(self, peer):
         if not self.can_probe(peer):
@@ -182,6 +259,8 @@ class Link:
             await asyncio.sleep(60)
 
     async def deliver(self, peer, item):
+        if self.reconnecting:
+            raise OSError("Восстановление связи")
         addresses = [] if self.network == "internet" else [address(self.routes[peer])]
         dest = iroh.EndpointAddr(
             iroh.EndpointId.from_bytes(bytes.fromhex(peer)), None, addresses
@@ -205,8 +284,9 @@ class Link:
                     check(self.network_peer(peer), "Маршрут изменился")
                     await send.write_all(PING)
                     await send.finish()
-                    if await stream.recv().read_to_end(64) == PONG:
-                        self.seen(peer, conn)
+                    ack = await stream.recv().read_to_end(64)
+                    if ack in (PONG, SLOT):
+                        self.seen(peer, conn, free=ack == SLOT)
                     return
                 stream = await conn.open_bi()
                 check(self.network_peer(peer), "Маршрут изменился")
@@ -239,7 +319,8 @@ class Link:
                 delay = min(60, backoff.get(peer, (0, 1))[1] * 2)
                 backoff[peer] = (time.monotonic() + delay, delay)
                 if (
-                    delay >= 4
+                    not self.reconnecting
+                    and delay >= 4
                     and not isinstance(exc, ValueError)
                     and self.presence
                     and self.p.policy.get("fallback")
@@ -269,6 +350,10 @@ class Link:
                 await asyncio.sleep(0.5)
 
     def permitted(self, task):
+        if "trail" in task or "source" in task:
+            return False
+        if self.p.provider == "local" and "file" in task:
+            return False
         try:
             self.p.authorize(task["sender"], self.p.code, task)
             return (
@@ -291,25 +376,32 @@ class Link:
                 await asyncio.sleep(0.7)
                 continue
             await self.verify()
-            if not self.p.claim_task(item):
-                continue
-            self.left -= 1
+            maintenance.ready()
             try:
-                solve = self.p.agent.solve if self.p.agent else account.solve
-                answer = await solve(item)
-                await self.verify()
-                check(self.permitted(item), "Доступ изменился")
-                self.p.send("answer", answer, parent=item["id"])
-            except (
-                RuntimeError,
-                ValueError,
-                OSError,
-                TimeoutError,
-                sqlite3.IntegrityError,
-            ):
-                self.p.change(item["id"], "running", "failed")
-            finally:
-                self.p.change(item["id"], "running", "interrupted")
+                slot = self.generation_slot()
+            except (BlockingIOError, PermissionError):
+                await asyncio.sleep(0.7)
+                continue
+            with slot:
+                if not self.p.claim_task(item):
+                    continue
+                self.left -= 1
+                try:
+                    solve = self.p.agent.solve if self.p.agent else account.solve
+                    answer = await solve(item)
+                    await self.verify()
+                    check(self.permitted(item), "Доступ изменился")
+                    self.p.send("answer", answer, parent=item["id"])
+                except (
+                    RuntimeError,
+                    ValueError,
+                    OSError,
+                    TimeoutError,
+                    sqlite3.IntegrityError,
+                ):
+                    self.p.change(item["id"], "running", "failed")
+                finally:
+                    self.p.change(item["id"], "running", "interrupted")
 
     async def integrate(self):
         from .changes import integrate
@@ -344,6 +436,7 @@ class Link:
                         "last_path": self.last,
                         "remaining": self.left,
                         "retry": self.error,
+                        "reconnecting": self.reconnecting,
                         "presence": self.presence,
                         "contacts": {
                             key: value
@@ -363,6 +456,7 @@ class Link:
         try:
             async with asyncio.TaskGroup() as group:
                 for fn in (
+                    maintenance.watch,
                     self.listen,
                     self.outgoing,
                     self.worker,
@@ -371,13 +465,17 @@ class Link:
                     self.monitor,
                 ):
                     group.create_task(fn())
+        except* maintenance.StopRequested:
+            pass
         finally:
             await self.close()
 
     async def close(self):
+        self.closing = True
         for task in list(self.active):
             task.cancel()
         await asyncio.gather(*self.active, return_exceptions=True)
-        await self.endpoint.close()
+        if self.endpoint:
+            await self.endpoint.close()
         status_io((self.p.state / "status.json").unlink, missing_ok=True)
         self.lock.close()

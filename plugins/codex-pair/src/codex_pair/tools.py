@@ -4,8 +4,7 @@ import asyncio
 import json
 import sys
 
-from . import __version__
-from . import changes, review
+from . import __version__, changes, maintenance, review
 from .agents import Agent
 from .store import Project, check, check_payload, secret_check
 
@@ -39,13 +38,13 @@ TOOLS = [
     ),
     tool(
         "delegate",
-        "Assign a task to a name or omit to for automatic assignment by area and local load.",
+        "Assign a task to a name or omit to for automatic assignment by area and local load. For a subtask of an incoming assignment supply its ID in source. No forwarded attachments.",
         ("text",),
-        ("to", "area", "file"),
+        ("to", "area", "file", "source"),
     ),
     tool(
         "distribute",
-        "Split a shared objective yourself and assign parts atomically. Optional after lists earlier 1-based part numbers. Replies are not forwarded.",
+        "Split a shared objective yourself and assign parts atomically. Optional after lists earlier 1-based part numbers. review_of requires another participant and waits for the specified earlier part. Replies are not forwarded.",
         ("jobs",),
     ),
     tool(
@@ -76,7 +75,7 @@ TOOLS = [
 TOOLS.append(
     tool(
         "edit",
-        "Owner only. Reserve and delegate one approved file. Result creates a Git branch and possibly a draft PR. Requires explicit permission.",
+        "Owner only. Reserve and delegate one approved file. Result creates only a local Git branch. Publication requires separate terminal confirmation. Requires explicit permission.",
         ("file", "text"),
         ("to", "area"),
     )
@@ -89,6 +88,7 @@ TOOLS[3]["inputSchema"]["properties"]["jobs"] = {
         **TOOLS[2]["inputSchema"],
         "properties": {
             **TOOLS[2]["inputSchema"]["properties"],
+            "review_of": {"type": "integer", "minimum": 1, "maximum": 49},
             "after": {
                 "type": "array", "uniqueItems": True, "maxItems": 49,
                 "items": {"type": "integer", "minimum": 1, "maximum": 49},
@@ -101,6 +101,7 @@ TOOLS[3]["inputSchema"]["properties"]["jobs"] = {
 def status(p):
     return {
         "git": p.get("git", {"mode": "off"}),
+        "reservations": changes.reservations(p),
         "project": str(p.root),
         "provider": p.provider,
         "public_id": p.code,
@@ -182,9 +183,15 @@ def mcp_error(error):
     return message[:250]
 
 
+async def requests():
+    while line := await asyncio.to_thread(sys.stdin.buffer.readline):
+        with maintenance.session("mcp"):
+            yield line
+
+
 async def serve(root, provider="codex"):
     agent = None
-    while line := await asyncio.to_thread(sys.stdin.buffer.readline):
+    async for line in requests():
         msg = {}
         try:
             msg = json.loads(line)

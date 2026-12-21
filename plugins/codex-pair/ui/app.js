@@ -148,7 +148,7 @@ function network(){
  const usage=s.auto_usage;
  const breakdown=Object.entries(usage.by_sender).map(([name,n])=>h(name)+' · '+h(n)).join(', ');
  const auto=s.provider==='gemini'?'<input type="hidden" name="count" value="0"><p>Gemini отвечает через MCP в активной сессии. Автоответы недоступны.</p>':'<label>Лимит автозадач за запуск<input name="count" type="number" min="0" max="100" value="0" required></label><p>Ноль оставляет ручные ответы. Автоответы расходуют лимит активного аккаунта, включая ожидающие задачи.</p>';
- return `<section><h2>${s.worker?'Связь работает':s.running?'Запуск связи':'Подключение агентов'}</h2><p>На этом компьютере агенты обмениваются данными внутри одной панели. Для связи через интернет используются службы iroh, которым видны сетевые метаданные. Запросы к моделям в обоих режимах уходят их провайдерам.</p>
+ return `<section><h2>${s.worker?.reconnecting?'Восстановление сети':s.worker?'Связь работает':s.running?'Запуск связи':'Подключение агентов'}</h2><p>На этом компьютере агенты обмениваются данными внутри одной панели. Для связи через интернет используются службы iroh, которым видны сетевые метаданные. Запросы к моделям в обоих режимах уходят их провайдерам.</p>
  <p>Автопопыток за 24 часа · ${h(usage.used)}${s.policy.daily!=null?' из '+h(s.policy.daily):''}${breakdown?'<br>'+breakdown:''}</p>
  ${s.worker?(s.worker.mode==='local'?'На этом компьютере':s.worker.mode==='mixed'?'Локально + интернет':'Сетевой режим')+' · '+h(s.worker.last_path)+' · Осталось автозадач: '+h(s.worker.remaining)+(s.worker.presence?' · Проверка связи включена':''):''}
  ${s.running?'<p>Процесс запущен этой панелью.</p>'+btn('stop','Остановить связь','','danger'):s.worker?'<p>Остановите внешний процесс в его терминале.</p>':'<form data-op="start"><label>Режим связи<select name="network"><option value="local">Только на этом компьютере</option><option value="mixed">Локально + интернет · iroh</option><option value="internet">Через интернет · iroh</option></select></label>'+choice('presence','yes','Проверять доступность разрешённых участников',false)+'<p>Обе стороны должны включить проверку. Периодические запросы показывают время подключения и влияют на автоподбор.</p>'+auto+'<button class="primary">Запустить связь</button></form>'}</section>
@@ -255,10 +255,10 @@ function tasks(){
 function git(){
  if(!admin())return '<section>Эталон Git и автономные изменения доступны владельцу проекта.</section>';
  return `<section><h2>Эталон владельца</h2><p>${s.git.base?h(s.git.branch)+' · '+h(s.git.base):'После включения плагин зафиксирует текущую ветку и HEAD.'}</p>
- <form data-op="reference"><label>Действие после ответа<select name="mode">${Object.entries({off:'Выключено',commit:'Коммит в отдельной локальной ветке',pr:'Отправить ветку и открыть черновик PR'}).map(([k,v])=>opt(k,v,s.git.mode)).join('')}</select></label>
+ <form data-op="reference"><label>Действие после ответа<select name="mode">${Object.entries({off:'Выключено',commit:'Коммит в отдельной локальной ветке',pr:'Подготовить локальную ветку для PR'}).map(([k,v])=>opt(k,v,s.git.mode)).join('')}</select></label>
  <label>Репозиторий GitHub для режима PR<input name="repo" value="${h(s.git.repo||'')}" placeholder="owner/repository"></label>
  <label>Файлы для правок</label>${sendFiles().map(f=>choice('files',f,f,s.git.files?.includes(f))).join('')||'<p>Сначала добавьте файлы в разрешениях проекта.</p>'}
- <p>Сохранение отменяет ожидающие правки. Для PR нужны GitHub origin и авторизованный gh. Отправка может запустить GitHub Actions.</p>
+ <p>Сохранение отменяет ожидающие правки. Для PR нужны GitHub origin и авторизованный gh. Команда pair publish ID требует подтверждения и может запустить GitHub Actions.</p>
  <button class="primary">Сохранить режим и эталон</button></form></section>
  <section><h2>Резервирование файлов</h2>
  <form data-op="assemble">${s.edits.map(e=>{
@@ -346,7 +346,7 @@ document.addEventListener('submit',e=>{
  if(op==='reference'){
   d.files=f.getAll('files');
   if(d.mode==='pr'&&!d.repo)return notice('Укажите репозиторий GitHub для отправки веток.',true);
-  if(!confirm(d.mode==='pr'?'Разрешить автоматический push и черновики PR в github.com/'+d.repo+' для выбранных файлов?':'Заменить режим и отменить ожидающие правки?'))return;
+  if(!confirm(d.mode==='pr'?'Подготовить ветки для ручной публикации в github.com/'+d.repo+' для выбранных файлов?':'Заменить режим и отменить ожидающие правки?'))return;
  }
  if(op==='compose'||op==='answer'){
   const kind=d.kind||'answer';delete d.kind;

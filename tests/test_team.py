@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import iroh
 from codex_pair import account
@@ -145,9 +145,71 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(a.history()), 2)
         self.assertEqual(len(a.send("message", "shared", to="*")), 2)
 
+    async def test_delegation_provenance(self):
+        a,b,c,d = self.a,self.b,self.c,self.d
+        a.edit(d.code, member("delta"))
+        for project in (b,c,d):
+            project.adopt(a.doc,a.code)
+        first = a.send("task","plan",to="beta")[0]["id"]
+        b.receive(a.code,a.read(first))
+        with self.assertRaises(ValueError):
+            b.send("task","loop",to="alpha",source=first)
+        second = b.send("task","part",to="gamma",source=first)[0]["id"]
+        with self.assertRaises(ValueError):
+            b.send("task","part",to="delta",source=first)
+        c.configure(["task","answer"],[],["beta"])
+        c.receive(b.code,b.read(second))
+        self.assertEqual(c.read(second)["trail"], [a.code])
+        self.assertFalse(c.claim_task(c.read(second)))
+        self.assertFalse(Link(c,1).permitted(c.read(second)))
+        third = c.send("task","check",to="delta",source=second)[0]["id"]
+        d.receive(c.code,c.read(third))
+        self.assertEqual(d.read(third)["trail"], [a.code,b.code])
+        with self.assertRaises(ValueError):
+            d.send("task","more",source=third)
+        with self.assertRaises(ValueError):
+            c.send("task","again",to="alpha",source=second)
+        b.send("answer","done",parent=first)
+        self.assertIsNone(b.prepare_delivery(c.code,second))
+
+    async def test_only_tasks_are_delegable(self):
+        a,b = self.a,self.b
+        incoming = a.send("message","hi",to="beta")[0]["id"]
+        b.receive(a.code,a.read(incoming))
+        with self.assertRaises(ValueError):
+            b.send("task","follow",source=incoming)
+        item = a.read(a.send("task","work",to="beta")[0]["id"])
+        for trail in ([], [b.code], [a.code], [self.c.code]*2, [{}]):
+            with self.assertRaises(ValueError):
+                b.receive(a.code,{**item,"trail":trail, "source":incoming})
+
+    async def test_independent_review(self):
+        a, b, c = self.a, self.b, self.c
+        for bad in (True, 0, 2, "1"):
+            with self.assertRaises(ValueError):
+                a.distribute([{"text": "first"}, {"text": "check", "review_of": bad}])
+        with self.assertRaises(ValueError):
+            a.distribute([{"text": "first", "to": "beta"},
+                          {"text": "check", "to": "beta", "review_of": 1}])
+        self.assertEqual(a.progress(), [])
+        a.configure(["task", "answer"], [], [], fallback=["beta", "gamma"])
+        author, review = a.distribute([{"text": "first"}, {"text": "check", "review_of": 1}])
+        if author["to"] == "gamma":
+            b, c = c, b
+        self.assertNotEqual(review["to"], author["to"])
+        self.assertEqual(a.reroute(b.code, {c.code}), 0)
+        self.assertEqual(a.progress(author["batch"])[1]["review_of"], 1)
+        self.assertIsNone(a.prepare_delivery(c.code, review["id"]))
+        b.receive(a.code, a.read(author["id"]))
+        reply = b.send("answer", "private", parent=author["id"])[0]
+        a.receive(b.code, b.read(reply["id"]))
+        wire = a.prepare_delivery(c.code, review["id"])
+        self.assertNotIn(b"private", wire)
+        self.assertEqual(json.loads(wire)["text"], "check")
+
     async def test_dependencies(self):
         a, b = self.a, self.b
-        jobs = [dict(text=str(i), to="beta", after=deps)
+        jobs = [{"text": str(i), "to": "beta", "after": deps}
                 for i, deps in enumerate([[], [], [1, 2], [3]])]
         for bad in ([2], [1, 1], [True], [-1]):
             with self.assertRaises(ValueError):
@@ -594,6 +656,37 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x["status"] for x in a.history()], ["cancelled"] * 2)
         self.assertEqual((await a.collect(job["batch"], 0))["status"], "partial")
 
+    async def test_update_stops_endpoint_and_preserves_task(self):
+        from codex_pair import maintenance
+
+        a, b = self.a, self.b
+        b.configure(["answer", "task"], [], ["alpha"])
+        task = a.read(a.send("task", "sum", to="beta")[0]["id"])
+        b.receive(a.code, task)
+        started = asyncio.Event()
+
+        async def solve(_):
+            started.set()
+            await asyncio.Event().wait()
+
+        with socket.socket(type=socket.SOCK_DGRAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            listen = f"127.0.0.1:{sock.getsockname()[1]}"
+        marker = self.root / "maintenance/stop"
+        marker.parent.mkdir()
+        with patch.object(maintenance, "BASE", self.root), patch.object(account, "solve", solve):
+            async with asyncio.TaskGroup() as group:
+                group.create_task(Link(b, 1).run(listen=listen))
+                await asyncio.wait_for(started.wait(), 10)
+                marker.touch()
+            with worker_lock(b.state):
+                self.assertFalse((b.state / "status.json").exists())
+            self.assertEqual(b.history()[0]["status"], "interrupted")
+            with self.assertRaises(ValueError):
+                await Link(b).start(listen=listen)
+            marker.unlink()
+            self.assertFalse(b.claim_task(task))
+
     async def test_worker(self):
         a, b = self.a, self.b
         b.configure(["answer", "task"], [], ["alpha"])
@@ -786,6 +879,41 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "complete")
         self.assertEqual([x["text"] for x in result["parts"]], ["5"])
 
+    async def test_rebind_after_transport_shutdown(self):
+        a,b = self.a,self.b
+        sender,receiver = Link(a,2),Link(b)
+        routes = {}
+        listeners = []
+        active = []
+        try:
+            for project,link in ((a,sender),(b,receiver)):
+                with socket.socket(type=socket.SOCK_DGRAM) as sock:
+                    sock.bind(("127.0.0.1",0))
+                    routes[project.code] = f"127.0.0.1:{sock.getsockname()[1]}"
+                await link.start(listen=routes[project.code],routes=routes.copy())
+                link.routes = routes
+                active.append(link)
+                listeners.append(asyncio.create_task(link.listen()))
+            sender.left = 1
+            await sender.endpoint.close()
+            item = a.send("message","reconnected",to="beta")[0]
+            async with asyncio.timeout(16):
+                while sender.endpoint is None or sender.endpoint.is_closed():
+                    if listeners[0].done():
+                        await listeners[0]
+                        self.fail("Listener stopped")
+                    await asyncio.sleep(.1)
+                await sender.deliver(b.code,item["id"])
+            self.assertEqual(sender.left,1)
+            self.assertEqual(b.read(item["id"])["text"],"reconnected")
+            self.assertFalse(sender.reconnecting)
+        finally:
+            for listener in listeners:
+                listener.cancel()
+            await asyncio.gather(*listeners,return_exceptions=True)
+            for link in active:
+                await link.close()
+
     async def test_loopback_restart_with_pending_work(self):
         a, b = self.a, self.b
         for name in ("input.txt", "blocked.txt"):
@@ -925,6 +1053,15 @@ class Team(unittest.IsolatedAsyncioTestCase):
         try:
             await links[0].probe(b.code)
             self.assertEqual(links[0].contacts[b.code]["path"], "direct")
+            self.assertNotIn("slot", links[0].contacts[b.code])
+            links[1].share_slot = True
+            await links[0].probe(b.code)
+            self.assertTrue(links[0].contacts[b.code]["slot"])
+            with (
+                patch.object(b, "auto_usage", return_value={"used": 1, "by_sender": {}}),
+                patch.object(type(b), "policy", new_callable=PropertyMock, return_value=dict(b.policy, daily=1)),
+            ):
+                self.assertFalse(links[1].offers_slot(a.code))
             self.assertIn(a.code, links[1].contacts)
             await links[0].probe(c.code)
             self.assertNotIn(c.code, links[0].contacts)

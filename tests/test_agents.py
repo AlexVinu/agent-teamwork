@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from codex_pair import account, agents
 from codex_pair.agents import Agent
 from codex_pair.files import project_dir
+from codex_pair.link import Link
 from codex_pair.membership import wrap
 from codex_pair.store import Project
 
@@ -27,6 +28,17 @@ class Accounts(unittest.IsolatedAsyncioTestCase):
         p = Project(self.repo, agent=agent)
         self.addCleanup(lambda: p.db and p.db.close())
         return p
+
+    async def test_generation_is_serial_per_account_across_projects(self):
+        agent = await Agent.connect("codex", self.home)
+        other = self.root / "other"
+        other.mkdir()
+        first = Link(self.project(agent), 1)
+        second = Link(Project(other, agent=agent), 1)
+        with first.generation_slot(), self.assertRaises(OSError), second.generation_slot():
+            self.fail("overlapping generation")
+        with second.generation_slot():
+            self.assertEqual(second.left, 1)
 
     async def test_same_folder_independent_accounts(self):
         a, b = [
