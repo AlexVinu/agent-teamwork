@@ -4,7 +4,7 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from .changes import git, snapshot
+from .changes import current, git, snapshot
 from .files import MSG_ID, check
 
 
@@ -105,3 +105,60 @@ def assemble(p, keys):
         branch = "teamwork/bundle-" + secrets.token_hex(8)
         git(p, "update-ref", "refs/heads/" + branch, sha, "")
         return {"branch": branch, "commit": sha, "base": base, "files": paths}
+
+
+def worktree(p, key, destination):
+    """Check out the verified commit locally without moving the owner's branch."""
+    target = destination.parent.resolve(strict=True) / destination.name
+    check(
+        target.name not in ("", ".", "..")
+        and not target.exists()
+        and not target.is_symlink()
+        and not target.is_relative_to(p.root)
+        and not target.is_relative_to(p.state),
+        "Нужен новый каталог вне проекта и профиля",
+    )
+    with p.db:
+        p.db.execute("BEGIN IMMEDIATE")
+        _, _, _, sha = verified(p, key, p.get("git", {}))
+        git(p, "worktree", "add", "--detach", str(target), sha)
+    return {"directory": str(target), "commit": sha}
+
+
+def rollback(p, key):
+    """Propose an inverse change only if the merged file is still identical."""
+
+    check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID")
+    with p.db, tempfile.TemporaryDirectory() as folder:
+        p.db.execute("BEGIN IMMEDIATE")
+        cfg = p.get("git", {})
+        head = current(p)
+        check(
+            cfg.get("mode") in ("commit", "pr") and cfg["branch"] == head["branch"],
+            "Нужна ветка владельца с включённым Git",
+        )
+        row = p.db.execute(
+            "SELECT path,base,sha FROM edits JOIN results USING(id) WHERE id=?", (key,)
+        ).fetchone()
+        check(row, "Нет сохранённого результата")
+        path, base, result = row
+        snapshot(p, {**cfg, **head}, path)
+        git(p, "merge-base", "--is-ancestor", result, head["base"])
+        check(
+            git(p, "ls-tree", "-z", result, "--", path)
+            == git(p, "ls-tree", "-z", head["base"], "--", path),
+            "Файл изменился после слияния",
+        )
+        index = Path(folder) / "index"
+        git(p, "read-tree", head["base"], index=index)
+        original = git(p, "ls-tree", "-z", base, "--", path)
+        check(original.startswith((b"100644 blob ", b"100755 blob ")), "Нет исходника")
+        git(p, "update-index", "-z", "--index-info", data=original, index=index)
+        tree = git(p, "write-tree", index=index).decode().strip()
+        sha = git(
+            p, "commit-tree", tree, "-p", head["base"], "-m", "Undo Teamwork " + key
+        ).decode().strip()
+        check(current(p) == head, "Ветка изменилась")
+        branch = "teamwork/undo-" + secrets.token_hex(8)
+        git(p, "update-ref", "refs/heads/" + branch, sha, "")
+        return {"branch": branch, "commit": sha, "file": path}

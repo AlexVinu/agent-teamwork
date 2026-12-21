@@ -76,6 +76,43 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(changes.integrate(p), "blocked")
         self.assertEqual(changes.git(p, "branch", "--list", "teamwork/*"), b"")
 
+    async def test_isolated_review(self):
+        p = self.p
+        key = self.answer()
+        changes.integrate(p)
+        with self.assertRaises(ValueError):
+            review.worktree(p, key, p.root / "inside")
+        dest = p.root.parent / "review"
+        review.worktree(p, key, dest)
+        self.assertEqual((dest / self.file.name).read_bytes(), b"a=2\n")
+        self.assertEqual(self.file.read_bytes(), b"a=1\n")
+        with self.assertRaises(ValueError):
+            review.worktree(p, key, dest)
+
+    async def test_rollback_preserves_other_work(self):
+        p = self.p
+        key = self.answer()
+        changes.integrate(p)
+        with self.assertRaises(ValueError):
+            review.rollback(p, key)
+        changes.git(p, "merge", "--ff-only", "teamwork/" + key)
+        changes.release(p, key)
+        other = p.root / "other"
+        other.write_bytes(b"keep")
+        changes.git(p, "add", "other")
+        changes.git(p, "commit", "-m", "unrelated")
+        other.write_bytes(b"staged")
+        changes.git(p, "add", "other")
+        undo = review.rollback(p, key)["commit"]
+        self.assertEqual(changes.git(p, "show", undo + ":example.py"), b"a=1\n")
+        self.assertEqual(changes.git(p, "show", undo + ":other"), b"keep")
+        self.assertEqual(changes.git(p, "show", ":other"), b"staged")
+        self.assertEqual(self.file.read_bytes(), b"a=2\n")
+        self.file.write_bytes(b"a=3\n")
+        changes.git(p, "commit", "-am", "later change")
+        with self.assertRaises(ValueError):
+            review.rollback(p, key)
+
     async def test_stale(self):
         self.answer()
         self.file.write_text("a=3\n")

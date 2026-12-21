@@ -65,6 +65,10 @@ def parse():
     cfg.add_argument("mode", choices=["commit", "pr", "off"])
     cfg.add_argument("--repo", metavar="OWNER/REPO")
     cfg.add_argument("--file", action="append", default=[])
+    checkout = sub.add_parser("worktree")
+    checkout.add_argument("id")
+    checkout.add_argument("destination", type=Path)
+    sub.add_parser("rollback").add_argument("id")
     sub.add_parser("review").add_argument("id")
     sub.add_parser("assemble").add_argument("ids", nargs="+")
     sub.add_parser("release").add_argument("id")
@@ -134,6 +138,10 @@ async def main():
         await p.verify()
         if op == "reference":
             print(changes.configure(p, args["mode"], args["file"], args["repo"]))
+        elif op == "worktree":
+            print(json.dumps(review.worktree(p, args["id"], args["destination"])))
+        elif op == "rollback":
+            print(json.dumps(review.rollback(p, args["id"])))
         elif op == "assemble":
             print(json.dumps(review.assemble(p, args["ids"]), ensure_ascii=False))
         elif op == "release":
