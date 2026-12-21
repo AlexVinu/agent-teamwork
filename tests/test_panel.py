@@ -244,7 +244,7 @@ class PanelTests(unittest.TestCase):
 
 class DesktopTests(unittest.TestCase):
     def test_roster(self):
-        from codex_pair.desktop import members
+        from codex_pair.directory import card, directory
 
         state = {
             "team": {
@@ -253,10 +253,20 @@ class DesktopTests(unittest.TestCase):
             },
             "active_tasks": {"b": 2},
         }
-        self.assertEqual(list(members(state)), [
-            ("Ann", "owner", "—", "", 0),
-            ("Ben", "worker", "Ann", "api", 2),
+        state.update(public_id="a", invite={"owner":"a"}, isolated=[], revision=4,
+                     project="demo", accept_files=False, policy={
+                         "files":[], "file_peers":{"yes.txt":["b"],"no.txt":["c"]},
+                         "types":["task","answer"],"auto":["b"]})
+        self.assertEqual(list(directory(state)), [
+            ("a", ("Ann", "Глава", "owner", "—", "", "Мой профиль", 0)),
+            ("b", ("Ben", "—", "worker", "Ann", "api", "Разрешён", 2)),
         ])
+        self.assertEqual([k for k,_ in directory(state, "API ben")], ["b"])
+        self.assertIn("yes.txt", card(state,"b"))
+        self.assertNotIn("no.txt", card(state,"b"))
+        state["isolated"]=["b"]
+        self.assertNotIn("yes.txt", card(state,"b"))
+        self.assertEqual(list(directory(state,"Карантин"))[0][1][2], "worker")
 
     def test_chat_uses_only_group_messages(self):
         from codex_pair.desktop import messages

@@ -6,19 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .dashboard import Workspace
-
-
-def members(state):
-    team = state["team"]
-    for key, member in team.items():
-        manager = team.get(member["manager"], {})
-        yield (
-            member["name"],
-            "Карантин" if key in state.get("isolated", []) else member["role"],
-            manager.get("name", "—"),
-            ", ".join(member["areas"]),
-            state["active_tasks"].get(key, 0),
-        )
+from .directory import card, directory
 
 
 def route_label(state):
@@ -123,6 +111,8 @@ def launch():
                         "Подключения этой панели остановлены. Внешние процессы работают независимо."
                     )
                 return
+            if op in ("connect", "open"):
+                search.set("")
             if op == "connect":
                 state = None
                 agent = result["id"]
@@ -152,14 +142,17 @@ def launch():
 
         finish()
 
-    def render():
+    def render_agents(*_):
         selected = team.selection()
         team.delete(*team.get_children())
         if state:
-            for key, values in zip(state["team"], members(state), strict=True):
+            for key, values in directory(state, search.get()):
                 team.insert("", "end", iid=key, values=values)
         if selected and team.exists(selected[0]):
             team.selection_set(selected[0])
+
+    def render():
+        render_agents()
         for key, table in tables.items():
             previous = table.selection()
             scroll = table.yview()[0]
@@ -285,7 +278,23 @@ def launch():
     tabs = ttk.Notebook(window)
     tabs.pack(fill="both", expand=True, padx=18, pady=10)
     roster = ttk.Frame(tabs)
-    tabs.add(roster, text="Команда")
+    tabs.add(roster, text="Агенты")
+
+    def show_card():
+        selected = team.selection()
+        if not state or not selected:
+            notice.set("Выберите агента")
+            return
+        key = selected[0]
+        popup = tk.Toplevel(window)
+        popup.title("Агент · " + state["team"][key]["name"])
+        body = ScrolledText(popup, width=68, height=21, wrap="word", padx=12, pady=12)
+        body.pack(fill="both", expand=True)
+        body.insert("1.0", card(state, key))
+        body.configure(state="disabled")
+        ttk.Button(
+            popup, text="Копировать открытый ключ", command=lambda: copy(key)
+        ).pack(pady=8)
 
     def copy(value):
         window.clipboard_clear()
@@ -510,11 +519,33 @@ def launch():
         button(actions, "Исключить", lambda: change_member(True)),
         button(actions, "Копировать JSON", lambda: copy(json.dumps(state["invite"]))),
     ]
-    columns = ("Участник", "Роль", "Руководитель", "Области", "Задач")
-    team = ttk.Treeview(roster, columns=columns, show="headings")
+    filters = ttk.Frame(roster)
+    filters.pack(fill="x", pady=6, padx=6)
+    search = tk.StringVar()
+    ttk.Label(filters, text="Поиск по имени, роли, области или ключу").pack(side="left")
+    ttk.Entry(filters, textvariable=search).pack(
+        side="left", fill="x", expand=True, padx=6
+    )
+    button(filters, "Сбросить", lambda: search.set(""))
+    button(filters, "Карточка", show_card)
+    columns = (
+        "Участник",
+        "Проект",
+        "Роль",
+        "Руководитель",
+        "Области",
+        "Контакт",
+        "Задач",
+    )
+    team = ttk.Treeview(roster, columns=columns, show="headings", selectmode="browse")
+    team.bind("<Double-1>", lambda event: show_card())
+    search.trace_add("write", render_agents)
+    scrollbar = ttk.Scrollbar(roster, command=team.yview)
+    scrollbar.pack(side="right", fill="y")
+    team.configure(yscrollcommand=scrollbar.set)
     for col in columns:
         team.heading(col, text=col)
-        team.column(col, width=120)
+        team.column(col, width=65 if col in ("Проект", "Задач") else 125)
     team.pack(fill="both", expand=True)
 
     def compose(op):

@@ -20,6 +20,40 @@ def widgets(parent):
         yield from widgets(child)
 
 
+async def demo(self, request):
+    if request["op"] == "connect":
+        return {"provider": "codex", "id": "test", "folders": ["demo"]}
+    if request["op"] == "stop_all":
+        return {"stopped": True}
+    assert request["op"] == "open"
+    return {
+        "project": "demo",
+        "folders": ["demo"],
+        "revision": 1,
+        "public_id": "alpha",
+        "invite": {"owner": "alpha"},
+        "team": {
+            "alpha": {"name": "alpha", "areas": [], "manager": None, "role": "owner"},
+            "beta": {
+                "name": "beta",
+                "areas": ["art"],
+                "manager": "alpha",
+                "role": "worker",
+            },
+        },
+        "policy": {"types": ["message"], "auto": [], "files": []},
+        "active_tasks": {},
+        "isolated": [],
+        "running": False,
+        "worker": None,
+        "accept_files": False,
+        "history": [],
+        "board": [],
+        "chat": [],
+        "edits": [],
+    }
+
+
 def exercise(window):
     errors = []
     completed = []
@@ -27,8 +61,29 @@ def exercise(window):
     def step():
         controls = [w for w in widgets(window) if w.winfo_class() == "TButton"]
         if window.title() == "Agent Teamwork":
-            assert any(w.cget("text") == "Создать команду" for w in controls)
-            completed.append("panel")
+            buttons = {w.cget("text"): w for w in controls}
+            folders = next(w for w in widgets(window) if w.winfo_class() == "TCombobox")
+            if not completed:
+                buttons["Codex"].invoke()
+                completed.append("connect")
+            elif completed == ["connect"] and folders.cget("values"):
+                folders.current(0)
+                folders.event_generate("<<ComboboxSelected>>")
+                completed.append("open")
+            table = next(w for w in widgets(window) if w.winfo_class() == "Treeview")
+            if not table.exists("beta"):
+                window.after(50, step)
+                return
+            search = next(w for w in widgets(window) if w.winfo_class() == "TEntry")
+            search.insert(0, "ART")
+            assert table.get_children() == ("beta",)
+            table.selection_set("beta")
+            buttons["Карточка"].invoke()
+            assert any(
+                isinstance(w, tk.Toplevel) and "beta" in w.title()
+                for w in widgets(window)
+            )
+            completed[:] = ["panel"]
             window.tk.call(window.protocol("WM_DELETE_WINDOW"))
             return
         start = next(w for w in controls if w.cget("text") == "Установить")
@@ -77,4 +132,5 @@ with (
     graphical.launch(
         install, lambda: {"codex": False, "claude": True, "gemini": False}, Path(home)
     )
-    desktop.launch()
+    with patch.object(desktop.Workspace, "call", demo):
+        desktop.launch()
