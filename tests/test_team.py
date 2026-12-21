@@ -591,6 +591,74 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "complete")
         self.assertEqual([x["text"] for x in result["parts"]], ["5"])
 
+    async def test_loopback_restart_with_pending_work(self):
+        a, b = self.a, self.b
+        for name in ("input.txt", "blocked.txt"):
+            (a.root / name).write_text("2+3")
+        a.configure(["task", "answer", "message"], ["input.txt"], [], peers=["beta"])
+        b.configure(["task", "answer", "message"], [], [], accept_from=["alpha"])
+        routes = {}
+        active = {}
+
+        async def start(project):
+            with socket.socket(type=socket.SOCK_DGRAM) as sock:
+                sock.bind(("127.0.0.1", 0))
+                routes[project.code] = f"127.0.0.1:{sock.getsockname()[1]}"
+            link = Link(project)
+            await link.start(listen=routes[project.code], routes=routes)
+            active[project] = (link, asyncio.create_task(link.listen()))
+            return link
+
+        async def stop(project):
+            link, listener = active.pop(project)
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+            await link.close()
+
+        try:
+            sender = await start(a)
+            receiver = await start(b)
+            with self.assertRaises(ValueError):
+                a.send("message", "deny", file="blocked.txt", to="beta")
+            jobs = a.distribute([
+                {"text": "sum", "file": "input.txt", "to": "beta"},
+                {"text": "operation", "to": "beta"},
+            ])
+            async with asyncio.timeout(30):
+                for job in jobs:
+                    await sender.deliver(b.code, job["id"])
+                self.assertEqual(b.read(jobs[0]["id"])["file"]["content"], "2+3")
+                self.assertFalse((b.root / "input.txt").exists())
+                reply = b.send("answer", "5", parent=jobs[0]["id"])[0]
+                await receiver.deliver(a.code, reply["id"])
+                await stop(b)
+                b.send("answer", "addition", parent=jobs[1]["id"])
+                a.send("message", "checkpoint", to="beta")
+                self.assertEqual((await a.collect(jobs[0]["batch"], 0))["pending"], 1)
+                b.db.close()
+                b = Project(b.root, b.state)
+                await b.verify()
+                self.addCleanup(b.db.close)
+                receiver = await start(b)
+                workers = [asyncio.create_task(link.outgoing()) for link in (sender, receiver)]
+                try:
+                    result = await a.collect(jobs[0]["batch"], 12)
+                    self.assertEqual(result["status"], "complete")
+                    self.assertEqual([x["text"] for x in result["parts"]], ["5", "addition"])
+                    while not any(x["text"] == "checkpoint" for x in b.history()):
+                        await asyncio.sleep(0.1)
+                    self.assertCountEqual(
+                        [x["text"] for x in b.history() if x["side"] == "in"],
+                        ["sum", "operation", "checkpoint"],
+                    )
+                finally:
+                    for worker in workers:
+                        worker.cancel()
+                    await asyncio.gather(*workers, return_exceptions=True)
+        finally:
+            for project in list(active):
+                await stop(project)
+
     async def test_loopback(self):
         a, b, c = self.a, self.b, self.c
         links = [Link(p, 1) for p in (a, b, c)]
