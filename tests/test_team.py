@@ -370,6 +370,34 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p.doc, a.doc)
         self.assertFalse(p.policy["auto"])
 
+    async def test_rolling_budget_and_repeated_jobs(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer"], [], ["alpha"], daily=2, repeats=1)
+
+        def task(text):
+            packet = a.read(a.send("task", text, to="beta")[0]["id"])
+            b.receive(a.code, packet)
+            return packet
+
+        first = task("same")
+        self.assertTrue(b.claim_task(first))
+        self.assertFalse(b.claim_task(first))
+        b.db.close()
+        b.db = None
+        await b.verify()
+        self.addCleanup(b.db.close)
+        self.assertFalse(b.claim_task(task("same")))
+        self.assertEqual(b.history()[0]["status"], "duplicate")
+        self.assertTrue(b.claim_task(task("different")))
+        last = task("manual")
+        self.assertFalse(b.claim_task(last))
+        self.assertEqual(b.history()[0]["status"], "budget")
+        b.send("answer", "manual response", parent=last["id"])
+        with patch("codex_pair.store.time.time", return_value=time.time() + 86401):
+            self.assertTrue(b.claim_task(task("same")))
+        with self.assertRaises(ValueError):
+            b.configure(["task"], [], [], daily=-1)
+
     async def test_worker(self):
         a, b = self.a, self.b
         b.configure(["answer", "task"], [], ["alpha"])

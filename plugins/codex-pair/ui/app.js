@@ -165,6 +165,9 @@ function policy(){
  <section><h2>Контакты</h2>${choice('all','yes','Все, включая будущих участников',p.peers==null)}
  <p>Если выбран общий доступ, список ниже не применяется.</p>${peers().map(([k,m])=>choice('peers',m.name,m.name,p.peers?.includes(k))).join('')}
  <h3>Автоответы</h3><p>От кого принимать задания без подтверждения</p>${peers().map(([k,m])=>choice('auto',m.name,m.name,p.auto.includes(k))).join('')}
+ <label>Автопопыток за 24 часа на проект<input type="number" min="0" max="10000" name="daily" value="${h(p.daily)}" placeholder="Только лимит запуска"></label>
+ <label>Из них на одинаковое задание<input type="number" min="0" max="10000" name="repeats" value="${h(p.repeats)}" placeholder="Без ограничения"></label>
+ <p>Пустое поле отключает дополнительный лимит. При превышении нужен ручной ответ.</p>
  <h3>Резервные исполнители</h3><p>Кому можно переназначить текстовое задание с автоподбором после двух сбоев связи. Только до первой отправки и при включённой проверке доступности.</p>
  ${peers().filter(([,m])=>m.role!=='observer').map(([k,m])=>choice('fallback',m.name,m.name,p.fallback?.includes(k))).join('')}</section></div>
  <p>Смена правил отменит все ещё не отправленные пакеты с данными.</p><button class="primary">Сохранить разрешения</button></form>`;
@@ -206,7 +209,7 @@ function summary(group){
  <div class="row">${btn('collect','Обновить сводку',group.batch,'primary')}${btn('progress','К заданиям',group.batch)}</div>`);
 }
 function progress(batch){
- const labels={queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
+ const labels={budget:'Лимит · ответьте вручную',duplicate:'Повтор · ответьте вручную',failed:'Ошибка',queued:'В очереди',answered:'Есть ответ',delivered:'Доставлено',rejected:'Отклонено',cancelled:'Отменено',revoked:'Доступ отозван'};
  dialog(`<h2>Группа ${h(batch.slice(0,8))}</h2><p><code>${h(batch)}</code></p>
  ${s.result.map((part,i)=>`<div class="line"><div><b>${i+1}. ${h(part.to)}</b><p>${h(labels[part.status]||part.status)}${part.reassigned?' · переназначено':''}</p></div>
  <div class="row">${btn('read','Задание',part.id)}${part.answer?btn('read','Ответ',part.answer,'primary'):''}</div></div>`).join('')}
@@ -310,7 +313,7 @@ document.addEventListener('submit',e=>{
  if(op==='policy'){
   if(!confirm('Заменить правила и отменить ожидающие отправки?'))return;
   const shares=peers().flatMap(([,m],i)=>rows(d['share'+i]).map(path=>[path,m.name]));
-  return run(op,{revision:s.revision,shares,accept_from:f.has('accept')?[]:f.getAll('acceptFrom'),types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),fallback:f.getAll('fallback'),files:rows(d.files)});
+  return run(op,{revision:s.revision,daily:d.daily===''?null:Number(d.daily),repeats:d.repeats===''?null:Number(d.repeats),shares,accept_from:f.has('accept')?[]:f.getAll('acceptFrom'),types:f.getAll('types'),accept:f.has('accept'),peers:f.has('all')?null:f.getAll('peers'),auto:f.getAll('auto'),fallback:f.getAll('fallback'),files:rows(d.files)});
  }
  if(op==='invite'||op==='local_join'){d.manager=d.manager||null;d.areas=d.areas.split(',').map(x=>x.trim()).filter(Boolean)}
  if(op==='local_join'&&!confirm('Включить выбранного агента в команду с указанными правами и передать ему состав?'))return;

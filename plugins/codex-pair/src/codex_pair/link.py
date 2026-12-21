@@ -282,9 +282,7 @@ class Link:
                 await asyncio.sleep(0.7)
                 continue
             await self.verify()
-            if not self.permitted(item) or not self.p.change(
-                item["id"], "received", "running"
-            ):
+            if not self.p.claim_task(item):
                 continue
             self.left -= 1
             try:

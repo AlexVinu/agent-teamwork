@@ -50,6 +50,8 @@ def parse():
     )
     policy.add_argument("--accept-from", action="append", default=[])
     policy.add_argument("--file", action="append", default=[])
+    policy.add_argument("--daily", type=int)
+    policy.add_argument("--repeats", type=int)
     policy.add_argument("--auto-from", action="append", default=[])
     policy.add_argument("--fallback", action="append", default=[])
     policy.add_argument("--peer", action="append")
@@ -172,6 +174,8 @@ async def main():
                 args["accept_files"],
                 args["peer"],
                 args["fallback"],
+                daily=args["daily"],
+                repeats=args["repeats"],
                 shares=args["share"],
                 accept_from=args["accept_from"],
             )

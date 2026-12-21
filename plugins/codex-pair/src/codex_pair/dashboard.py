@@ -141,6 +141,8 @@ class Panel:
                     shares=d.get("shares", []),
                     accept_from=d.get("accept_from", []),
                     revision=d.get("revision"),
+                    daily=d.get("daily"),
+                    repeats=d.get("repeats"),
                 )
             elif op == "reference":
                 changes.configure(p, d["mode"], d["files"], d.get("repo"))

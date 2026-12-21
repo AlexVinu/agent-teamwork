@@ -1,6 +1,7 @@
 """Local project authority and transactional, recipient-specific inbox/outbox."""
 
 import asyncio
+import hashlib
 import hmac
 import json
 import re
@@ -125,6 +126,10 @@ class Project:
         CREATE TABLE IF NOT EXISTS q(id TEXT PRIMARY KEY,peer TEXT,side TEXT,kind TEXT,status TEXT,data BLOB,parent TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
         CREATE TABLE IF NOT EXISTS fallback(task TEXT PRIMARY KEY,original TEXT,active INTEGER);
+        CREATE TABLE IF NOT EXISTS attempts(
+            item TEXT PRIMARY KEY, ts INTEGER, fingerprint TEXT
+        );
+        CREATE INDEX IF NOT EXISTS recent_attempts ON attempts(ts);
         CREATE TABLE IF NOT EXISTS audit(
             seq INTEGER PRIMARY KEY, ts INTEGER, event TEXT, item TEXT,
             side TEXT, kind TEXT, attachment INTEGER
@@ -201,7 +206,14 @@ class Project:
         shares=(),
         accept_from=(),
         revision=None,
+        daily=None,
+        repeats=None,
     ):
+        for value in (daily, repeats):
+            check(
+                value is None or type(value) is int and 0 <= value <= 10000,
+                "Лимит должен быть целым числом от 0 до 10000",
+            )
         common = list(dict.fromkeys(files))
         restricted = {}
         for path, name in shares:
@@ -241,6 +253,8 @@ class Project:
                 "policy",
                 {
                     "types": types,
+                    "daily": daily,
+                    "repeats": repeats,
                     "files": common,
                     "file_peers": {
                         path: keys(names) for path, names in restricted.items()
@@ -753,6 +767,43 @@ class Project:
                 "SELECT q.*,f.original FROM (SELECT id,peer,side,kind,status,data FROM q WHERE kind!='roster' ORDER BY rowid DESC LIMIT 25) q LEFT JOIN fallback f ON f.task=q.id"
             )
         ]
+
+    def claim_task(self, item):
+        """Reserve an attempt atomically. A restart cannot replenish the budget."""
+        now = int(time.time())
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            policy = self.policy
+            if item["sender"] not in policy["auto"] or "answer" not in policy["types"]:
+                return False
+            try:
+                self.authorize(item["sender"], self.code, item)
+            except ValueError:
+                return False
+            fingerprint = hashlib.sha256(encode({
+                key: item.get(key) for key in ("sender", "text", "area", "file")
+            })).hexdigest()
+            self.db.execute("DELETE FROM attempts WHERE ts<=?", (now - 86400,))
+            total, same = self.db.execute(
+                "SELECT count(*),count(CASE WHEN fingerprint=? THEN 1 END) FROM attempts",
+                (fingerprint,),
+            ).fetchone()
+            status = "running"
+            if policy.get("daily") is not None and total >= policy["daily"]:
+                status = "budget"
+            elif policy.get("repeats") is not None and same >= policy["repeats"]:
+                status = "duplicate"
+            updated = self.db.execute(
+                "UPDATE q SET status=? WHERE id=? AND side='in' AND kind='task' "
+                "AND status='received' AND data=?",
+                (status, item["id"], encode(item)),
+            )
+            if not updated.rowcount or status != "running":
+                return False
+            self.db.execute(
+                "INSERT INTO attempts VALUES(?,?,?)", (item["id"], now, fingerprint)
+            )
+            return True
 
     def change(self, key, old, new):
         with self.db:
