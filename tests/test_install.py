@@ -1,5 +1,6 @@
 import json
 import runpy
+import subprocess
 import tempfile
 import threading
 import time
@@ -106,6 +107,40 @@ class Install(unittest.TestCase):
                     )
             with self.assertRaises(ValueError):
                 find_client("../client")
+
+    def test_repair_native_library(self):
+        app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
+        populate = app["populate"]
+        failure = subprocess.CalledProcessError(1, ["python"])
+        with (
+            patch.dict(populate.__globals__, {"intel": False}),
+            patch("subprocess.run", side_effect=[None, failure, None, None]) as run,
+        ):
+            populate(Mock())
+        repair = run.call_args_list[2].args[0]
+        self.assertIn("--require-hashes", repair)
+        self.assertIn("--force-reinstall", repair)
+        self.assertIn("import iroh", run.call_args_list[-1].args[0][-1])
+
+    def test_bundle_recovery(self):
+        app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
+        restore = app["restore_bundle"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "installed"
+            original = root / "runtime/python"
+            installed = base / "runtime/python"
+            for path, data in [(original, "new"), (installed, "old")]:
+                path.parent.mkdir(parents=True)
+                path.write_text(data)
+            with patch.dict(restore.__globals__, dict(root=root, base=base, python=installed)):
+                with patch("subprocess.run", side_effect=[None, OSError()]):
+                    with self.assertRaises(OSError):
+                        restore(Mock())
+                self.assertEqual(installed.read_text(), "old")
+                with patch("subprocess.run"):
+                    restore(Mock())
+                self.assertEqual(installed.read_text(), "new")
 
     def test_clients(self):
         for system, arch in [

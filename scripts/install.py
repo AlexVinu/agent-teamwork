@@ -7,6 +7,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 import venv
 from pathlib import Path
 
@@ -151,6 +152,94 @@ def shortcut():
     return dest
 
 
+PROBE = """
+import sqlite3, ssl, venv
+import iroh, cffi, _cffi_backend, pycparser
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+iroh.SecretKey.generate()
+AESGCM.generate_key(bit_length=128)
+sqlite3.connect(':memory:').execute("select json_type('{}')").fetchone()
+"""
+
+
+def verify_runtime(executable):
+    subprocess.run([executable, "-IB", "-c", PROBE], check=True)
+
+
+def restore_bundle(progress):
+    """Replace the private runtime only. Restore its previous copy on failure."""
+    target = base / "runtime"
+    if target.is_symlink() or getattr(target, "is_junction", lambda: False)():
+        raise ValueError("Каталог runtime не может быть ссылкой")
+    if target.resolve() == (root / "runtime").resolve():
+        raise ValueError("Запустите установщик из распакованного комплекта")
+    progress("Проверка и копирование встроенного Python")
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        staged = Path(tmp) / "new"
+        previous = Path(tmp) / "old"
+        shutil.copytree(root / "runtime", staged, symlinks=not windows)
+        verify_runtime(staged / python.relative_to(target))
+        if target.exists():
+            target.rename(previous)
+        try:
+            staged.rename(target)
+            verify_runtime(python)
+        except BaseException:
+            if target.exists():
+                target.rename(staged)
+            if previous.exists():
+                previous.rename(target)
+            raise
+
+
+def install_packages(progress):
+    env_dir = base / "venv"
+    if env_dir.is_symlink() or getattr(env_dir, "is_junction", lambda: False)():
+        raise ValueError("Каталог venv не может быть ссылкой")
+    if env_dir.exists():
+        try:
+            subprocess.run(
+                [python, "-IB", "-m", "pip", "--version"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            progress("Восстановление pip и виртуальной среды")
+            with tempfile.TemporaryDirectory(dir=base) as tmp:
+                previous = Path(tmp) / "old"
+                env_dir.rename(previous)
+                try:
+                    venv.create(env_dir, with_pip=True)
+                    populate(progress)
+                except BaseException:
+                    if env_dir.exists():
+                        env_dir.rename(Path(tmp) / "failed")
+                    previous.rename(env_dir)
+                    raise
+            return
+    else:
+        venv.create(env_dir, with_pip=True)
+    populate(progress)
+
+
+def populate(progress):
+    progress("Загрузка и проверка зависимостей")
+    command = [
+        python, "-I", "-m", "pip", "--disable-pip-version-check", "install",
+        "--only-binary=:all:", "--require-hashes", "-r", root / "requirements.txt",
+    ]
+    subprocess.run(command, check=True)
+    if intel:
+        progress("Сборка cryptography и iroh для Intel. Это может занять несколько минут")
+        subprocess.run([python, "-I", root / "scripts/intel.py"], check=True)
+    try:
+        verify_runtime(python)
+    except subprocess.CalledProcessError:
+        # Metadata can survive the deletion of a native library or module.
+        progress("Повреждены библиотеки. Повторная установка с проверкой хешей")
+        subprocess.run([*command, "--force-reinstall"], check=True)
+        verify_runtime(python)
+
+
 def install(selected, progress=print, *, create_shortcut=False, registered=None):
     preflight()
     if (
@@ -168,43 +257,10 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None)
     if base.is_symlink() or getattr(base, "is_junction", lambda: False)():
         raise ValueError("Каталог установки не может быть ссылкой")
     if bundled:
-        progress("Копирование встроенного Python")
-        if not python.exists():
-            shutil.copytree(root / "runtime", base / "runtime", symlinks=not windows)
+        restore_bundle(progress)
     else:
-        if not python.is_file():
-            venv.create(base / "venv", with_pip=True)
-        progress("Загрузка и проверка зависимостей")
-        subprocess.run(
-            [
-                python,
-                "-I",
-                "-m",
-                "pip",
-                "--disable-pip-version-check",
-                "install",
-                "--only-binary=:all:",
-                "--require-hashes",
-                "-r",
-                root / "requirements.txt",
-            ],
-            check=True,
-        )
-        if intel:
-            progress(
-                "Сборка cryptography и iroh для Intel. Это может занять несколько минут"
-            )
-            subprocess.run([python, "-I", root / "scripts/intel.py"], check=True)
-    progress("Проверка среды и установка панели")
-    subprocess.run(
-        [
-            python,
-            "-IB",
-            "-c",
-            "import iroh; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; iroh.SecretKey.generate()",
-        ],
-        check=True,
-    )
+        install_packages(progress)
+    progress("Установка панели")
     for path in [".agents/plugins", "plugins/codex-pair"]:
         shutil.copytree(
             root / path,
