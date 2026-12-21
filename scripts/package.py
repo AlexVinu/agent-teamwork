@@ -59,6 +59,7 @@ def appimage(bundle, output):
 
 
 def deb(bundle, output, version):
+    version = version.replace("-", "~", 1)
     arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
     package = output / f"agent-teamwork_{version}_{arch}.deb"
     staging = bundle.parent / "deb"

@@ -8,6 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from . import __version__
 from .discovery import find_client
 
 
@@ -88,7 +89,7 @@ async def codex_login():
         async with asyncio.timeout(18):
             await rpc(
                 "initialize",
-                {"clientInfo": {"name": "codex_pair", "version": "0.8.1"}},
+                {"clientInfo": {"name": "codex_pair", "version": __version__}},
                 1,
             )
             await rpc("initialized", {})

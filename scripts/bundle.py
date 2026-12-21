@@ -23,7 +23,7 @@ def build(runtime, output):
     paths = subprocess.check_output(
         ["git", "ls-files", "-z", "--", "plugins", ".agents", ".claude-plugin",
          "scripts", "gemini-extension.json", "LICENSE", "requirements.txt",
-         "README.md", "SECURITY.md", "Install.*", "Teamwork.*", "pair", "pair.cmd"],
+         "README.md", "SECURITY.md", "ROADMAP.md", "docs", "Install.*", "Teamwork.*", "pair", "pair.cmd"],
         cwd=ROOT,
     ).decode().rstrip("\0").split("\0")
     for path in paths:

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from codex_pair import changes, review
+from codex_pair import __version__, changes, review
 from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, private_file, wrap
@@ -21,6 +21,7 @@ from codex_pair.tools import action, serve
 
 def parse():
     cli = argparse.ArgumentParser(description="Agent Teamwork")
+    cli.add_argument("--version", action="version", version="Agent Teamwork " + __version__)
     cli.add_argument("--provider", choices=PROVIDERS, default="codex")
     cli.add_argument("--agent-id", help=argparse.SUPPRESS)
     cli.add_argument("--project", type=Path, default=Path.cwd())

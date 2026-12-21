@@ -1,5 +1,6 @@
 """Conservative checks for the exact staged release, without printing matches."""
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -93,6 +94,15 @@ def main():
             f"Unexpected file list. Missing {len(EXPECTED - files)}, extra {len(files - EXPECTED)}."
         )
     errors = []
+    version = json.loads(git("show", ":gemini-extension.json"))["version"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+\.[0-9]+)?", version):
+        raise SystemExit("Unexpected version")
+    for manifest in (PLUGIN + ".codex-plugin/plugin.json", "plugins/claude/.claude-plugin/plugin.json"):
+        if json.loads(git("show", ":" + manifest))["version"] != version:
+            errors.append((manifest, "version mismatch"))
+    for name in (PLUGIN + "src/codex_pair/__init__.py", PLUGIN + "ui/index.html", "README.md"):
+        if version not in git("show", ":" + name).decode():
+            errors.append((name, "version mismatch"))
     for path in sorted(files):
         if not git("ls-files", "--stage", "--", path).startswith(
             (b"100644 ", b"100755 ")

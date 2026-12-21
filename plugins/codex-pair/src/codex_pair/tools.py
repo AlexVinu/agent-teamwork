@@ -4,6 +4,7 @@ import asyncio
 import json
 import sys
 
+from . import __version__
 from . import changes, review
 from .agents import Agent
 from .store import Project, check
@@ -156,7 +157,7 @@ async def serve(root, provider="codex"):
                 versions = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
                 result = {
                     "protocolVersion": version if version in versions else "2025-06-18",
-                    "serverInfo": {"name": "codex-pair", "version": "0.8.1"},
+                    "serverInfo": {"name": "codex-pair", "version": __version__},
                     "capabilities": {"tools": {}},
                 }
             elif method == "ping":
