@@ -15,3 +15,5 @@ setuptools==84.2.1 ; sys_platform == 'darwin' and platform_machine == 'x86_64' -
 # appimagetool-x86_64 --hash=sha256:ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 # runtime-aarch64 --hash=sha256:00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
 # runtime-x86_64 --hash=sha256:2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+# upstream-cryptography/hazmat/bindings/_rust.pyd --hash=sha256:2ae1a27cbab160132751b03aea62b83a397ba1c050e17e786204c1061dc3468b
+# upstream-iroh/iroh_ffi.dll --hash=sha256:c0764e7da22494a36024b8a4b60ccd275af95cca5304dc0f764fcdd26fd54654

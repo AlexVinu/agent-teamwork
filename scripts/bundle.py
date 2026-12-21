@@ -1,6 +1,7 @@
 """Build an offline installation directory from a standalone CPython distribution."""
 
 import argparse
+import hashlib
 import os
 import platform
 import shutil
@@ -75,6 +76,13 @@ def build(runtime, output):
             if not path.resolve().is_relative_to(embedded) or path.readlink().is_absolute():
                 raise ValueError(f"External link in runtime: {path.name}")
         elif path.is_file() and os.fsencode(Path.home()) + os.fsencode(os.sep) in path.read_bytes():
+            # Two upstream Windows wheels embed the same generic hosted runner path.
+            if WINDOWS and path.is_relative_to(site_dir):
+                name = path.relative_to(site_dir).as_posix()
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                pin = f"# upstream-{name} --hash=sha256:{digest}"
+                if pin in (ROOT / "requirements.txt").read_text().splitlines():
+                    continue
             raise ValueError(f"Local home path in runtime: {path.name}")
     subprocess.run([python, "-IB", "-c",
                     "import iroh, cryptography, sqlite3; iroh.SecretKey.generate()"], check=True)

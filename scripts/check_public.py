@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "plugins/codex-pair/"
 EXPECTED = {
     "docs/network-test.md",
+    "docs/tester.md",
     "docs/queue.md",
     PLUGIN + "src/codex_pair/discovery.py",
     ".github/workflows/native.yml",
