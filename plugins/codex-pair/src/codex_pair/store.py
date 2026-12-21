@@ -460,11 +460,13 @@ class Project:
 
     def choose(self, area, pool=None):
         team = self.team
+        peers = self.policy.get("peers")
+        permitted = None if peers is None else set(peers)
         candidates = [
             k
             for k in team
             if (pool is None or k in pool)
-            and self.allowed(k)
+            and (permitted is None or k in permitted)
             and eligible(team, self.code, k, area)
         ]
         check(candidates, "Нет доступного исполнителя в этой области")
