@@ -36,6 +36,7 @@ EXPECTED = {
     PLUGIN + "ui/index.html",
     PLUGIN + "ui/app.css",
     PLUGIN + "ui/app.js",
+    PLUGIN + "ui/teamwork.svg",
     "tests/test_panel.py",
     "tests/test_agents.py",
     "pair",

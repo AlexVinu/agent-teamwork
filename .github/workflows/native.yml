@@ -62,7 +62,7 @@ jobs:
           subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/install.py", "runtime"], check=True)
           subprocess.run([exe, "-I", "-c", "from cffi import FFI; FFI()"], check=True)
           PYTHON
-      - name: Build and verify offline DEB or EXE without publishing
+      - name: Build and verify offline DEB, AppImage or EXE without publishing
         if: runner.os == 'Linux' || runner.os == 'Windows'
         shell: bash
         run: |

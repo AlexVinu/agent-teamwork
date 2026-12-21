@@ -11,3 +11,7 @@ setuptools==84.2.1 ; sys_platform == 'darwin' and platform_machine == 'x86_64' -
 # python-x86_64-apple-darwin --hash=sha256:f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0
 # python-x86_64-pc-windows-msvc --hash=sha256:8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932
 # python-x86_64-unknown-linux-gnu --hash=sha256:ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7
+# appimagetool-aarch64 --hash=sha256:f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+# appimagetool-x86_64 --hash=sha256:ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+# runtime-aarch64 --hash=sha256:00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+# runtime-x86_64 --hash=sha256:2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d

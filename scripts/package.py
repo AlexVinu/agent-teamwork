@@ -12,6 +12,52 @@ from pathlib import Path
 from bundle import ROOT, build
 
 
+def appimage(bundle, output):
+    import hashlib
+    import urllib.request
+
+    arch = platform.machine()
+    pins = (ROOT / "requirements.txt").read_text().splitlines()
+    for name, repo, tag, suffix in (
+        ("appimagetool", "appimagetool", "1.9.1", ".AppImage"),
+        ("runtime", "type2-runtime", "20251108", ""),
+    ):
+        asset = f"{name}-{arch}"
+        url = f"https://github.com/AppImage/{repo}/releases/download/{tag}/{asset}{suffix}"
+        with urllib.request.urlopen(url, timeout=90) as response:
+            data = response.read(64 * 1024 * 1024)
+        if f"# {asset} --hash=sha256:{hashlib.sha256(data).hexdigest()}" not in pins:
+            raise ValueError(f"Checksum mismatch: {asset}")
+        (bundle.parent / name).write_bytes(data)
+    tool = bundle.parent / "appimagetool"
+    tool.chmod(0o700)
+    app = bundle.parent / "AgentTeamwork.AppDir"
+    app.mkdir()
+    shutil.copytree(bundle, app / "teamwork", symlinks=True)
+    shutil.copy2(bundle / "plugins/codex-pair/ui/teamwork.svg", app / "teamwork.svg")
+    (app / "teamwork.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Agent Teamwork Setup\n"
+        "Exec=AppRun\nIcon=teamwork\nTerminal=true\nCategories=Development;\n"
+    )
+    launcher = app / "AppRun"
+    launcher.write_text(
+        '#!/bin/sh\nset -eu\ncd "$(dirname "$0")/teamwork"\n'
+        'if [ "${1-}" = --runtime ]; then exec ./pair install runtime; fi\n'
+        'exec ./pair install wizard\n'
+    )
+    launcher.chmod(0o755)
+    image = output / f"Agent-Teamwork-{arch}.AppImage"
+    subprocess.run(
+        [tool, "--appimage-extract-and-run", "--runtime-file",
+         bundle.parent / "runtime", app, image],
+        env=dict(os.environ, ARCH=arch), check=True,
+    )
+    env = dict(os.environ, HOME=str(bundle.parent / "app-home"), PIP_NO_INDEX="1")
+    subprocess.run([image, "--appimage-extract-and-run", "--runtime"], env=env, check=True)
+    subprocess.run([Path(env["HOME"]) / ".local/share/codex-teamwork/pair", "--help"],
+                   env=env, check=True)
+
+
 def deb(bundle, output, version):
     arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
     package = output / f"agent-teamwork_{version}_{arch}.deb"
@@ -69,4 +115,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Path(tmp).resolve() / "bundle"
         build(args.runtime, bundle)
+        if platform.system() == "Linux":
+            appimage(bundle, args.output.resolve())
         package(bundle, args.output.resolve(), version)
