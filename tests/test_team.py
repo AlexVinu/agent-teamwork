@@ -17,7 +17,7 @@ from codex_pair.link import Link
 from codex_pair.membership import wrap
 from codex_pair.native import status_io, worker_lock
 from codex_pair.store import Project
-from codex_pair.tools import action
+from codex_pair.tools import action, mcp_error, mcp_output
 
 
 async def identity(salt):
@@ -492,6 +492,33 @@ class Team(unittest.IsolatedAsyncioTestCase):
             await Link(b, 1).worker()
             mock.assert_awaited_once()
         self.assertEqual(sum(m["status"] == "received" for m in b.history()), 1)
+
+    async def test_mcp_filters_before_preview_and_keeps_safe_messages(self):
+        a, b = self.a, self.b
+        job = a.distribute([{"text": "allowed", "to": "beta"}])[0]
+        b.receive(a.code, a.read(job["id"]))
+        reply = b.send("answer", "ok", parent=job["id"])[0]
+        token = "sk-" + "x" * 24
+        packet = dict(b.read(reply["id"]), text="." * 11995 + token)
+        a.receive(b.code, packet)
+        inbox = json.loads(mcp_output(a, "inbox", a.history()))
+        self.assertTrue(inbox[0]["redacted"])
+        self.assertEqual(inbox[1]["text"], "allowed")
+        group = await a.collect(job["batch"], 0)
+        output = json.loads(mcp_output(a, "collect", group))
+        self.assertTrue(output["parts"][0]["redacted"])
+        self.assertNotIn("sk-", json.dumps(output))
+        for op in ("read", "wait"):
+            with self.assertRaises(ValueError):
+                mcp_output(a, op, packet)
+        self.assertEqual(a.read(packet["id"]), packet)
+
+    def test_mcp_hides_sensitive_errors_and_diffs(self):
+        token = "Bearer " + "x" * 32
+        self.assertNotIn("Bearer", mcp_error(ValueError("." * 242 + token)))
+        self.assertEqual(mcp_error(ValueError("simple")), "simple")
+        with self.assertRaises(ValueError):
+            mcp_output(self.a, "review", {"diff": "+" + token})
 
     async def test_mcp(self):
         cli = Path(__file__).resolve().parents[1] / "plugins/codex-pair/main.py"

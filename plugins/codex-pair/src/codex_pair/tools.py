@@ -7,7 +7,7 @@ import sys
 from . import __version__
 from . import changes, review
 from .agents import Agent
-from .store import Project, check
+from .store import Project, check, check_payload, secret_check
 
 
 def tool(name, description, required=(), optional=()):
@@ -144,6 +144,40 @@ async def action(p, op, args):
     )
 
 
+def mcp_output(p, op, value):
+    """Filter original packets before returning even a truncated preview to a model."""
+    def preview(entry, key):
+        try:
+            check_payload(p.read(key))
+        except ValueError:
+            return dict(entry, text="[Содержимое скрыто]", redacted=True)
+        return entry
+
+    if op == "inbox":
+        value = [preview(entry, entry["id"]) for entry in value]
+    elif op == "collect":
+        value = dict(value, parts=[
+            preview(part, part["answer"]) if part["answer"] else part
+            for part in value["parts"]
+        ])
+    elif op in ("read", "wait") and "text" in value:
+        check_payload(value)
+    elif op == "review":
+        secret_check(value["diff"])
+    encoded = json.dumps(value, ensure_ascii=False)
+    secret_check(encoded)
+    return encoded
+
+
+def mcp_error(error):
+    message = str(error)
+    try:
+        secret_check(message)
+    except ValueError:
+        return "Текст ошибки скрыт из-за возможного секрета."
+    return message[:250]
+
+
 async def serve(root, provider="codex"):
     agent = None
     while line := await asyncio.to_thread(sys.stdin.buffer.readline):
@@ -184,14 +218,14 @@ async def serve(root, provider="codex"):
                         "content": [
                             {
                                 "type": "text",
-                                "text": json.dumps(value, ensure_ascii=False),
+                                "text": mcp_output(p, params["name"][5:], value),
                             }
                         ]
                     }
                 except Exception as e:  # noqa: BLE001 - MCP request boundary
                     result = {
                         "isError": True,
-                        "content": [{"type": "text", "text": str(e)[:250]}],
+                        "content": [{"type": "text", "text": mcp_error(e)}],
                     }
                 finally:
                     if p and p.db:
