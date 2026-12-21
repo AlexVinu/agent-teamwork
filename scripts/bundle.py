@@ -76,8 +76,8 @@ def build(runtime, output):
             if not path.resolve().is_relative_to(embedded) or path.readlink().is_absolute():
                 raise ValueError(f"External link in runtime: {path.name}")
         elif path.is_file() and os.fsencode(Path.home()) + os.fsencode(os.sep) in path.read_bytes():
-            # Two upstream Windows wheels embed the same generic hosted runner path.
-            if WINDOWS and path.is_relative_to(site_dir):
+            # Accept only byte-identical upstream wheel files with hosted runner paths.
+            if (WINDOWS or platform.system() == 'Darwin') and path.is_relative_to(site_dir):
                 name = path.relative_to(site_dir).as_posix()
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 pin = f"# upstream-{name} --hash=sha256:{digest}"

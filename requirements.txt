@@ -17,3 +17,7 @@ setuptools==84.2.1 ; sys_platform == 'darwin' and platform_machine == 'x86_64' -
 # runtime-x86_64 --hash=sha256:2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 # upstream-cryptography/hazmat/bindings/_rust.pyd --hash=sha256:2ae1a27cbab160132751b03aea62b83a397ba1c050e17e786204c1061dc3468b
 # upstream-iroh/iroh_ffi.dll --hash=sha256:c0764e7da22494a36024b8a4b60ccd275af95cca5304dc0f764fcdd26fd54654
+# upstream-_cffi_backend.cpython-313-darwin.so --hash=sha256:8e9a26a7544f15a080e489fe7a733ec76f0bec5a6bf616576f1819bbba28d06d
+# upstream-_cffi_backend.cpython-313-darwin.so --hash=sha256:b6b7aa5e3398c28734995dc96e7128030d7f020cb80dcc9cb836f745ddc42c34
+# upstream-cryptography-51.0.1.dist-info/sboms/cryptography-rust.cyclonedx.json --hash=sha256:b788379751cc7c24818ee6115296f483e5133467c2331d0c026f12cd253179e1
+# upstream-cryptography/hazmat/bindings/_rust.abi3.so --hash=sha256:6d46b9ff26015da65d7433cb30bd0fd886ca24babd6cec147402f6f5eca31793
