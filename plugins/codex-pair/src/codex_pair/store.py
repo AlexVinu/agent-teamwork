@@ -225,8 +225,9 @@ class Project:
         revision=None,
         daily=None,
         repeats=None,
+        per_sender=None,
     ):
-        for value in (daily, repeats):
+        for value in (daily, repeats, per_sender):
             check(
                 value is None or type(value) is int and 0 <= value <= 10000,
                 "Лимит должен быть целым числом от 0 до 10000",
@@ -272,6 +273,7 @@ class Project:
                     "types": types,
                     "daily": daily,
                     "repeats": repeats,
+                    "per_sender": per_sender,
                     "files": common,
                     "file_peers": {
                         path: keys(names) for path, names in restricted.items()
@@ -814,6 +816,19 @@ class Project:
             )
         ]
 
+    def auto_usage(self):
+        """Count attempts across restarts without exposing task content."""
+        counts = dict(self.db.execute(
+            "SELECT q.peer,count(*) FROM attempts a JOIN q ON a.item=q.id "
+            "WHERE a.ts>? GROUP BY q.peer",
+            (int(time.time()) - 86400,),
+        ))
+        team = self.team
+        return {
+            "used": sum(counts.values()),
+            "by_sender": {team[key]["name"]: n for key, n in counts.items() if key in team},
+        }
+
     def claim_task(self, item):
         """Reserve an attempt atomically. A restart cannot replenish the budget."""
         now = int(time.time())
@@ -830,13 +845,17 @@ class Project:
                 key: item.get(key) for key in ("sender", "text", "area", "file")
             })).hexdigest()
             self.db.execute("DELETE FROM attempts WHERE ts<=?", (now - 86400,))
-            total, same = self.db.execute(
-                "SELECT count(*),count(CASE WHEN fingerprint=? THEN 1 END) FROM attempts",
-                (fingerprint,),
+            total, same, sender_count = self.db.execute(
+                "SELECT count(*),count(CASE WHEN a.fingerprint=? THEN 1 END),"
+                "count(CASE WHEN q.peer=? THEN 1 END) "
+                "FROM attempts a LEFT JOIN q ON a.item=q.id",
+                (fingerprint, item["sender"]),
             ).fetchone()
             status = "running"
             if policy.get("daily") is not None and total >= policy["daily"]:
                 status = "budget"
+            elif policy.get("per_sender") is not None and sender_count >= policy["per_sender"]:
+                status = "sender_budget"
             elif policy.get("repeats") is not None and same >= policy["repeats"]:
                 status = "duplicate"
             updated = self.db.execute(

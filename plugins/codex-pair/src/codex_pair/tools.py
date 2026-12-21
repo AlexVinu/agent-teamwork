@@ -107,6 +107,7 @@ def status(p):
         "team": p.doc.get("members", {}),
         "revision": p.doc.get("revision"),
         "policy": p.policy,
+        "auto_usage": p.auto_usage(),
         "accept_files": p.get("accept_files", False),
         "worker": p.worker_status(),
     }

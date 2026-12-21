@@ -143,6 +143,7 @@ class Panel:
                     revision=d.get("revision"),
                     daily=d.get("daily"),
                     repeats=d.get("repeats"),
+                    per_sender=d.get("per_sender"),
                 )
             elif op == "reference":
                 changes.configure(p, d["mode"], d["files"], d.get("repo"))

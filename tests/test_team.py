@@ -426,6 +426,31 @@ class Team(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             b.configure(["task"], [], [], daily=-1)
 
+    async def test_per_sender_budget_is_independent_and_persistent(self):
+        a, b, c = self.a, self.b, self.c
+        b.configure(["task", "answer"], [], ["alpha", "gamma"], per_sender=1, daily=3)
+
+        def request(sender, text):
+            packet = sender.read(sender.send("task", text, to="beta")[0]["id"])
+            b.receive(sender.code, packet)
+            return b.claim_task(packet)
+
+        self.assertTrue(request(a, "one"))
+        b.db.close()
+        b.db = None
+        await b.verify()
+        self.addCleanup(b.db.close)
+        self.assertFalse(request(a, "changed prompt"))
+        self.assertEqual(b.history()[0]["status"], "sender_budget")
+        self.assertTrue(request(c, "two"))
+        self.assertEqual(b.auto_usage(), {"used": 2, "by_sender": {"alpha": 1, "gamma": 1}})
+        with patch("codex_pair.store.time.time", return_value=time.time() + 86401):
+            self.assertEqual(b.auto_usage()["used"], 0)
+            self.assertTrue(request(a, "new day"))
+        for invalid in (-1, True, 10001):
+            with self.assertRaises(ValueError):
+                b.configure(["task"], [], [], per_sender=invalid)
+
     async def test_worker(self):
         a, b = self.a, self.b
         b.configure(["answer", "task"], [], ["alpha"])
