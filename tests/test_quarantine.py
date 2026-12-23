@@ -15,8 +15,7 @@ from codex_pair.local import LocalHub, LocalLink
 from codex_pair.membership import sign, validate
 from codex_pair.store import Project
 from fake_vault import use_test_vault
-from test_interactions import addresses
-from test_network_processes import listening
+from test_network_processes import addresses, listening
 
 
 class Quarantine(unittest.IsolatedAsyncioTestCase):

@@ -29,6 +29,22 @@ def address():
         return f"127.0.0.1:{sock.getsockname()[1]}"
 
 
+def addresses(projects):
+    # Allocate all three ports before releasing any of them.
+    sockets = []
+    try:
+        routes = {}
+        for project in projects:
+            sock = socket.socket(type=socket.SOCK_DGRAM)
+            sockets.append(sock)
+            sock.bind(("127.0.0.1", 0))
+            routes[project.code] = f"127.0.0.1:{sock.getsockname()[1]}"
+        return routes
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
 @asynccontextmanager
 async def listening(project, here, routes):
     link = Link(project)

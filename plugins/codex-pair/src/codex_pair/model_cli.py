@@ -208,12 +208,59 @@ def codex_result(output):
     return result
 
 
+CLAUDE_BUILTINS = frozenset(
+    {
+        "cc-plugin-privacy",
+        "cc-plugin-flag-gate",
+        "cc-plugin-flag",
+        "cc-plugin-sec-default",
+    }
+)
+
+
+def trusted_builtins(plugins):
+    """Keep Claude's own privacy and policy guards. Reject installed plugins."""
+    if not isinstance(plugins, list) or len(plugins) > len(CLAUDE_BUILTINS):
+        return False
+    seen = set()
+    for plugin in plugins:
+        if not isinstance(plugin, dict):
+            return False
+        name = plugin.get("name")
+        if (
+            not isinstance(name, str)
+            or name not in CLAUDE_BUILTINS
+            or name in seen
+            or plugin != {"name": name, "path": "builtin", "source": name + "@builtin"}
+        ):
+            return False
+        seen.add(name)
+    return True
+
+
 def claude_args():
+    settings = {
+        "disableAllHooks": True,
+        "disableBundledSkills": True,
+        "enabledPlugins": {
+            "cc-plugin-" + name + "@builtin": False
+            for name in (
+                "agents-md",
+                "plugin-authoring",
+                "verbs",
+                "easel",
+                "you-should-know",
+                "telemetry",
+            )
+        },
+    }
     return [
         "--safe-mode",
         "--restricted",
         "--setting-sources",
         "",
+        "--settings",
+        json.dumps(settings, separators=(",", ":")),
         "--system-prompt",
         TEXT_SYSTEM,
         "-p",
@@ -290,6 +337,12 @@ async def claude_session(proc):
     init = await claude_control(proc, "initialize", hooks=None, skills=[])
     status = await claude_control(proc, "mcp_status")
     check(status.get("mcpServers") == [] and not init.get("hooks_applied"), UNSAFE)
+    check(
+        init.get("current_permission_mode", "dontAsk") == "dontAsk"
+        and not init.get("remote_control_auto_enable")
+        and init.get("analytics_disabled", True) is True,
+        UNSAFE,
+    )
     return init
 
 
@@ -330,7 +383,7 @@ def claude_result(output):
             check(
                 event.get("tools") == []
                 and event.get("mcp_servers") == []
-                and not event.get("plugins")
+                and trusted_builtins(event.get("plugins", []))
                 and not event.get("skills"),
                 UNSAFE,
             )

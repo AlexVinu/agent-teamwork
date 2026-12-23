@@ -166,40 +166,6 @@ def command(provider, port):
     return [executable]
 
 
-def public_inventory(plugin):
-    """Only recognize documented, bundled Claude Code components."""
-    known = {
-        "cc-plugin-" + name
-        for name in (
-            "sec-default",
-            "diff",
-            "plan",
-            "agents-md",
-            "plugin-authoring",
-            "telemetry",
-            "you-should-know",
-            "easel",
-        )
-    }
-    if not isinstance(plugin, dict) or plugin.get("name") not in known:
-        return "other"
-    name = plugin["name"]
-    path = plugin.get("path")
-    forms = (
-        "builtin",
-        "<builtin>",
-        "builtin:" + name,
-        "builtin://" + name,
-        name + "@builtin",
-        "",
-    )
-    return {
-        "name": name,
-        "path": path if path in forms else "absent" if path is None else "other",
-        "builtin": plugin.get("builtin") is True or plugin.get("source") == "builtin",
-    }
-
-
 async def claude(home, server, prompt, *, legacy=False):
     env = account.child_env()
     env.pop("CODEX_HOME", None)
@@ -213,6 +179,8 @@ async def claude(home, server, prompt, *, legacy=False):
         DISABLE_AUTOUPDATER="1",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
         CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
+        DISABLE_TELEMETRY="1",
+        CLAUDE_CODE_DISABLE_BUNDLED_SKILLS="1",
         ANTHROPIC_API_KEY="fixture",
         ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_port}",
     )
@@ -236,26 +204,6 @@ async def claude(home, server, prompt, *, legacy=False):
             }
         )
         output = await cli_process.exchange(proc, payload)
-        # Report only field counts and known public built-in components.
-        for event in model_cli.events(output):
-            if event.get("type") == "system" and event.get("subtype") == "init":
-                print(
-                    "Claude init",
-                    {
-                        field: len(event[field])
-                        if isinstance(event.get(field), list)
-                        else "missing"
-                        if field not in event
-                        else "other"
-                        for field in ("tools", "mcp_servers", "plugins", "skills")
-                    },
-                    flush=True,
-                )
-                print(
-                    "Built-in inventory",
-                    [public_inventory(p) for p in event.get("plugins", [])],
-                    flush=True,
-                )
         return model_cli.claude_result(output)
 
 
@@ -304,6 +252,7 @@ async def run(name, *, legacy=False, reply=lambda prompt: "OK", task=None):
         (home / ("CLAUDE.md" if name == "claude" else "GEMINI.md")).write_text(
             "unrelated-local-instructions-should-not-leak"
         )
+        (home / "AGENTS.md").write_text("unrelated-local-instructions-should-not-leak")
         async with asyncio.timeout(65):
             result = (
                 await claude(home, server, prompt, legacy=legacy)

@@ -137,6 +137,11 @@ def provider(name, mode, trace, args):
         )
         return
     assert args[args.index("--setting-sources") + 1] == ""
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings["disableBundledSkills"] and settings["disableAllHooks"]
+    assert not settings["enabledPlugins"]["cc-plugin-agents-md@builtin"]
+    assert "cc-plugin-privacy@builtin" not in settings["enabledPlugins"]
+    assert os.environ["DISABLE_TELEMETRY"] == "1"
     assert "Never call tools" in args[args.index("--system-prompt") + 1]
     assert "--restricted" in args and "--strict-mcp-config" in args
     assert "--safe-mode" in args and args[args.index("--tools") + 1] == ""
@@ -167,6 +172,9 @@ def provider(name, mode, trace, args):
                     "apiKeySource": "env" if mode == "billing" else "none",
                 },
                 "hooks_applied": mode == "hook",
+                "current_permission_mode": "ask" if mode == "ask" else "dontAsk",
+                "remote_control_auto_enable": mode == "remote_control",
+                "analytics_disabled": mode != "analytics",
             }
         else:
             data = {"mcpServers": [{"name": "untrusted"}] if mode == "mcp" else []}
@@ -284,6 +292,9 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
             "mcp",
             "wrong",
             "billing",
+            "analytics",
+            "remote_control",
+            "ask",
             "remote",
             "hook",
             "unexpected",
@@ -341,6 +352,25 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(ValueError):
             model_cli.claude_result(stream(idle))
+        builtins = [
+            {"name": name, "path": "builtin", "source": name + "@builtin"}
+            for name in model_cli.CLAUDE_BUILTINS
+        ]
+        events = claude_events()
+        events[0]["plugins"] = builtins
+        self.assertEqual(model_cli.claude_result(stream(*events)), "ok")
+        for plugin in (
+            dict(builtins[0], path="user"),
+            dict(builtins[0], source="unverified"),
+            dict(builtins[0], hooks=[]),
+            {
+                "name": "cc-plugin-agents-md",
+                "path": "builtin",
+                "source": "cc-plugin-agents-md@builtin",
+            },
+        ):
+            self.assertFalse(model_cli.trusted_builtins([plugin]))
+        self.assertFalse(model_cli.trusted_builtins([builtins[0]] * 2))
         for index, changes in (
             (0, {"tools": ["Read"]}),
             (0, {"mcp_servers": ["other"]}),

@@ -77,6 +77,8 @@ async def preflight(provider):
             DISABLE_AUTOUPDATER="1",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
+            DISABLE_TELEMETRY="1",
+            CLAUDE_CODE_DISABLE_BUNDLED_SKILLS="1",
         )
         if provider == "codex":
             await model_cli.check_codex(executable, tmp, env)

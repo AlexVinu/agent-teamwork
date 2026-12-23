@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import socket
 import tempfile
 import unittest
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -16,29 +15,13 @@ from codex_pair.link import Link
 from codex_pair.mcp_server import create_server
 from codex_pair.store import Project
 from fake_vault import use_test_vault
-from test_network_processes import listening
+from test_network_processes import addresses, listening
 
 with patch.dict(os.environ, FASTMCP_ENV_FILE=os.devnull, FASTMCP_TELEMETRY_MODE="off"):
     from fastmcp import Client
 
 KINDS = ["message", "task", "answer"]
 PROVIDERS = {"owner": "codex", "writer": "claude", "reader": "gemini"}
-
-
-def addresses(projects):
-    # Allocate all three ports before releasing any of them.
-    sockets = []
-    try:
-        routes = {}
-        for project in projects:
-            sock = socket.socket(type=socket.SOCK_DGRAM)
-            sockets.append(sock)
-            sock.bind(("127.0.0.1", 0))
-            routes[project.code] = f"127.0.0.1:{sock.getsockname()[1]}"
-        return routes
-    finally:
-        for sock in sockets:
-            sock.close()
 
 
 class Interactions(unittest.IsolatedAsyncioTestCase):

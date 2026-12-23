@@ -52,6 +52,8 @@ async def claude_cli(args, prompt=None, *, expected=None):
         env.update(
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             DISABLE_AUTOUPDATER="1",
+            DISABLE_TELEMETRY="1",
+            CLAUDE_CODE_DISABLE_BUNDLED_SKILLS="1",
             CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
             TMPDIR=tmp,
             TEMP=tmp,
