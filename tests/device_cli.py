@@ -61,7 +61,7 @@ class RealGuest(test_device_check.DeviceCheck):
                 )
                 self.assertIn("3255/3255", events)
             else:
-                self.assertIn("Гость отклонил", events)
+                self.assertIn("Нет согласия гостя", events)
                 self.assertNotIn("Получено согласие", events)
             if approved == 3:
                 self.assertIn("15444/15444", events)

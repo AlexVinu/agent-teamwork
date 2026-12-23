@@ -52,6 +52,31 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
             connect.assert_not_awaited()
         self.assertEqual(self.vault.items, before)
 
+    async def test_paste_retry_keeps_host_key_and_stop_never_binds(self):
+        before = self.host.code
+        logs = []
+        read = AsyncMock(side_effect=[None, "private fixture", before, self.guest.code])
+        with patch.object(trial, "endpoint", new_callable=AsyncMock) as bind:
+            self.assertEqual(
+                await trial.wait_peer(self.host, read, logs.append), self.guest.code
+            )
+            self.assertEqual(self.host.code, before)
+            self.assertEqual(len(logs), 2)
+            self.assertNotIn("private fixture", str(logs))
+            self.assertNotIn(before, str(logs))
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("sys.stdout.isatty", return_value=True),
+                patch("builtins.input", return_value="yes"),
+                patch("builtins.print"),
+                patch.object(
+                    trial, "terminal", return_value=AsyncMock(side_effect=["", "stop"])
+                ),
+            ):
+                await trial.run(None, 1, 0)
+            bind.assert_not_awaited()
+        self.solve.assert_not_awaited()
+
     async def test_cancel_before_pairing_and_during_key_exchange(self):
         before = self.vault.items.copy()
         started = asyncio.Event()
@@ -215,7 +240,7 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
                     "Серия завершена"
                 ):
                     commands.put_nowait("code" if reply else "update " + "a" * 40)
-                if msg.startswith(("Проверка кода завершена", "Гость отклонил")):
+                if msg.startswith(("Проверка кода завершена", "Нет согласия гостя")):
                     commands.put_nowait("stop")
                 if "Запрос обновления · delivered" in msg:
                     commands.put_nowait("stop")
@@ -272,6 +297,16 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
     async def test_complete_series_with_three_distinct_tasks(self):
         self.solve.side_effect = [answer for _, answer in trial.CASES]
         events = "\n".join(await self.exercise(3, series=True))
+        timings = list(trial.task_timings(self.host))
+        self.assertEqual(
+            [(n, count) for n, count, _ in timings], [(1, 1), (2, 1), (3, 1)]
+        )
+        for n, _, seconds in timings:
+            self.assertIsInstance(seconds, int)
+            self.assertGreaterEqual(seconds, 0)
+            self.assertIn(
+                f"Задание {n} · ответов 1 · от очереди до ответа {seconds} с", events
+            )
         self.assertIn("Повторная доставка", events)
         self.assertIn("Связь восстановлена", events)
         for i in range(1, 4):
@@ -344,7 +379,7 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
 
     async def test_code_offer_refusal_no_new_attempts(self):
         events = "\n".join(await self.exercise(1, reply="no"))
-        self.assertIn("Гость отклонил", events)
+        self.assertIn("Нет согласия гостя", events)
         self.assertNotIn("Задание с кодом 1", events)
 
     async def test_code_offer_cannot_be_forged_and_unsafe_answers_are_not_sent(self):
@@ -426,6 +461,31 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
             import guest_chat
 
             return guest_chat
+
+    def test_open_chat_owner_limit_requires_unambiguous_decision(self):
+        chat = self.chat_script()
+        with patch.object(chat, "log") as log:
+            for n in (1, 2, 3):
+                for transport in (True, False):
+                    self.assertEqual(
+                        chat.decision(0, str(n).encode(), transport=transport), n
+                    )
+            self.assertEqual(chat.decision(0, b"0", transport=True), 0)
+            log.assert_not_called()
+            for rc, value in (
+                (0, b"0"),
+                (0, b""),
+                (0, b"no"),
+                (0, b"timeout"),
+                (0, b"11"),
+                (0, b"1\n2"),
+                (0, b"private fixture"),
+                (1, b"3"),
+            ):
+                self.assertIsNone(chat.decision(rc, value, transport=False))
+            self.assertEqual(log.call_count, 8)
+            self.assertNotIn("private fixture", str(log.call_args_list))
+            self.assertEqual(len({entry.args[0] for entry in log.call_args_list}), 3)
 
     async def test_open_chat_six_answers_no_cli_or_provider_login(self):
         chat = self.chat_script()

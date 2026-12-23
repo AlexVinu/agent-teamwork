@@ -17,41 +17,63 @@ from codex_pair.files import check
 # All variables are argv data, never AppleScript source. No app control.
 DIALOG = """
 on run argv
-    try
-        set choice to display dialog (item 1 of argv) with title "Agent Teamwork" default answer "" buttons {"Отказ", "Разрешить"} default button "Отказ" cancel button "Отказ" giving up after 150
-        if gave up of choice then return "no"
-        if button returned of choice is not "Разрешить" then return "no"
-        set n to text returned of choice
-        if n is in {"0", "1", "2", "3"} then return n
-    end try
-    return "no"
+    set options to {"Не участвовать", "1 задание", "2 задания", "3 задания"}
+    if (item 2 of argv) is "transport" then set end of options to "0 · Только связь"
+    with timeout of 150 seconds
+        try
+            set selectionResult to choose from list options with title "Agent Teamwork" with prompt (item 1 of argv) default items {"Не участвовать"} OK button name "Подтвердить" cancel button name "Отказ" without multiple selections allowed and empty selection allowed
+            if selectionResult is false then return "no"
+            set picked to (item 1 of selectionResult) as text
+            if picked is "Не участвовать" then return "no"
+            if options contains picked then return first character of picked
+        on error number errNum
+            if errNum is -1712 then return "timeout"
+            if errNum is -128 then return "no"
+            return "error"
+        end try
+    end timeout
+    return "error"
 end run
 """
 
 
-async def consent(body):
+async def consent(body, *, transport=False):
     """Only the computer owner can decide. There is no stdin or CLI approval flag."""
     proc = await asyncio.create_subprocess_exec(
         "/usr/bin/osascript",
         "-e",
         DIALOG,
         body,
+        "transport" if transport else "review",
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         env={"PATH": "/usr/bin:/bin"},
     )
     try:
-        async with asyncio.timeout(165):
+        async with asyncio.timeout(155):
             value, _ = await proc.communicate()
     except TimeoutError:
+        log("Окно согласия закрыто по тайм-ауту. Разрешение не выдано.")
         return None
     finally:
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
-    if proc.returncode == 0 and value.strip() in (b"0", b"1", b"2", b"3"):
-        return int(value)
+    return decision(proc.returncode, value.strip(), transport=transport)
+
+
+def decision(status, value, *, transport):
+    if status == 0:
+        if value in (b"1", b"2", b"3") or (transport and value == b"0"):
+            return int(value)
+        if value == b"no":
+            log("На этом Mac выбран отказ.")
+            return None
+        if value == b"timeout":
+            log("Решение не получено вовремя. Разрешение не выдано.")
+            return None
+    log("Не удалось подтвердить выбор в окне macOS. Ничего не разрешено.")
     return None
 
 
@@ -66,7 +88,7 @@ def introduction(host):
         "Сценарий не входит в аккаунт и не запускает модели. Авторство ответа не удостоверяется.\n\n"
         "Разрешены только служебные сообщения, sum.txt (12 + 19), пробы связи и первые N заданий "
         "(сумма, оператор сложения, уникальные символы). Код потребует отдельного согласия.\n"
-        "Введите 3 для всех заданий, 1 или 2 для части, 0 только для связи. Нажмите «Разрешить»."
+        "Выберите лимит и нажмите «Подтвердить». Без выбора задания не отправляются."
     )
 
 
@@ -139,7 +161,7 @@ async def code_decision():
         "1. Исправить расчёт объединения интервалов.\n"
         "2. Предложить ошибку двоичного поиска и контрпример.\n"
         "3. Проверить исправление на примере с повторами.\n\n"
-        "Введите число от 1 до 3 для первых N заданий и нажмите «Разрешить». "
+        "Выберите первые 1, 2 или 3 задания и нажмите «Подтвердить». "
         "Отказ или отсутствие ответа отменит эту часть."
     )
     return f"yes {count}" if count else "no"
@@ -151,7 +173,7 @@ async def guest(host):
         "Запустите из интерактивного терминала на Mac",
     )
     log("Подтверждение на экране владельца Mac. Ctrl+C завершает сеанс.")
-    count = await consent(introduction(host))
+    count = await consent(introduction(host), transport=True)
     if count is None:
         log("Нет подтверждения, соединение не открыто.")
         return

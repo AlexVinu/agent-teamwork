@@ -501,11 +501,13 @@ def denied_file(p):
 
 
 async def confirm_delivery(p, key):
-    async with asyncio.timeout(12):
+    # A single relay delivery may take up to 100 s. Never outlive run()'s deadline.
+    async with asyncio.timeout(110):
         while True:
             status = p.db.execute("SELECT status FROM q WHERE id=?", (key,)).fetchone()[
                 0
             ]
+            maintenance.ready()
             if status == "delivered":
                 return
             check(status == "queued", "Уведомление отклонено")
@@ -684,7 +686,37 @@ async def check_transport(p, link, sample_id, log):
     )
 
 
+def task_timings(p):
+    """Report only ordinals, receipt counts and elapsed whole seconds."""
+    rows = p.db.execute(
+        """SELECT COUNT(DISTINCT r.id),
+                  MIN(CASE WHEN a.event='queued' THEN a.ts END),
+                  MAX(CASE WHEN a.event IN ('answered','rejected') THEN a.ts END)
+           FROM q AS t
+           LEFT JOIN audit AS a ON a.item=t.id
+           LEFT JOIN q AS r ON r.parent=t.id AND r.side='in' AND r.kind='answer'
+           WHERE t.side='out' AND t.kind='task'
+           GROUP BY t.rowid ORDER BY t.rowid"""
+    )
+    for n, (answers, start, end) in enumerate(rows, 1):
+        elapsed = (
+            end - start
+            if answers and start is not None and end is not None and end >= start
+            else None
+        )
+        yield n, answers, elapsed
+
+
 async def host_session(p, link, read, log):
+    try:
+        await host_commands(p, link, read, log)
+    finally:
+        for index, count, seconds in task_timings(p):
+            elapsed = "—" if seconds is None else f"{seconds} с"
+            log(f"Задание {index} · ответов {count} · от очереди до ответа {elapsed}")
+
+
+async def host_commands(p, link, read, log):
     confirmed = False
     if p.same_build:
         denied_file(p)
@@ -721,7 +753,7 @@ async def host_session(p, link, read, log):
                 log("Запрос обновления · " + row[0])
                 del notices[key]
         if suite and not pending and index >= p.limit:
-            log(f"Серия завершена. Отправлено заданий Codex · {index}.")
+            log(f"Серия завершена. Отправлено тестовых заданий · {index}.")
             suite = False
         cmd = "test" if suite and not pending else await read()
         if cmd is None:
@@ -737,7 +769,7 @@ async def host_session(p, link, read, log):
                 or not p.limit
                 or p.code_requested
             ):
-                log("Предложение доступно один раз после первой серии с Codex.")
+                log("Предложение доступно один раз после первой серии заданий.")
                 continue
             if await code_session(p, read, log):
                 await confirm_delivery(p, notify(p, "finish"))
@@ -801,12 +833,20 @@ def terminal():
     return read
 
 
-async def wait_peer(p, read):
+async def wait_peer(p, read, log=print):
     while True:
         maintenance.ready()
         value = await read()
-        if value is not None:
+        if value is None:
+            continue
+        if value == "stop":
+            return None
+        try:
             return peer_key(value, p.code)
+        except (ValueError, iroh.IrohError):
+            log(
+                "Скопируйте открытый ID второго устройства целиком или введите stop. Ваш ID не изменился."
+            )
 
 
 class GuestAgent(Agent):
@@ -929,7 +969,9 @@ async def run(host_key, minutes, attempts):
         "Установка по сети запрещена."
     )
     if host:
-        log("Ваш Codex не запускает модель. Подтвердите ключ второго Mac отдельно.")
+        log(
+            "Ваш Codex не запускает модель. Подтвердите ключ второго устройства отдельно."
+        )
     else:
         peer_key(host_key)
         log(
@@ -960,8 +1002,12 @@ async def run(host_key, minutes, attempts):
         async def interact():
             read = terminal()
             if host:
-                log("Вставьте открытый идентификатор второго Mac")
-                peer = await wait_peer(p, read)
+                log(
+                    "Вставьте открытый идентификатор второго устройства или введите stop для выхода."
+                )
+                peer = await wait_peer(p, read, log)
+                if peer is None:
+                    return
             else:
                 peer = peer_key(host_key, p.code)
             maintenance.ready()
@@ -1070,7 +1116,7 @@ async def code_session(p, read, log):
             )
             await asyncio.sleep(0.2)
     if p.code_choice == code_trial.DECLINE:
-        log("Гость отклонил предложение. Задачи с кодом не отправлены.")
+        log("Нет согласия гостя. Задачи с кодом не отправлены.")
         return False
     count = next(
         n for n, answer in code_trial.ACCEPT.items() if answer == p.code_choice

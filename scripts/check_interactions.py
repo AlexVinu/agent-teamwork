@@ -36,6 +36,8 @@ GUARDS = {
         ),
         (
             "model_cli.codex_global_context_and_plaintext_login_are_rejected",
+            "model_cli.store_errors_and_existing_sessions_block_browser_before_login",
+            "device_check.failed_logout_keeps_only_scoped_retry_and_preserves_stage",
             "model_cli.claude_rejects_tools_hooks_or_an_unrelated_final_result",
             "gemini.fail_closed_before_disclosure_and_on_changed_identity",
             "inference.loopback_and_resource_controls",
@@ -106,9 +108,16 @@ GUARDS = {
         (
             "desktop_chat.read_only_selected_task_once_then_preview_answer",
             "git.assemble",
+            "device_check.open_chat_six_answers_no_cli_or_provider_login",
+            "governance.cli_custom_invite_needs_signatures_and_sync_is_reviewed",
         ),
         (
             "consent.file_tampering_expiry_and_regrant",
+            "device_check.open_chat_owner_limit_requires_unambiguous_decision",
+            "device_check.open_chat_requires_owner_dialog_and_excludes_unexpected_prompts",
+            "git.terminal_git_requires_review_and_detects_policy_regrant",
+            "git.project_rollback_preview_rejects_moved_head_and_lost_access",
+            "governance.policy_cli_plain_permissions_deny_stale_and_preserve_scope",
             "panel.group_preview_is_atomic_and_binds_routing_and_file",
             "mcp.cross_peer_delivery_requires_a_person_after_restarting_mcp",
         ),
