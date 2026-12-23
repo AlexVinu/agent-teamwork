@@ -558,7 +558,7 @@ def launch():
             for key in state["policy"]["auto"]
             if key in state["team"]
         ]
-        if senders and state.get("provider") != "gemini":
+        if senders:
             count = simpledialog.askinteger(
                 tr("Лимит на запуск"),
                 tr("Разрешены автоответы для ")
@@ -592,7 +592,13 @@ def launch():
             ]
             if count:
                 summary.append(tr("Отправители") + " · " + ", ".join(senders))
-                if state["provider"] != "local":
+                if state["provider"] == "gemini":
+                    summary.append(
+                        tr(
+                            "Передавать в Google только прямые текстовые задания через Gemini CLI? Вложения останутся в очереди."
+                        )
+                    )
+                elif state["provider"] != "local":
                     summary.append(
                         tr(
                             "Задания и принятые вложения могут быть отправлены провайдеру модели."
@@ -609,6 +615,7 @@ def launch():
             "start",
             network=kind,
             count=count,
+            gemini_text=bool(count and state["provider"] == "gemini"),
             presence="yes" if presence.get() else "no",
             share_slot=share,
             revision=state["revision"],

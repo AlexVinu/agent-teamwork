@@ -119,6 +119,37 @@ class Providers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args[args.index("--tools") + 1], "")
             self.assertIn("--strict-mcp-config", args)
             self.assertIn("test", prompt)
+            cli.return_value = "sk-" + "a" * 32
+            with self.assertRaisesRegex(ValueError, "секрет"):
+                await agent.solve({"text": "test"})
+
+    async def test_codex_login_uses_only_read_account(self):
+        import asyncio
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = asyncio.StreamReader()
+                self.stdin = self
+                self.methods = []
+
+            def write(self, data):
+                request = json.loads(data)
+                self.methods.append(request["method"])
+                if "id" not in request:
+                    return
+                result = {}
+                if request["method"] == "account/read":
+                    if request["params"] != {"refreshToken": False}:
+                        raise AssertionError("Unexpected token operation")
+                    result = {"account": {"type": "chatgpt", "email": "User@Localhost"}}
+                self.stdout.feed_data(json.dumps({"id":request["id"], "result":result}).encode() + b"\n")
+
+            async def drain(self):
+                pass
+
+        client = FakeProcess()
+        self.assertEqual(await account.read_account(client), "user@localhost")
+        self.assertEqual(client.methods, ["initialize", "initialized", "account/read"])
 
     async def test_gemini_metadata(self):
         with (

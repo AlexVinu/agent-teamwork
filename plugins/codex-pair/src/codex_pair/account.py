@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from . import __version__
+from . import __version__, cli_process
 from .discovery import find_client
 from .privacy import secret_check
 
@@ -58,18 +58,14 @@ async def identity(salt):
 
 async def codex_login():
     """Match the signed-in CLI profile locally. Never expose an email or token."""
-    proc = await asyncio.create_subprocess_exec(
-        executable("codex"),
-        "app-server",
-        "--stdio",
-        cwd=Path.home(),
-        env=child_env(),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        limit=2**20,
-    )
+    async with cli_process.child(
+        executable("codex"), "app-server", "--stdio", cwd=Path.home(), env=child_env()
+    ) as proc:
+        async with asyncio.timeout(18):
+            return await read_account(proc)
 
+
+async def read_account(proc):
     async def rpc(method, params, number=None):
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
         if number is not None:
@@ -86,31 +82,18 @@ async def codex_login():
                 break
         raise RuntimeError("Codex CLI не ответил на " + method)
 
-    try:
-        async with asyncio.timeout(18):
-            await rpc(
-                "initialize",
-                {"clientInfo": {"name": "codex_pair", "version": __version__}},
-                1,
-            )
-            await rpc("initialized", {})
-            info = await rpc("account/read", {"refreshToken": False}, 2)
-            account = info.get("account") or {}
-            email = (account.get("email") or "").strip().lower()
-            if account.get("type") != "chatgpt" or not email:
-                raise RuntimeError("Нужен вход через ChatGPT в Codex CLI.")
-            return email
-    finally:
-        if proc.returncode is None:
-            try:
-                proc.terminate()
-            except ProcessLookupError:
-                pass
-        try:
-            await asyncio.wait_for(proc.wait(), 2)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
+    await rpc(
+        "initialize",
+        {"clientInfo": {"name": "codex_pair", "version": __version__}},
+        1,
+    )
+    await rpc("initialized", {})
+    info = await rpc("account/read", {"refreshToken": False}, 2)
+    account = info.get("account") or {}
+    email = (account.get("email") or "").strip().lower()
+    if account.get("type") != "chatgpt" or not email:
+        raise RuntimeError("Нужен вход через ChatGPT в Codex CLI.")
+    return email
 
 
 def prompt_for(task):
@@ -178,25 +161,20 @@ async def solve(task):
             "multi_agent_v2",
         ):
             args += ["--disable", feature]
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            "-",
-            cwd=tmp,
-            env=child_env(),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        try:
+        async with cli_process.child(
+            *args, "-", cwd=tmp, env=child_env(), capture=False
+        ) as proc:
             async with asyncio.timeout(240):
-                await proc.communicate(prompt.encode())
-            if proc.returncode or not result.is_file():
+                await cli_process.exchange(proc, prompt.encode())
+            if (
+                not result.is_file()
+                or result.is_symlink()
+                or result.stat().st_nlink != 1
+                or result.stat().st_size > 64000
+            ):
                 raise RuntimeError("Codex exec не вернул результат.")
             answer = result.read_text(encoding="utf-8").strip()
             if not answer or len(answer) > 16000:
                 raise ValueError("Ответ пуст или слишком длинный.")
+            secret_check(answer)
             return answer
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()

@@ -132,6 +132,23 @@ jobs:
           grep -F 'agent-teamwork (' <<< "$inventory"
           grep -F 'Enabled (User): true' <<< "$inventory"
           grep -F 'agent_teamwork' <<< "$inventory"
+          # Check the locked CLI version and isolated tool policy with no task or account.
+          "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB - <<'PYTHON'
+          import asyncio, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path("plugins/codex-pair/src").resolve()))
+          from codex_pair import cli_process, gemini
+          async def validate():
+              await gemini.preflight()
+              with tempfile.TemporaryDirectory() as tmp:
+                  cwd, env = gemini.isolated(Path(tmp))
+                  async with cli_process.child(*gemini.command(), "--list-extensions",
+                          "--admin-policy", "no-tools.toml", cwd=cwd, env=env) as proc:
+                      result = await asyncio.wait_for(cli_process.exchange(proc), 35)
+                  assert "agent_teamwork" not in result and "agent-teamwork" not in result
+                  assert not (Path(tmp) / ".gemini/google_accounts.json").exists()
+          asyncio.run(validate())
+          PYTHON
       - name: Collect verified installers for manual review
         if: github.event_name == 'workflow_dispatch'
         shell: bash

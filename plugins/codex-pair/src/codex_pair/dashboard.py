@@ -221,11 +221,15 @@ class Panel:
                 )
                 maintenance.ready()
                 count = int(d["count"])
-                check(not count or p.provider != "gemini", "Gemini работает через MCP")
+                gemini_text = bool(count and p.provider == "gemini" and d.get("gemini_text") is True)
+                if count and p.provider == "gemini":
+                    check(gemini_text and "expected" in d, "Подтвердите передачу текста в Gemini CLI")
+                    check(p.policy.get("daily") is not None, "Задайте суточный лимит для автоответов")
                 check(0 <= count <= 100, "Лимит 0–100")
                 if d.get("network") in ("local", "mixed"):
                     self.hub.start(self.agent, root, count, d.get("presence") == "yes",
-                                   mixed=d["network"] == "mixed", share_slot=d.get("share_slot") is True)
+                                   mixed=d["network"] == "mixed", share_slot=d.get("share_slot") is True,
+                                   gemini_text=gemini_text)
                 else:
                     check(d.get("network") == "internet", "Выберите способ связи")
                     self.jobs[root] = await asyncio.to_thread(
@@ -254,6 +258,7 @@ class Panel:
                             "--internet",
                             "--auto",
                             str(count),
+                            *(["--gemini-text"] if gemini_text else []),
                             *(["--share-slot"] if d.get("share_slot") is True else []),
                             *(["--presence"] if d.get("presence") == "yes" else []),
                         ],

@@ -9,7 +9,7 @@ from contextlib import nullcontext
 
 import iroh
 
-from . import account, maintenance, synchronization
+from . import account, gemini, maintenance, synchronization
 from .files import MAX_WIRE, check
 from .inference import LowMemory
 from .native import status_io, worker_lock
@@ -40,7 +40,8 @@ def address(value):
 
 
 class Link:
-    def __init__(self, project, auto=0, *, share_slot=False):
+    def __init__(self, project, auto=0, *, share_slot=False, gemini_text=False):
+        self.gemini_text = gemini_text is True
         self.share_slot = share_slot
         self.p = project
         self.left = auto
@@ -62,12 +63,15 @@ class Link:
         async with self.guard:
             await self.p.verify()
 
+    async def check_generation(self):
+        if self.left and self.p.provider == "gemini":
+            check(self.gemini_text, "Подтвердите передачу текста в Gemini CLI")
+            check(self.p.policy.get("daily") is not None, "Задайте суточный лимит для автоответов")
+            await gemini.preflight()
+
     async def start(self, *, internet=False, listen=None, routes=None, presence=False):
-        check(
-            not self.left or self.p.provider != "gemini",
-            "Gemini поддерживает только ответы через MCP",
-        )
         await self.verify()
+        await self.check_generation()
         check(self.p.code in self.p.team, "Нужно приглашение")
         maintenance.ready()
         self.network = "internet" if internet else "direct"
@@ -373,7 +377,9 @@ class Link:
     def permitted(self, task):
         if "trail" in task or "source" in task:
             return False
-        if self.p.provider == "local" and "file" in task:
+        if self.p.provider in ("local", "gemini") and "file" in task:
+            return False
+        if self.p.provider == "gemini" and (not self.gemini_text or self.p.policy.get("daily") is None):
             return False
         try:
             self.p.authorize(task["sender"], self.p.code, task)

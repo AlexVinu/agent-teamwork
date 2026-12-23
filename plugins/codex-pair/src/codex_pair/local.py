@@ -14,8 +14,8 @@ from .store import Project
 
 
 class LocalLink(Link):
-    def __init__(self, project, count, hub, share_slot=False):
-        super().__init__(project, count, share_slot=share_slot)
+    def __init__(self, project, count, hub, share_slot=False, gemini_text=False):
+        super().__init__(project, count, share_slot=share_slot, gemini_text=gemini_text)
         self.network = "local"
         self.hub = hub
         self.routes = hub.links
@@ -39,6 +39,7 @@ class LocalLink(Link):
                     self.lock.close()
                 raise
             return
+        await self.check_generation()
         self.presence = presence
         maintenance.ready()
         self.lock = self.p.connection_lock()
@@ -160,18 +161,18 @@ class LocalHub:
             loop.close()
             asyncio.set_event_loop(None)
 
-    def start(self, agent, root, count, presence, mixed=False, share_slot=False):
+    def start(self, agent, root, count, presence, mixed=False, share_slot=False, gemini_text=False):
         if self.loop is None:
             self.loop = asyncio.new_event_loop()
             self.thread = threading.Thread(target=self._run_loop, args=(self.loop,), daemon=True)
             self.thread.start()
         return asyncio.run_coroutine_threadsafe(
-            self._start(agent, root, count, presence, mixed, share_slot), self.loop
+            self._start(agent, root, count, presence, mixed, share_slot, gemini_text), self.loop
         ).result()
 
-    async def _start(self, agent, root, count, presence, mixed, share_slot=False):
+    async def _start(self, agent, root, count, presence, mixed, share_slot=False, gemini_text=False):
         project = Project(root, agent=agent)
-        link = LocalLink(project, count, self, share_slot)
+        link = LocalLink(project, count, self, share_slot, gemini_text)
         try:
             await link.start(presence=presence, mixed=mixed)
         except BaseException:

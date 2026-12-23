@@ -68,7 +68,6 @@ def validate_form(state, fields):
             {"task", "answer"} <= set(fields["types"]),
             tr("Для автоответов нужны задания и ответы"),
         )
-        check(state.get("provider") != "gemini", tr("Gemini работает через MCP"))
         check(fields["daily"] is not None, tr("Задайте суточный лимит для автоответов"))
     check(
         not fields["accept"] or not fields["accept_from"],
@@ -262,7 +261,13 @@ def permissions(window, state, request):
         wraplength=340,
     ).pack(anchor="w", pady=10)
     if state.get("provider") == "gemini":
-        selectors["auto"].configure(state="disabled")
+        ttk.Label(
+            limits_box,
+            text=tr(
+                "Gemini CLI 0.74.1 · только текст. Нужен вход Google с системным хранилищем."
+            ),
+            wraplength=340,
+        ).pack(anchor="w")
 
     grants = [(path, None) for path in policy["files"]] + policy["shares"]
     paths = ttk.Treeview(files, columns=("file", "target"), show="headings", height=7)
