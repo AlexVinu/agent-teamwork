@@ -242,6 +242,19 @@ class Project:
                 return key
         raise ValueError("Участник не найден")
 
+    def policy_state(self):
+        return {
+            "public_id": self.code,
+            "project": str(self.root),
+            "revision": self.doc.get("revision"),
+            "policy": self.policy,
+            "accept_files": self.get("accept_files", False),
+            "outbox": [item for item, in self.db.execute(
+                "SELECT id FROM q WHERE side='out' AND status IN ('queued','waiting') "
+                "AND kind!='roster' ORDER BY rowid"
+            )],
+        }
+
     def configure(
         self,
         types,
@@ -257,6 +270,7 @@ class Project:
         daily=None,
         repeats=None,
         per_sender=None,
+        expected=None,
     ):
         for value in (daily, repeats, per_sender):
             check(
@@ -269,11 +283,11 @@ class Project:
             check(path not in common, "Уберите персональный файл из общего списка")
             restricted.setdefault(path, []).append(name)
         files = common + list(restricted)
-        for path in files:
-            read_file(self.root, path)
         check(set(types) <= {"message", "task", "answer"}, "Неверный тип")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if expected is not None:
+                check(expected == self.policy_state(), "Права или очередь изменились. Обновите проект")
             check(
                 set(fallback) <= set(peers) if peers is not None else True,
                 "Резервный исполнитель должен быть разрешён",
@@ -294,9 +308,18 @@ class Project:
                 )
                 return list(dict.fromkeys(self.resolve(n) for n in names))
 
+            before = self.policy
+            for path in files:
+                # A missing or newly sensitive file must never prevent revocation.
+                if (path in before["files"] or path in restricted and
+                    set(keys(restricted[path])) <= set(before.get("file_peers", {}).get(path, []))):
+                    continue
+                secret_check(path, key=self.key)
+                secret_check(read_file(self.root, path), key=self.key)
             self.db.execute(
                 "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'policy')"
             )
+            self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
             self.save("accept_files", bool(accept_files))
             self.save(
                 "policy",
@@ -310,8 +333,8 @@ class Project:
                         path: keys(names) for path, names in restricted.items()
                     },
                     "accept_from": None if accept_files else keys(accept_from),
-                    "auto": [self.resolve(n) for n in auto],
-                    "fallback": [self.resolve(n) for n in fallback],
+                    "auto": keys(auto),
+                    "fallback": keys(fallback),
                     "peers": None
                     if peers is None
                     else [self.resolve(n) for n in peers],
@@ -613,7 +636,7 @@ class Project:
         check_payload(job, self.key)
         return [*trail, row[1]]
 
-    def enqueue(self, kind, text, to=None, area=None, file=None, parent=None, source=None):
+    def prepare_packets(self, kind, text, to=None, area=None, file=None, parent=None, source=None):
         secret_check(text, key=self.key)
         team = self.team
         trail = None
@@ -667,11 +690,30 @@ class Project:
         if file:
             content = read_file(self.root, file)
             secret_check(content, key=self.key)
-        result = []
-        for key, d in packets:
-            if file:
+            for key, d in packets:
                 d["file"]["content"] = content
                 self.authorize(self.code, key, d)
+        return packets
+
+    def dispatch_plan(self, packets):
+        first = packets[0][1]
+        return {
+            "project": str(self.root),
+            "profile": self.code,
+            "revision": self.doc["revision"],
+            "targets": {key: self.team[key]["name"] for key, _ in packets},
+            "content": {k: v for k, v in first.items() if k not in ("id", "to", "sender")},
+            "reference": self.get("git", {}) if "file" in first else None,
+        }
+
+    def enqueue(self, kind, text, to=None, area=None, file=None, parent=None, source=None, *, confirmed=None):
+        packets = self.prepare_packets(kind, text, to, area, file, parent, source)
+        if confirmed is not None:
+            check(self.dispatch_plan(packets) == confirmed,
+                  "Содержимое или получатели изменились. Проверьте отправку заново")
+        team = self.team
+        result = []
+        for key, d in packets:
             self.insert(key, "out", d)
             if (
                 kind == "task"

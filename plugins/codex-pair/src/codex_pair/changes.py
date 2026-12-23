@@ -77,10 +77,10 @@ def remote(p):
     return repo
 
 
-def configure(p, mode, files, repo=None):
+def reference_plan(p, mode, files, repo=None):
     check(p.doc.get("owner") == p.code, "Только владелец")
     check(mode in ("off", "commit", "pr"), "Режим Git")
-    cfg = {"mode": mode, "files": files}
+    cfg = {"mode": mode, "files": list(dict.fromkeys(files)) if mode != "off" else []}
     if mode != "off":
         cfg.update(current(p))
         if mode == "pr":
@@ -91,8 +91,25 @@ def configure(p, mode, files, repo=None):
             )
         for name in files:
             snapshot(p, cfg, name)
+    return {
+        "project": str(p.root),
+        "profile": p.code,
+        "revision": p.doc["revision"],
+        "previous": p.get("git", {"mode": "off"}),
+        "next": cfg,
+        "cancel": [key for key, in p.db.execute(
+            "SELECT id FROM edits WHERE state='pending' ORDER BY rowid"
+        )],
+    }
+
+
+def configure(p, mode, files, repo=None, *, confirmed=None):
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
+        plan = reference_plan(p, mode, files, repo)
+        if confirmed is not None:
+            check(confirmed == plan, "Эталон или задания изменились. Проверьте заново")
+        cfg = plan["next"]
         p.db.execute("UPDATE edits SET state='cancelled' WHERE state='pending'")
         p.save("git", cfg)
     return cfg
@@ -142,7 +159,7 @@ def reservations(p):
     }
 
 
-def assign(p, file, text, to=None, area=None):
+def assign(p, file, text, to=None, area=None, *, confirmed=None):
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
         cfg = p.get("git", {})
@@ -152,7 +169,7 @@ def assign(p, file, text, to=None, area=None):
         busy = reservations(p).get(file)
         if busy:
             raise ValueError(f"Файл уже занят · {busy['agent']} · задача {busy['id']}")
-        job = p.enqueue("task", PREFIX + text, file=file, to=to, area=area)[0]
+        job = p.enqueue("task", PREFIX + text, file=file, to=to, area=area, confirmed=confirmed)[0]
         # The transaction rolls the job back if verification fails.
         raw, _ = snapshot(p, cfg, file)
         check(len(raw) <= 10000, "Для автоправки нужен файл до 10 000 байт")
@@ -322,9 +339,13 @@ def publication(p, key, confirmed=None):
     return url
 
 
-def release(p, key):
+def release(p, key, *, expected=None):
     check(p.code == p.doc.get("owner"), "Только владелец")
     with p.db:
+        p.db.execute("BEGIN IMMEDIATE")
+        if expected is not None:
+            check(p.db.execute("SELECT path,state,base FROM edits WHERE id=?", (key,)).fetchone()
+                  == tuple(expected), "Резервирование изменилось")
         check(
             p.db.execute(
                 "UPDATE edits SET state='released' WHERE id=?", (key,)

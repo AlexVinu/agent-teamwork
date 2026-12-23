@@ -68,6 +68,21 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
             read.assert_not_called()
         self.assertFalse(self.p.history())
 
+    async def test_preview_rechecks_pending_edits_and_git_head(self):
+        p = self.p
+        plan = changes.reference_plan(p, "commit", ["example.py"])
+        task = changes.assign(p, "example.py", "propose change")
+        with self.assertRaisesRegex(ValueError, "изменились"):
+            changes.configure(p, "commit", ["example.py"], confirmed=plan)
+        with self.assertRaisesRegex(ValueError, "изменилось"):
+            changes.release(p, task["id"], expected=["example.py","committed",self.cfg["base"]])
+        self.assertIn("example.py", changes.reservations(p))
+        changes.release(p, task["id"], expected=["example.py","pending",self.cfg["base"]])
+        changes.git(p, "commit", "--allow-empty", "-m", "next")
+        with self.assertRaisesRegex(ValueError, "изменились"):
+            changes.configure(p, "commit", ["example.py"], confirmed=plan)
+        self.assertEqual(p.get("git"), self.cfg)
+
     async def test_reservation_preview(self):
         key = changes.assign(self.p, "example.py", "update")["id"]
         self.assertEqual(changes.reservations(self.p)["example.py"],

@@ -85,6 +85,12 @@ def exercise(window):
                 isinstance(w, tk.Toplevel) and "beta" in w.title()
                 for w in widgets(window)
             )
+            for action, title in (("Права","Права проекта"), ("Эталон…","Эталон Git"),
+                                  ("Поручить","Поручить задание"),("Написать всем","Общий чат")):
+                buttons[action].invoke()
+                dialog = window.grab_current()
+                assert isinstance(dialog, tk.Toplevel) and dialog.title() == title
+                dialog.destroy()
             captured = []
 
             def save(dialog, revision, fields):

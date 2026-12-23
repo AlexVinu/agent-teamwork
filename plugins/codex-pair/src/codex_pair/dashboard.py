@@ -180,15 +180,33 @@ class Panel:
                     daily=d.get("daily"),
                     repeats=d.get("repeats"),
                     per_sender=d.get("per_sender"),
+                    expected=d.get("expected"),
                 )
+            elif op == "preview_reference":
+                return changes.reference_plan(p, d["mode"], d["files"], d.get("repo"))
             elif op == "reference":
-                changes.configure(p, d["mode"], d["files"], d.get("repo"))
+                changes.configure(p, d["mode"], d["files"], d.get("repo"), confirmed=d.get("confirmed"))
+            elif op in ("preview_dispatch", "dispatch"):
+                kind = {"send": "message", "delegate": "task", "answer": "answer", "edit": "task"}[d["action"]]
+                args = dict(d["args"])
+                if kind == "answer":
+                    args["parent"] = args.pop("id")
+                if op == "preview_dispatch":
+                    if d["action"] == "edit":
+                        check(p.doc["owner"] == p.code, "Только владелец")
+                        args["text"] = changes.PREFIX + args["text"]
+                    return p.dispatch_plan(p.prepare_packets(kind, **args))
+                check(isinstance(d.get("confirmed"), dict), "Подтвердите отправку")
+                if d["action"] == "edit":
+                    result = changes.assign(p, **args, confirmed=d["confirmed"])
+                else:
+                    result = p.send(kind, **args, confirmed=d["confirmed"])
             elif op == "collect":
                 result = await p.collect(d["batch"], 0)
             elif op == "assemble":
                 result = review.assemble(p, d["ids"])
             elif op == "release":
-                changes.release(p, d["id"])
+                changes.release(p, d["id"], expected=d.get("expected"))
             elif op == "start":
                 check(p.code in p.team, "Примите приглашение")
                 check(
@@ -263,6 +281,7 @@ class Panel:
             return {
                 **status(p),
                 "folders": self.folders(),
+                "policy_state": p.policy_state(),
                 "running": self.running(root),
                 "isolated": [key for key in p.team if p.isolated(key)],
                 "history": p.history(),

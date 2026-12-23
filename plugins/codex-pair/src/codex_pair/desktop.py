@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import __version__, invites, maintenance, presets
+from . import controls as dialogs
 from .dashboard import ENTRY, Workspace
 from .directory import card, hierarchy
 from .privacy import safe_error
@@ -103,7 +104,21 @@ def launch():
             try:
                 result = future.result()
             except Exception as error:  # noqa: BLE001 - show worker errors in the window
-                notice.set(str(error) or type(error).__name__)
+                notice.set(safe_error(error))
+                return
+            if op in ("preview_dispatch", "preview_reference"):
+                dispatch = op == "preview_dispatch"
+                summary = dialogs.dispatch_summary(result) if dispatch else json.dumps(
+                    result, ensure_ascii=False, indent=2)
+                if not dispatch:
+                    summary = "Новый эталон отменит перечисленные ожидающие правки.\n\n" + summary
+                notice.set("Проверьте параметры")
+                dialogs.confirm(
+                    window,
+                    "Отправить из проекта" if dispatch else "Изменить эталон Git",
+                    summary,
+                    lambda: request("dispatch" if dispatch else "reference", **fields, confirmed=result),
+                )
                 return
             if op == "preview_join":
                 notice.set("Вступление отменено")
@@ -159,6 +174,10 @@ def launch():
                 body.insert(
                     "1.0", content["diff"] if op == "review" else content["text"]
                 )
+                if op == "read" and "file" in content:
+                    attachment = content["file"]
+                    body.insert("end", "\n\nВнешнее вложение · " + attachment["name"] + "\n\n")
+                    body.insert("end", attachment["content"])
                 body.configure(state="disabled")
 
         finish()
@@ -681,70 +700,28 @@ def launch():
             request("quarantine", key=key, enabled=enabled, revision=state["revision"])
 
     def permissions():
-        if busy or not state["revision"]:
+        if not busy and state and state["revision"]:
+            dialogs.permissions(window, state, request)
+
+    def reference():
+        if not busy and state:
+            dialogs.reference(window, state, request)
+
+    def release():
+        if busy or not state:
             return
-        popup = tk.Toplevel(window)
-        popup.title("Права · только текст")
-        popup.transient(window)
-        popup.grab_set()
-        ttk.Label(
-            popup, text="Разрешить обмен с выбранными участниками", padding=12
-        ).pack()
-        peers = tk.Listbox(popup, selectmode="multiple", exportselection=False)
-        peers.pack(fill="both", expand=True, padx=12)
-        allowed = state["policy"].get("peers")
-        for key, member in state["team"].items():
-            if key != state["public_id"]:
-                peers.insert("end", member["name"])
-                if allowed is None or key in allowed:
-                    peers.selection_set(peers.size() - 1)
-        flags = {}
-        for kind, label in [
-            ("message", "Сообщения"),
-            ("task", "Задания"),
-            ("answer", "Ответы"),
-        ]:
-            flags[kind] = tk.BooleanVar(value=kind in state["policy"]["types"])
-            ttk.Checkbutton(popup, text=label, variable=flags[kind]).pack(
-                anchor="w", padx=12
-            )
-
-        auto = tk.BooleanVar(value=False)
-        if state.get("provider") != "gemini":
-            ttk.Checkbutton(popup, text="Разрешить автоответы выбранным участникам",
-                            variable=auto).pack(anchor="w", padx=12)
-        daily = tk.StringVar(value=str(state["policy"].get("daily") if state["policy"].get("daily") is not None else 10))
-        if state.get("provider") != "gemini":
-            ttk.Label(popup, text="Попыток за 24 часа для проекта (0–10000)").pack(anchor="w",padx=12)
-            ttk.Entry(popup, textvariable=daily).pack(anchor="w",padx=12)
-
-        def save():
-            names = [peers.get(i) for i in peers.curselection()]
-            types = [k for k, v in flags.items() if v.get()]
-            policy = text_policy(state, names, types)
-            summary = "Автоответы отключены"
-            if auto.get():
-                if not names or not {"task","answer"} <= set(types):
-                    messagebox.showerror("Права","Выберите участников, задания и ответы",parent=popup)
-                    return
-                try:
-                    limit = int(daily.get())
-                    if not 0 <= limit <= 10000:
-                        raise ValueError
-                except ValueError:
-                    messagebox.showerror("Права","Нужно число от 0 до 10000",parent=popup)
-                    return
-                policy.update(auto=names,daily=limit)
-                summary = f"Автоответы выбранным участникам · до {limit} попыток за 24 часа"
-            if messagebox.askyesno(
-                "Изменить права",
-                f"{state['project']}\nУчастники · {', '.join(names) or 'никто'}\nТипы · {', '.join(types) or 'нет'}\n{summary}\nОтключить передачу и приём файлов и переназначение. Отменить ожидающие отправки?",
-                parent=popup,
-            ):
-                popup.destroy()
-                request("policy", **policy)
-
-        ttk.Button(popup, text="Применить…", command=save).pack(pady=12)
+        selected = tables["edits"].selection()
+        row = next((e for e in state["edits"] if e["id"] in selected), None)
+        if not row:
+            notice.set("Выберите правку")
+            return
+        if messagebox.askyesno(
+            "Освободить файл",
+            f"{state['project']}\n{row['path']}\n{row['id']}\nПрекратить ожидание правки? Локальные коммиты сохранятся.",
+            default="no",
+        ):
+            request("release", id=row["id"], revision=state["revision"],
+                    expected=[row["path"], row["state"], row["base"]])
 
     actions = ttk.Frame(roster)
     actions.pack(fill="x", pady=6)
@@ -793,45 +770,15 @@ def launch():
     def compose(op):
         if busy or not state:
             return
-        names = [
-            m["name"] for key, m in state["team"].items() if key != state["public_id"]
-        ]
-        args = {}
+        incoming = None
         if op == "answer":
             selection = tables["board"].selection()
-            incoming = next(
-                (
-                    item
-                    for item in state["board"]
-                    if item["side"] == "in" and selection and item["id"] == selection[0]
-                ),
-                None,
-            )
+            incoming = next((item for item in state["board"] if item["side"] == "in"
+                            and item["id"] in selection and not item.get("redacted")), None)
             if not incoming:
                 notice.set("Выберите входящее задание")
                 return
-            args["id"] = incoming["id"]
-            recipient = incoming["peer"]
-        elif op == "send":
-            recipient = "вся команда"
-            args["to"] = "*"
-        else:
-            recipient = simpledialog.askstring(
-                "Получатель", "Имя участника · " + ", ".join(names)
-            )
-            if not recipient:
-                return
-            if recipient not in names:
-                notice.set("Нет такого участника")
-                return
-            args["to"] = recipient
-            if op == "direct":
-                op = "send"
-        text = simpledialog.askstring(
-            "Задание" if op == "delegate" else "Сообщение", "Получатель — " + recipient
-        )
-        if text and text.strip():
-            request(op, args=dict(args, text=text), revision=state["revision"])
+        dialogs.compose(window, state, request, op, incoming)
 
     def inspect(key):
         selected = tables[key].selection()
@@ -854,7 +801,13 @@ def launch():
             "Сравнить" if key == "edits" else "Прочитать",
             lambda k=key: inspect(k),
         )
-        if key == "chat":
+        if key == "edits":
+            owner_actions.extend([
+                button(controls, "Эталон…", reference),
+                button(controls, "Поручить правку", lambda: compose("edit")),
+                button(controls, "Освободить", release),
+            ])
+        elif key == "chat":
             button(controls, "Написать всем", lambda: compose("send"))
         elif key == "board":
             button(controls, "Поручить", lambda: compose("delegate"))

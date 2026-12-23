@@ -83,6 +83,73 @@ class PanelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("approve_link",**{**fields,"link":new_link})
 
+    def test_native_policy_roundtrip_and_stale_consent(self):
+        from codex_pair.controls import policy_diff, policy_form, validate_form
+
+        a = self.call("open", mode="owner", name="alice")
+        b = self.call("open", "work", mode="member")
+        self.call("invite", name="bob", key=b["public_id"], role="worker", manager=a["public_id"], areas=[])
+        file = self.root / "demo/note.txt"
+        file.write_text("test")
+        state = self.call("policy", types=["task","answer","message"], files=[],
+                          auto=["bob"], accept=False, accept_from=["bob"], peers=None,
+                          shares=[("note.txt","bob")], fallback=["bob"], daily=4, repeats=1, per_sender=2)
+        draft = policy_form(state)
+        self.assertFalse(policy_diff(state, draft))
+        self.assertIsNone(draft["peers"])
+        self.assertEqual(draft["shares"], [("note.txt","bob")])
+        self.assertEqual(draft["accept_from"], ["bob"])
+        draft["daily"] = 5
+        approved = validate_form(state, draft)
+        self.assertIn("4  →  5", policy_diff(state, draft))
+        self.call("send", args={"text":"new","to":"bob"})
+        with self.assertRaisesRegex(ValueError, "очередь"):
+            self.call("policy", **approved)
+        state = self.call("status")
+        self.assertEqual(state["history"][0]["status"],"queued")
+        approved = validate_form(state, draft)
+        latest = self.call("policy", **approved)
+        self.assertEqual(policy_form(latest),draft)
+        self.assertEqual(latest["history"][0]["status"],"cancelled")
+        with self.assertRaisesRegex(ValueError, "Права"):
+            self.call("policy", **approved)
+        file.unlink()
+        self.call("policy", **dict(draft, auto=[], fallback=[], daily=0))
+        with self.assertRaisesRegex(ValueError,"контакт"):
+            self.call("policy", **dict(draft, peers=[], fallback=[], shares=[], accept_from=[]))
+
+    def test_confirmed_attachment_is_bound_to_sender_recipient_and_bytes(self):
+        from codex_pair.controls import available_files, dispatch_summary
+
+        self.call("open", mode="owner", name="alice")
+        b = self.call("open", "work", mode="member")
+        c = self.call("open", "extra", mode="member")
+        for peer, name in ((b,"bob"),(c,"carol")):
+            self.call("invite",name=name,key=peer["public_id"],role="worker",manager=None,areas=[])
+        file = self.root / "demo/note.txt"
+        file.write_bytes(b"allowed")
+        state = self.call("policy", types=["message"],files=[], auto=[],accept=False,peers=None,
+                          shares=[("note.txt","bob")])
+        self.assertEqual(available_files(state,[b["public_id"]]),["note.txt"])
+        self.assertFalse(available_files(state,[b["public_id"],c["public_id"]]))
+        args = {"to":"bob","file":"note.txt","text":"read"}
+        fields = {"action":"send","args":args,"revision":state["revision"]}
+        plan = self.call("preview_dispatch", **fields)
+        self.assertIn(b["public_id"], dispatch_summary(plan))
+        self.assertIn("allowed",dispatch_summary(plan))
+        self.assertFalse(self.call("status")["history"])
+        for change in ({"text":"different"},{"to":"carol"},{"to":"*"},{"file":None}):
+            with self.assertRaises(ValueError):
+                self.call("dispatch", **dict(fields,args=dict(args,**change)), confirmed=plan)
+        file.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "изменились"):
+            self.call("dispatch",**fields,confirmed=plan)
+        self.assertFalse(self.call("status")["history"])
+        file.write_bytes(b"allowed")
+        done = self.call("dispatch",**fields,confirmed=plan)
+        read = self.call("read", args={"id":done["history"][0]["id"]})["result"]
+        self.assertEqual(read["file"]["content"], "allowed")
+
     def test_project_controls(self):
         a = self.call("open", mode="owner", name="alice")
         b = self.call("open", "work", mode="member")
