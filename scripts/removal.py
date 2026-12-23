@@ -1,5 +1,6 @@
 """Remove a verified per-user installation. Never follow project paths in the index."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -49,6 +50,8 @@ APP = (
     "recover.py",
 )
 DATA = (
+    "codex-auto",
+    "codex-auto.lock",
     "agents.sqlite",
     "agents.sqlite-wal",
     "agents.sqlite-shm",
@@ -136,6 +139,7 @@ def plan(base, purge=False):
                 raise ValueError("Посторонняя ссылка в установке")
     return {
         "paths": present,
+        "codex_logout": purge and owned(base, "codex-auto/login").is_file(),
         "clients": clients,
         "purge": purge,
         "fingerprint": digest.hexdigest(),
@@ -153,7 +157,8 @@ def describe(preview, *, english=False):
         )
         return (
             f"Remove Agent Teamwork and its private Python installation? Clients to disconnect · {clients}\n\n"
-            + data + "\nProject source directories will be preserved."
+            + data + ("\nThis also signs out of the separate Codex automatic reply session." if preview["codex_logout"] else "")
+            + "\nProject source directories will be preserved."
         )
     clients = ", ".join(preview["clients"]) or "нет"
     data = (
@@ -165,6 +170,7 @@ def describe(preview, *, english=False):
     return (
         f"Удалить приложение Agent Teamwork и его среду Python? Клиенты для отключения — {clients}.\n\n"
         + data
+        + ("\nСессия автоответов Codex завершится. Обычный вход сохранится." if preview["codex_logout"] else "")
         + "\nПапки с исходным кодом проектов останутся на месте."
     )
 
@@ -263,6 +269,13 @@ def remove(base, approved, find_client, progress=print):
         try:
             if plan(base, approved["purge"]) != approved:
                 raise ValueError("Установка изменилась во время отключения клиентов")
+            if approved["codex_logout"]:
+                sys.path.insert(0, str(PACKAGE))
+                try:
+                    from codex_pair import codex_profile
+                    asyncio.run(codex_profile.manage(base, login=False))
+                finally:
+                    sys.path.pop(0)
             for index, name in enumerate(approved["paths"]):
                 original = owned(base, name)
                 target = staging / str(index)

@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from codex_pair import (
     __version__,
     changes,
+    codex_profile,
     consent,
     maintenance,
     reassignment,
@@ -43,6 +44,8 @@ def parse():
     sub.add_parser("update-window",help="Выбрать подписанный пакет в отдельном окне")
     sub.add_parser("ui")
     sub.add_parser("desktop")
+    sub.add_parser("codex-login", help="Отдельный вход ChatGPT для автоответов")
+    sub.add_parser("codex-logout", help="Завершить сессию автоответов Codex")
     sub.add_parser("init").add_argument("--owner", metavar="NAME")
     add = sub.add_parser("invite")
     add.add_argument("name")
@@ -172,6 +175,17 @@ async def execute(args):
         from codex_pair.mcp_server import serve
 
         return await serve(root, provider, expected)
+    if op in ("codex-login", "codex-logout"):
+        check(provider == "codex", "Выберите Codex")
+        login = op == "codex-login"
+        prompt = codex_profile.LOGIN if login else codex_profile.LOGOUT
+        check(sys.stdin.isatty() and sys.stdout.isatty()
+              and input(prompt + " [yes/N] ").strip() == "yes", "Отменено")
+        agent = await Agent.connect(provider) if login else None
+        check(not login or not expected or expected == agent.id, "Сменился аккаунт")
+        await codex_profile.manage(maintenance.BASE, login=login, agent=agent)
+        print("Отдельный вход подтверждён" if login else "Сессия автоответов завершена")
+        return
     agent = await Agent.connect(provider, settings=settings)
     check(not expected or expected == agent.id, "Сменился аккаунт")
     p = Project(root, agent=agent)

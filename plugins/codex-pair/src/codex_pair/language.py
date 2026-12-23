@@ -2,6 +2,16 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Автоответы Codex…": "Codex automatic replies…",
+    "Сначала подключите профиль Codex": "Connect your Codex profile first",
+    "Сначала остановите связь в панели": "Stop connections in this panel first",
+    "Завершите вход в браузере": "Finish signing in in your browser",
+    "Отдельный вход подтверждён": "Separate sign-in verified",
+    "Сессия автоответов завершена": "Signed out of automatic replies",
+    "Посторонние настройки в изолированном профиле Codex. Запуск заблокирован.": "Unexpected configuration in the isolated Codex profile. Launch blocked.",
+    "Для автоответов войдите в тот же аккаунт через «Автоответы Codex» или pair codex-login": "Use Codex automatic replies or pair codex-login to sign in to the same account",
+    "Открыть вход OpenAI для автоответов Codex? Войдите в тот же аккаунт ChatGPT. Отдельная сессия сохранится в системном хранилище. Задания при входе не отправляются.": "Open OpenAI sign-in for automatic replies? Use the same ChatGPT account. The separate session will be saved in the system credential store. No tasks are sent during sign-in.",
+    "Завершить отдельную сессию автоответов Codex на этом устройстве? Обычный вход в Codex сохранится.": "Sign out of automatic replies on this device? Your regular Codex session will stay signed in.",
     "Установка": "Setup",
     "Панель и Python входят в комплект. Выберите клиенты для регистрации.": "The package includes the panel and Python. Choose which clients to register.",
     "Установка из исходников загрузит проверяемые зависимости с PyPI. Выберите клиенты для регистрации.": "Source setup downloads hash-verified dependencies from PyPI. Choose which clients to register.",

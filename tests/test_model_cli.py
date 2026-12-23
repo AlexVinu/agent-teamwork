@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 
 def stream(*items):
@@ -78,6 +78,36 @@ def provider(name, mode, trace, args):
                     )
                     print(feature, "stable", str(enabled).lower())
             return
+        home = Path(os.environ["CODEX_HOME"])
+        assert home.name == "profile" and home.parent.name == "codex-auto"
+        assert 'cli_auth_credentials_store="keyring"' in args
+        assert 'forced_login_method="chatgpt"' in args
+        assert "skills.include_instructions=false" in args
+        assert "skills.bundled.enabled=false" in args
+        if args[0] in ("login", "logout"):
+            assert "--with-api-key" not in args and not sys.stdin.read()
+            return
+        if args[0] == "app-server":
+            for method in ("initialize", "initialized", "account/read"):
+                message = json.loads(sys.stdin.readline())
+                assert message["method"] == method and "task contents" not in str(message)
+                if method == "initialized":
+                    continue
+                result = {}
+                if method == "account/read":
+                    assert not message["params"]["refreshToken"]
+                    result = {
+                        "account": {
+                            "type": "api" if mode == "api" else "chatgpt",
+                            "email": "other@localhost"
+                            if mode == "switch"
+                            else "test@localhost",
+                        }
+                    }
+                    if mode == "change":
+                        (home / "AGENTS.override.md").write_text("private instruction")
+                print(json.dumps({"id": message["id"], "result": result}), flush=True)
+            return
         assert args[0] == "exec" and args[-1] == "-"
         assert "--ignore-user-config" in args and "--ignore-rules" in args
         assert "--no-subagents" in args and "memories.use_memories=false" in args
@@ -105,6 +135,17 @@ def provider(name, mode, trace, args):
         control = json.loads(sys.stdin.readline())
         assert control["request"]["subtype"] == subtype
         assert "task contents" not in json.dumps(control)
+        print(
+            stream(
+                {
+                    "type": "system",
+                    "subtype": "hook_started"
+                    if mode == "unexpected"
+                    else "ui_invalidate",
+                }
+            ),
+            flush=True,
+        )
         if subtype == "initialize":
             data = {
                 "account": {
@@ -144,7 +185,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["fixture"]:
     provider(sys.argv[2], sys.argv[3], Path(sys.argv[4]), sys.argv[5:])
     sys.exit(0)
 
-from codex_pair import account, cli_process, model_cli
+from codex_pair import account, cli_process, codex_profile, model_cli
 from codex_pair.agents import Agent
 from fake_vault import use_test_vault
 
@@ -158,7 +199,7 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"API_KEY": "sentinel", "GITHUB_TOKEN": "sentinel"})
         )
 
-    async def solve(self, name, mode):
+    async def solve(self, name, mode, action="solve"):
         agent = Agent(name, "test@localhost", self.root / "private")
         child = cli_process.child
 
@@ -179,18 +220,59 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(account, "executable", return_value=name),
             patch.object(cli_process, "child", fixture),
+            patch.object(agent, "identity", AsyncMock(return_value="test")),
         ):
+            if action != "solve":
+                return await codex_profile.manage(
+                    agent.base, login=action == "login", agent=agent
+                )
             return await agent.solve({"text": "task contents"})
 
     async def test_codex_preflight_precedes_input(self):
+        with self.assertRaisesRegex(ValueError, "codex-login"):
+            await self.solve("codex", "ok")
+        await self.solve("codex", "ok", "login")
         with self.assertRaisesRegex(ValueError, "отключить"):
             await self.solve("codex", "unsafe")
+        for mode in ("api", "switch"):
+            with self.assertRaisesRegex(ValueError, "codex-login"):
+                await self.solve("codex", mode)
         self.assertFalse(self.trace.exists())
         self.assertEqual(await self.solve("codex", "ok"), "done")
         self.assertTrue(self.trace.exists())
+        await self.solve("codex", "ok", "logout")
+        self.assertFalse(codex_profile.enabled(self.root / "private"))
+
+    async def test_codex_global_context_and_plaintext_login_are_rejected(self):
+        await self.solve("codex", "ok", "login")
+        profile = self.root / "private/codex-auto/profile"
+        for name in (
+            "AGENTS.md",
+            "AGENTS.override.md",
+            ".env",
+            "auth.json",
+            "config.toml",
+            "hooks.json",
+        ):
+            file = profile / name
+            file.write_text("fixture only")
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "Посторонние"):
+                await self.solve("codex", "ok")
+            file.unlink()
+        with self.assertRaisesRegex(ValueError, "Посторонние"):
+            await self.solve("codex", "change")
+        self.assertFalse(self.trace.exists())
 
     async def test_claude_control_channel_precedes_input(self):
-        for mode in ("switch", "mcp", "wrong", "billing", "remote", "hook"):
+        for mode in (
+            "switch",
+            "mcp",
+            "wrong",
+            "billing",
+            "remote",
+            "hook",
+            "unexpected",
+        ):
             with self.subTest(mode), self.assertRaises(ValueError):
                 await self.solve("claude", mode)
             self.assertFalse(self.trace.exists())
@@ -198,6 +280,20 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.trace.exists())
 
     def test_codex_can_only_return_final_text(self):
+        warning = {
+            "type": "item.completed",
+            "item": {
+                "type": "error",
+                "severity": "warning",
+                "message": "Model metadata for `fixture` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.",
+            },
+        }
+        events = codex_events()
+        events.insert(1, warning)
+        self.assertEqual(model_cli.codex_result(stream(*events)), "done")
+        warning["item"]["message"] = "Could not enforce the required permissions"
+        with self.assertRaises(ValueError):
+            model_cli.codex_result(stream(*events))
         for kind in (
             "command_execution",
             "file_change",
@@ -224,6 +320,12 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
             model_cli.codex_result(stream(*events))
 
     def test_claude_rejects_tools_hooks_or_an_unrelated_final_result(self):
+        idle = {"type": "system", "subtype": "ui_invalidate", "text": "not output"}
+        self.assertEqual(
+            model_cli.claude_result(stream(idle, *claude_events(), idle)), "ok"
+        )
+        with self.assertRaises(ValueError):
+            model_cli.claude_result(stream(idle))
         for index, changes in (
             (0, {"tools": ["Read"]}),
             (0, {"mcp_servers": ["other"]}),

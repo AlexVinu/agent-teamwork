@@ -80,7 +80,12 @@ async def preflight(provider):
         )
         if provider == "codex":
             await model_cli.check_codex(executable, tmp, env)
-            for args in (model_cli.codex_args()[:-1], model_cli.login_args(tmp)):
+            for args in (
+                model_cli.codex_args()[:-1],
+                [*model_cli.login_args(tmp), *model_cli.isolated_options()],
+                ["login", *model_cli.isolated_options()],
+                ["logout", *model_cli.isolated_options()],
+            ):
                 print("Checking Codex", args[0], "flags", flush=True)
                 async with cli_process.child(
                     executable, *args, "--help", cwd=tmp, env=env
@@ -101,7 +106,12 @@ async def preflight(provider):
                 )
                 init = await model_cli.claude_session(control)
                 assert isinstance(init.get("account"), dict)
-        print(provider, "preflight passed without a task")
+        print(provider, "preflight passed without a cloud task")
+        if provider == "codex":
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import codex_loopback
+
+            await codex_loopback.run()
 
 
 async def main():

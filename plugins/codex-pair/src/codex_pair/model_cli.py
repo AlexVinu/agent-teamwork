@@ -38,7 +38,23 @@ DISABLED = (
     "mcp_connection_sharing",
     "skill_mcp_dependency_install",
     "tool_suggest",
+    "goals",
+    "sleep_tool",
+    "default_mode_request_user_input",
 )
+
+ISOLATED = (
+    'cli_auth_credentials_store="keyring"',
+    'forced_login_method="chatgpt"',
+    "analytics.enabled=false",
+    "check_for_update_on_startup=false",
+    "skills.include_instructions=false",
+    "skills.bundled.enabled=false",
+)
+
+
+def isolated_options():
+    return [arg for option in ISOLATED for arg in ("-c", option)]
 
 
 def codex_options():
@@ -100,7 +116,6 @@ def codex_args():
     ]
     for setting in (
         'approval_policy="never"',
-        'forced_login_method="chatgpt"',
         'web_search="disabled"',
         "memories.use_memories=false",
         "memories.generate_memories=false",
@@ -108,12 +123,15 @@ def codex_args():
         'history.persistence="none"',
         'shell_environment_policy.inherit="none"',
         "include_environment_context=false",
+        "include_apps_instructions=false",
+        "include_collaboration_mode_instructions=false",
+        "suppress_unstable_features_warning=true",
         "project_doc_max_bytes=0",
         "allow_login_shell=false",
         "mcp_servers={}",
     ):
         args += ["-c", setting]
-    return [*args, *codex_options(), "-"]
+    return [*args, *isolated_options(), *codex_options(), "-"]
 
 
 def events(output):
@@ -143,6 +161,21 @@ def codex_result(output):
         kind = event.get("type")
         if state == "start" and kind == "thread.started":
             state = "thread"
+        elif state == "thread" and kind == "item.completed":
+            # Missing optional model metadata is reported as an error item by
+            # the official CLI. Never accept general warnings about permissions.
+            item = event.get("item")
+            check(
+                isinstance(item, dict)
+                and item.get("type") == "error"
+                and item.get("severity") == "warning"
+                and isinstance(item.get("message"), str)
+                and item["message"].startswith("Model metadata for `")
+                and item["message"].endswith(
+                    "` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
+                ),
+                BAD_RESPONSE,
+            )
         elif state == "thread" and kind == "turn.started":
             state = "active"
         elif state == "active" and kind in (
@@ -199,6 +232,14 @@ def frame(message):
     return json.dumps(message, separators=(",", ":")).encode() + b"\n"
 
 
+def claude_idle(event):
+    # Claude Code 2.1.353 also signals a UI refresh before initialization.
+    # Discard these frames, never use them as a control response or answer.
+    return event.get("type") == "keep_alive" or (
+        event.get("type") == "system" and event.get("subtype") == "ui_invalidate"
+    )
+
+
 async def claude_control(proc, subtype, **fields):
     """Control messages contain no user task, path, email or credential."""
     key = secrets.token_hex(12)
@@ -222,7 +263,7 @@ async def claude_control(proc, subtype, **fields):
         except (ValueError, RecursionError):
             raise ValueError(BAD_RESPONSE) from None
         check(isinstance(event, dict), BAD_RESPONSE)
-        if event.get("type") == "keep_alive":
+        if claude_idle(event):
             continue
         check(event.get("type") == "control_response", UNSAFE)
         response = event.get("response")
@@ -274,7 +315,7 @@ def claude_result(output):
     text = []
     for event in events(output):
         kind = event.get("type")
-        if kind in ("rate_limit_event", "keep_alive"):
+        if kind == "rate_limit_event" or claude_idle(event):
             continue
         check(result is None, BAD_RESPONSE)
         if kind == "system" and event.get("subtype") == "init" and not initialized:

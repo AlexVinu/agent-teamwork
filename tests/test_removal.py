@@ -64,6 +64,25 @@ class Removal(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.base / "private-notes").exists())
         self.assertTrue((self.repo / "keep").exists())
 
+    def test_purge_explicitly_signs_out_of_only_the_isolated_session(self):
+        folder = self.base / "codex-auto"
+        folder.mkdir(mode=0o700)
+        (folder / "login").touch()
+        keep = api["plan"](self.base)
+        self.assertFalse(keep["codex_logout"])
+        approved = api["plan"](self.base, True)
+        self.assertIn("автоответов", api["describe"](approved))
+        with patch("codex_pair.codex_profile.manage", new_callable=AsyncMock) as manage:
+            manage.side_effect = ValueError("unavailable")
+            with self.assertRaises(ValueError):
+                self.remove(approved)
+            self.assertTrue(self.plugin.is_dir())
+            manage.reset_mock()
+            manage.side_effect = None
+            self.remove(approved)
+            manage.assert_awaited_once_with(self.base, login=False)
+        self.assertFalse(folder.exists())
+
     def test_locked_or_changed_installation(self):
         with worker_lock(self.project.state), self.assertRaises(ValueError):
             self.remove(api["plan"](self.base, True))

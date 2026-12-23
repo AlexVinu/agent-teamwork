@@ -6,7 +6,6 @@ import hmac
 import json
 import os
 import tempfile
-from pathlib import Path
 
 from . import __version__, cli_process, model_cli
 from .discovery import find_client
@@ -127,19 +126,7 @@ def prompt_for(task):
     return prompt
 
 
-async def solve(task):
-    prompt = prompt_for(task)
-    with tempfile.TemporaryDirectory(prefix="codex-pair-") as tmp:
-        env = child_env()
-        # The CLI resolves credentials itself. Keep generated files out of the
-        # user's home and never request an output file containing the reply.
-        env.setdefault("CODEX_HOME", str(Path.home() / ".codex"))
-        env.update(HOME=tmp, USERPROFILE=tmp, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
-        command = executable("codex")
-        await model_cli.check_codex(command, tmp, env)
-        async with cli_process.child(
-            command, *model_cli.codex_args(), cwd=tmp, env=env
-        ) as proc:
-            async with asyncio.timeout(240):
-                output = await cli_process.exchange(proc, prompt.encode())
-    return model_cli.codex_result(output)
+async def solve(task, *, agent=None):
+    from . import codex_profile
+
+    return await codex_profile.generate(agent, prompt_for(task))

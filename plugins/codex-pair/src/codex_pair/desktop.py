@@ -10,6 +10,7 @@ from pathlib import Path
 from . import (
     __version__,
     appearance,
+    codex_profile,
     consent,
     invites,
     language,
@@ -98,6 +99,54 @@ def launch():
     agent = None
     state = None
     busy = False
+
+    def manage_codex():
+        nonlocal busy
+        if busy:
+            return
+        login = not codex_profile.enabled(maintenance.BASE)
+        panel = workspace.panels.get(agent)
+        if login and (not panel or panel.agent.provider != "codex"):
+            notice.set(tr("Сначала подключите профиль Codex"))
+            return
+        if appearance.active_count(workspace):
+            notice.set(tr("Сначала остановите связь в панели"))
+            return
+        if not messagebox.askyesno(
+            tr("Автоответы Codex…"),
+            tr(codex_profile.LOGIN if login else codex_profile.LOGOUT),
+            default="no",
+            parent=window,
+        ):
+            return
+        busy = True
+        notice.set(tr("Завершите вход в браузере") if login else tr("Подождите…"))
+        job = executor.submit(
+            asyncio.run,
+            codex_profile.manage(
+                maintenance.BASE, login=login, agent=panel.agent if login else None
+            ),
+        )
+
+        def finish():
+            nonlocal busy
+            if not job.done():
+                window.after(100, finish)
+                return
+            busy = False
+            try:
+                job.result()
+                notice.set(
+                    tr(
+                        "Отдельный вход подтверждён"
+                        if login
+                        else "Сессия автоответов завершена"
+                    )
+                )
+            except (ValueError, RuntimeError, OSError) as error:
+                notice.set(tr(safe_error(error)))
+
+        finish()
 
     def move(mode, fields=None, approved=None):
         nonlocal busy
@@ -597,6 +646,13 @@ def launch():
             if count is None:
                 return
         share = bool(count and presence.get() and share_slot.get())
+        if (
+            count
+            and state["provider"] == "codex"
+            and not codex_profile.enabled(maintenance.BASE)
+        ):
+            notice.set(tr(codex_profile.SIGN_IN))
+            return
         report = bool(count and report_stops.get())
         if kind != "local" or count:
             summary = [
@@ -1268,7 +1324,14 @@ def launch():
         render()
 
     settings = appearance.Appearance(
-        window, header, notice, workspace, lambda: request("stop_all"), redraw, move
+        window,
+        header,
+        notice,
+        workspace,
+        lambda: request("stop_all"),
+        redraw,
+        move,
+        manage_codex,
     )
     window.after(10000, refresh)
 

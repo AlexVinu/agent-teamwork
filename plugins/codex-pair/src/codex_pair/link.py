@@ -74,6 +74,10 @@ class Link:
             self.epoch = self.p.grant_epoch()
         if self.epoch is not None:
             check(self.epoch == self.p.grant_epoch(), "Права изменились. Проверьте запуск заново")
+        if self.left and self.p.provider == "codex" and self.p.agent:
+            from . import codex_profile
+
+            await codex_profile.preflight(self.p.agent)
         if self.left and self.p.provider == "gemini":
             check(self.gemini_text, "Подтвердите передачу текста в Gemini CLI")
             check(self.p.policy.get("daily") is not None, "Задайте суточный лимит для автоответов")

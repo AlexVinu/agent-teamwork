@@ -128,7 +128,7 @@ class Agent:
         if self.model:
             return await self.model.solve(task, self.base)
         if self.provider == "codex":
-            return await account.solve(task)
+            return await account.solve(task, agent=self)
         if self.provider == "gemini":
             return await gemini.solve(task, self._email)
         check(self.provider == "claude", "Неизвестный провайдер")
