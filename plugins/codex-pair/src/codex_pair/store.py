@@ -7,7 +7,7 @@ import json
 import secrets
 import sqlite3
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import iroh
@@ -191,6 +191,13 @@ class Project:
             ));
         END;
         CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
+        CREATE TABLE IF NOT EXISTS approvals(
+            id TEXT PRIMARY KEY, created INTEGER NOT NULL, op TEXT NOT NULL, data BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS provenance(
+            item TEXT PRIMARY KEY, request TEXT NOT NULL, origins BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS provenance_by_request ON provenance(request);
         CREATE TABLE IF NOT EXISTS fallback(task TEXT PRIMARY KEY,original TEXT,active INTEGER);
         CREATE TABLE IF NOT EXISTS quarantine(peer TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS roster_sync(
@@ -222,6 +229,11 @@ class Project:
         CREATE TRIGGER IF NOT EXISTS trim_audit AFTER INSERT ON audit
         BEGIN
             DELETE FROM audit WHERE seq <= NEW.seq - 10000;
+        END;
+        CREATE TRIGGER IF NOT EXISTS expire_proposals AFTER INSERT ON audit
+        WHEN NEW.event IN ('policy','quarantine','resume','roster')
+        BEGIN
+            DELETE FROM approvals;
         END;
         CREATE TRIGGER IF NOT EXISTS stop_edit AFTER UPDATE OF status ON q
         WHEN NEW.side='out' AND NEW.kind='task' AND NEW.status IN ('cancelled','revoked','rejected')
@@ -547,6 +559,10 @@ class Project:
             "Обмен с участником запрещён",
         )
         kind = d["kind"]
+        check("group" not in d or (kind == "message" and d["group"] is True),
+              "Неверная рассылка")
+        check("area" not in d or (kind == "task" and isinstance(d["area"], str)
+                                   and LABEL.fullmatch(d["area"])), "Неверная область")
         check(
             kind in self.policy["types"] and MSG_ID.fullmatch(d["id"]),
             "Тип запрещён или неверный ID",
@@ -568,7 +584,6 @@ class Project:
             if sender == self.code:
                 check(trail == self.delegation_trail(source), "Изменился источник")
         if kind == "task":
-            check(not d.get("area") or LABEL.fullmatch(d["area"]), "Неверная область")
             check(eligible(team, sender, target, d.get("area")), "Назначение запрещено")
         if kind == "answer":
             row = self.db.execute(
@@ -863,17 +878,25 @@ class Project:
                 moved += 1
             return moved
 
-    def send(self, *args, **kw):
+    @contextmanager
+    def transaction(self):
+        """Nested dispatch may be previewed, rolled back or committed by the caller."""
+        if self.db.in_transaction:
+            yield
+            return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            yield
+
+    def send(self, *args, **kw):
+        with self.transaction():
             return self.enqueue(*args, **kw)
 
     def distribute(self, jobs):
         check(
             isinstance(jobs, list) and 1 <= len(jobs) <= 50, "Нужно от 1 до 50 частей"
         )
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             result = []
             reviews = {}
             for job in jobs:

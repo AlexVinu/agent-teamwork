@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
-from . import changes, invites, maintenance, reassignment, review
+from . import changes, consent, invites, maintenance, reassignment, review
 from .agents import PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
@@ -201,6 +201,13 @@ class Panel:
                     result = changes.assign(p, **args, confirmed=d["confirmed"])
                 else:
                     result = p.send(kind, **args, confirmed=d["confirmed"])
+            elif op == "preview_approval":
+                return await consent.decide(p, d["id"])
+            elif op == "approve_request":
+                check(isinstance(d.get("confirmed"), dict), "Подтвердите отправку")
+                result = await consent.decide(p, d["id"], d["confirmed"])
+            elif op == "dismiss_request":
+                consent.dismiss(p, d["id"])
             elif op == "preview_reassign":
                 return reassignment.plan(p, d["id"], d["to"])
             elif op == "reassign":
@@ -293,6 +300,7 @@ class Panel:
                 **status(p),
                 "folders": self.folders(),
                 "policy_state": p.policy_state(),
+                "approvals": consent.pending(p),
                 "running": self.running(root),
                 "isolated": [key for key in p.team if p.isolated(key)],
                 "history": p.history(),
@@ -504,6 +512,8 @@ def server(panel, token):
                 return self.send_error(403)
             try:
                 body = json.loads(raw)
+                check(body.get("op") not in ("preview_approval", "approve_request", "dismiss_request"),
+                      "Используйте настольную панель или терминал")
                 with panel.lock:
                     maintenance.ready()
                     result = asyncio.run(panel.call(body))

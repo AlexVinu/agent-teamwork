@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "plugins/codex-pair/"
 EXPECTED = {
+    PLUGIN + "src/codex_pair/consent.py",
+    "tests/test_consent.py",
     "tests/network_acceptance.py",
     PLUGIN + "src/codex_pair/cli_process.py",
     PLUGIN + "src/codex_pair/gemini.py",

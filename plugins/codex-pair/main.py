@@ -10,7 +10,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from codex_pair import __version__, changes, maintenance, reassignment, review, transfer
+from codex_pair import (
+    __version__,
+    changes,
+    consent,
+    maintenance,
+    reassignment,
+    review,
+    transfer,
+)
 from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, join_notice, private_file
@@ -84,6 +92,9 @@ def parse():
     checkout.add_argument("destination", type=Path)
     sub.add_parser("rollback").add_argument("id")
     sub.add_parser("audit").add_argument("--limit", type=int, default=100)
+    sub.add_parser("requests")
+    sub.add_parser("approve-request").add_argument("id")
+    sub.add_parser("decline-request").add_argument("id")
     sub.add_parser("review").add_argument("id")
     sub.add_parser("publish").add_argument("id")
     sub.add_parser("assemble").add_argument("ids", nargs="+")
@@ -205,6 +216,20 @@ async def execute(args):
             print(changes.configure(p, args["mode"], args["file"], args["repo"]))
         elif op == "audit":
             print(json.dumps(p.audit(args["limit"])))
+        elif op == "requests":
+            print(json.dumps(consent.receipts(p), indent=2))
+        elif op in ("approve-request", "decline-request"):
+            key = args["id"]
+            check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
+            if op == "approve-request":
+                plan = await consent.decide(p, key)
+                print(consent.summary(plan))
+                check(input("Для отправки введите ID запроса\n").strip() == key, "Отправка отменена")
+                await p.verify()
+                print(json.dumps(await consent.decide(p, key, plan)))
+            else:
+                consent.dismiss(p, key)
+                print("Запрос отклонён")
         elif op == "worktree":
             print(json.dumps(review.worktree(p, args["id"], args["destination"])))
         elif op == "rollback":

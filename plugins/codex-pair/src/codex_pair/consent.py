@@ -1,0 +1,273 @@
+"""Prevent model clients from silently redistributing untrusted project data."""
+
+import hashlib
+import json
+import secrets
+import time
+import unicodedata
+
+from . import maintenance
+from .files import check
+from .language import tr
+from .membership import encode
+from .tools import action
+
+WRITES = frozenset({"send", "delegate", "edit", "answer", "distribute"})
+EXPOSURE = "mcp-exposure-v1"
+TTL = 30 * 60
+
+
+def remember(p, op, result):
+    """Record identifiers only, before a successful read leaves the MCP process."""
+    ids = []
+    if op in ("read", "wait") and "text" in result:
+        ids = [result["id"]]
+    elif op == "inbox":
+        ids = [row["id"] for row in reversed(result) if not row.get("redacted")]
+    elif op == "collect":
+        ids = [
+            row["answer"]
+            for row in result["parts"]
+            if row["answer"] and not row.get("redacted")
+        ]
+    elif op == "review":
+        ids = [
+            row[0]
+            for row in p.db.execute(
+                "SELECT q.id FROM q JOIN results r ON r.id=q.parent WHERE r.sha=? AND q.side='in'",
+                (result["commit"],),
+            )
+        ]
+    if not ids:
+        return
+    with p.transaction():
+        exposure = p.get(EXPOSURE, {"items": [], "overflow": False})
+        recent = {entry["id"]: entry for entry in exposure["items"]}
+        for key in ids:
+            packet = p.visible(p.read(key))
+            recent.pop(key, None)
+            recent[key] = {
+                "id": key,
+                "sender": packet["sender"],
+                "kind": packet["kind"],
+                "file": "file" in packet,
+                "trail": packet.get("trail", []),
+            }
+        if recent:
+            p.save(
+                EXPOSURE,
+                {
+                    "items": list(recent.values())[-64:],
+                    "overflow": exposure["overflow"] or len(recent) > 64,
+                },
+            )
+
+
+def requires_review(p, op, args):
+    if op not in WRITES:
+        return False
+    jobs = args["jobs"] if op == "distribute" else [args]
+    if op == "edit" or any(job.get("file") or job.get("source") for job in jobs):
+        return True
+    exposure = p.get(EXPOSURE)
+    if not exposure:
+        return False
+    if op != "answer" or exposure["overflow"] or len(exposure["items"]) != 1:
+        return True
+    # Allow a plain direct reply only to the single observed incoming task.
+    original = p.visible(p.read(args["id"]))
+    return exposure["items"][0]["id"] != original["id"] or bool(original.get("trail"))
+
+
+def audit(p, event, request):
+    p.db.execute(
+        "INSERT INTO audit(ts,event,item) VALUES(strftime('%s','now'),?,?)",
+        (event, request),
+    )
+
+
+def pending(p):
+    now = int(time.time())
+    if p.db.execute(
+        "SELECT 1 FROM approvals WHERE created<=? OR created>? LIMIT 1",
+        (now - TTL, now),
+    ).fetchone():
+        with p.transaction():
+            p.db.execute(
+                "DELETE FROM approvals WHERE created<=? OR created>?", (now - TTL, now)
+            )
+    return [
+        {"id": key, "created": created, "operation": op}
+        for key, created, op in p.db.execute(
+            "SELECT id,created,op FROM approvals WHERE created>? AND created<=? ORDER BY rowid",
+            (now - TTL, now),
+        )
+    ]
+
+
+def receipts(p):
+    """Only request identifiers and outcomes. Never include a proposal's contents."""
+    events = p.db.execute(
+        "SELECT event,item FROM audit WHERE event IN ('approved','dismissed') ORDER BY seq DESC LIMIT 20"
+    ).fetchall()
+    return {
+        "pending": pending(p),
+        "recent": [
+            {
+                "id": key,
+                "status": event,
+                "items": [
+                    item
+                    for (item,) in p.db.execute(
+                        "SELECT item FROM provenance WHERE request=? ORDER BY rowid",
+                        (key,),
+                    )
+                ],
+            }
+            for event, key in events
+        ],
+    }
+
+
+def fingerprint(plan):
+    return hashlib.sha256(encode(plan)).hexdigest()
+
+
+async def _dispatch(p, op, args, origins, *, preview):
+    """Use normal authorization and routing. No preview queue entry can be delivered."""
+    check(p.db.in_transaction and op in WRITES, "Неизвестный запрос")
+    maintenance.ready()
+    p.ensure_active()
+    if preview:
+        p.db.execute("SAVEPOINT proposal")
+    try:
+        result = await action(p, op, args)
+        rows = [result] if isinstance(result, dict) else result
+        entries = []
+        for row in rows:
+            packet = p.visible(p.read(row["id"]))
+            target = packet["to"]
+            entry = {
+                "recipient": p.team[target]["name"],
+                "key": target,
+                "payload": {
+                    key: value
+                    for key, value in packet.items()
+                    if key not in ("id", "sender", "to", "project")
+                },
+            }
+            for field in ("after", "review_of"):
+                if field in row:
+                    entry[field] = row[field]
+            entries.append(entry)
+        plan = {
+            "project": str(p.root),
+            "profile": p.code,
+            "revision": p.doc["revision"],
+            "operation": op,
+            "origins": origins,
+            "deliveries": entries,
+            "reference": p.get("git") if op == "edit" else None,
+            "grants": p.db.execute(
+                "SELECT max(seq) FROM audit WHERE event IN ('policy','quarantine','resume','roster')"
+            ).fetchone()[0],
+        }
+        check(
+            len(encode(plan)) <= 512 * 1024,
+            "Разделите запрос на несколько небольших поручений",
+        )
+        return plan, result
+    finally:
+        if preview:
+            p.db.execute("ROLLBACK TO proposal")
+            p.db.execute("RELEASE proposal")
+
+
+async def submit(p, op, args):
+    """The MCP caller may request a decision. It cannot grant consent."""
+    check(op in WRITES, "Неизвестный запрос")
+    with p.transaction():
+        if not requires_review(p, op, args):
+            return await action(p, op, args)
+        origins = p.get(EXPOSURE, {"items": [], "overflow": False})
+        plan, _ = await _dispatch(p, op, args, origins, preview=True)
+        requests = pending(p)
+        now = int(time.time())
+        data = encode({"args": args, "origins": origins, "digest": fingerprint(plan)})
+        old = p.db.execute(
+            "SELECT id FROM approvals WHERE op=? AND data=?", (op, data)
+        ).fetchone()
+        if old:
+            key = old[0]
+        else:
+            check(len(requests) < 12, "Проверьте ожидающие запросы в панели")
+            key = secrets.token_hex(16)
+            p.db.execute("INSERT INTO approvals VALUES(?,?,?,?)", (key, now, op, data))
+            audit(p, "proposed", key)
+        return {
+            "status": "needs_confirmation",
+            "request": key,
+            "operation": op,
+            "message": "Откройте запрос в панели Agent Teamwork. До подтверждения отправки не будет.",
+        }
+
+
+async def decide(p, key, confirmed=None):
+    """Only the human-controlled panel and interactive CLI call this function."""
+    with p.transaction():
+        now = int(time.time())
+        row = p.db.execute(
+            "SELECT op,data FROM approvals WHERE id=? AND created>? AND created<=?",
+            (key, now - TTL, now),
+        ).fetchone()
+        check(row, "Запрос недоступен или срок истёк")
+        op, data = row[0], json.loads(row[1])
+        plan, result = await _dispatch(
+            p, op, data["args"], data["origins"], preview=confirmed is None
+        )
+        check(
+            fingerprint(plan) == data["digest"],
+            "Изменились права, адресат или содержимое. Отклоните запрос",
+        )
+        plan["request"] = key
+        if confirmed is None:
+            return plan
+        check(plan == confirmed, "Подтвердите точное содержимое запроса")
+        rows = [result] if isinstance(result, dict) else result
+        for item in rows:
+            # Approval is always for the reviewed recipient, including auto-routed jobs.
+            p.db.execute("UPDATE fallback SET active=0 WHERE task=?", (item["id"],))
+            p.db.execute(
+                "INSERT INTO provenance VALUES(?,?,?)",
+                (item["id"], key, encode(data["origins"])),
+            )
+        p.db.execute("DELETE FROM approvals WHERE id=?", (key,))
+        audit(p, "approved", key)
+        return result
+
+
+def dismiss(p, key):
+    with p.transaction():
+        check(
+            p.db.execute("DELETE FROM approvals WHERE id=?", (key,)).rowcount,
+            "Запрос недоступен или срок истёк",
+        )
+        audit(p, "dismissed", key)
+
+
+def summary(plan):
+    title = tr(
+        "Запрос от модели. Проверьте получателей и каждое вложение. Содержимое недоверенное."
+    )
+    body = json.dumps(plan, ensure_ascii=False, indent=2)
+    # Escape invisible formatting and direction overrides in user-supplied data.
+    return (
+        title
+        + "\n\n"
+        + "".join(
+            ascii(c)[1:-1]
+            if c != "\n" and unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp")
+            else c
+            for c in body
+        )
+    )

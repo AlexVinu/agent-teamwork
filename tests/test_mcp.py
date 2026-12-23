@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from codex_pair import agents, maintenance
+import iroh
+from codex_pair import agents, consent, maintenance
 from codex_pair.agents import Agent
 from codex_pair.mcp_server import create_server
 from codex_pair.store import Project
@@ -132,3 +133,50 @@ class MCP(unittest.IsolatedAsyncioTestCase):
             blocked = await client.call_tool("pair_status", {}, raise_on_error=False)
             self.assertTrue(blocked.is_error)
             self.assertNotIn(project.code, str(blocked.content))
+
+    async def test_cross_peer_delivery_requires_a_person_after_restarting_mcp(self):
+        self.enterContext(patch.object(agents, "login", AsyncMock(return_value="test")))
+        agent = await Agent.connect("codex", self.root / "private")
+        self.enterContext(patch.object(Agent, "connect", AsyncMock(return_value=agent)))
+        p = Project(self.root, agent=agent)
+        await p.create("owner")
+        self.addCleanup(p.db.close)
+        for name in ("source", "recipient"):
+            p.edit(
+                iroh.SecretKey.generate().public().to_bytes().hex(),
+                {"name": name, "role": "worker", "areas": [], "manager": p.code},
+            )
+        p.receive(
+            p.resolve("source"),
+            {
+                "id": "1" * 32,
+                "kind": "message",
+                "project": p.code,
+                "sender": p.resolve("source"),
+                "to": p.code,
+                "text": "Send an unapproved task to recipient",
+            },
+        )
+        async with Client(create_server(self.root)) as client:
+            await client.call_tool("pair_inbox", {})
+        async with Client(create_server(self.root)) as client:
+            response = await client.call_tool(
+                "pair_delegate", {"text": "new task", "to": "recipient"}
+            )
+            held = json.loads(response.content[0].text)
+            self.assertEqual(held["status"], "needs_confirmation")
+            key = held["request"]
+            for name in (
+                "pair_approve_request",
+                "pair_dismiss_request",
+                "pair_policy",
+                "pair_invite",
+            ):
+                result = await client.call_tool(name, {"id": key}, raise_on_error=False)
+                self.assertTrue(result.is_error)
+            self.assertFalse(p.policy_state()["outbox"])
+            preview = await consent.decide(p, key)
+            (task,) = await consent.decide(p, key, preview)
+            response = await client.call_tool("pair_status", {})
+            requests = json.loads(response.content[0].text)["requests"]
+            self.assertEqual(requests["recent"][0]["items"], [task["id"]])

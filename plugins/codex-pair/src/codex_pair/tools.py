@@ -51,11 +51,11 @@ class Actions:
         self.p = project
 
     async def status(self):
-        """List members, hierarchy, areas, local permissions and worker status."""
+        """List members, local permissions, worker status and recent user decisions on requests."""
         return status(self.p)
 
     async def send(self, to: str, text: str, file: str | None = None):
-        """Send approved text to one name or * for all."""
+        """Send to one name or * for all. needs_confirmation means nothing was queued. Check pair_status for the user's decision."""
         return self.p.send("message", text, to=to, file=file)
 
     async def delegate(
@@ -66,7 +66,7 @@ class Actions:
         file: str | None = None,
         source: str | None = None,
     ):
-        """Assign a task by name or automatically. Supply the incoming task ID as source for a subtask. Never forward attachments."""
+        """Assign by name or automatically. Supply the incoming task ID as source for a subtask. Check pair_status if confirmation is pending."""
         return self.p.send("task", text, to=to, area=area, file=file, source=source)
 
     async def distribute(

@@ -160,8 +160,7 @@ def reservations(p):
 
 
 def assign(p, file, text, to=None, area=None, *, confirmed=None):
-    with p.db:
-        p.db.execute("BEGIN IMMEDIATE")
+    with p.transaction():
         cfg = p.get("git", {})
         check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")
         check(file in cfg["files"], "Нет разрешения на изменение файла")

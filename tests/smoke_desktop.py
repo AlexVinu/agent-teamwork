@@ -49,6 +49,7 @@ async def demo(self, request):
         "worker": None,
         "accept_files": False,
         "history": [],
+        "approvals": [{"id":"synthetic", "operation":"delegate"}],
         "board": [{"id":"outgoing", "peer":"beta", "side":"out", "status":"delivered", "text":"title"}],
         "chat": [],
         "edits": [],
@@ -94,7 +95,7 @@ def exercise(window):
             target = next(w for w in widgets(dialog) if w.winfo_class() == "TCombobox")
             assert tuple(target.cget("values")) == ("gamma",)
             dialog.destroy()
-            for action, title in (("Права","Права проекта"), ("Эталон…","Эталон Git"),
+            for action, title in (("Права","Права проекта"), ("Эталон…","Эталон Git"), ("Запросы MCP","Запросы MCP"),
                                   ("Поручить","Поручить задание"),("Написать всем","Общий чат")):
                 buttons[action].invoke()
                 dialog = window.grab_current()

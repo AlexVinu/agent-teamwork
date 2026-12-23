@@ -175,6 +175,51 @@ def confirm(window, title, text, accept):
     dismiss.focus_set()
 
 
+def review_requests(window, state, request):
+    import tkinter as tk
+    from tkinter import ttk
+
+    dialog = tk.Toplevel(window)
+    dialog.title(tr("Запросы MCP"))
+    dialog.transient(window)
+    dialog.grab_set()
+    dialog.bind("<Escape>", lambda _: dialog.destroy())
+    frame = ttk.Frame(dialog, padding=16)
+    frame.pack(fill="both", expand=True)
+    rows = state.get("approvals", [])
+    ttk.Label(
+        frame,
+        text=tr("Запросы действуют 30 минут. Проверьте отправку перед подтверждением.")
+        if rows
+        else tr("Нет запросов на подтверждение"),
+    ).pack(anchor="w", pady=6)
+    if not rows:
+        return
+    choices = tk.Listbox(
+        frame, width=64, height=min(len(rows), 12), exportselection=False
+    )
+    for row in rows:
+        choices.insert("end", f"pair_{row['operation']}   ·   {row['id']}")
+    choices.pack(fill="both", expand=True, pady=8)
+    choices.selection_set(0)
+
+    def select(op):
+        chosen = choices.curselection()
+        if chosen:
+            key = rows[chosen[0]]["id"]
+            dialog.destroy()
+            request(op, id=key, revision=state["revision"])
+
+    ttk.Button(
+        frame, text=tr("Отклонить запрос"), command=lambda: select("dismiss_request")
+    ).pack(side="left")
+    ttk.Button(
+        frame,
+        text=tr("Проверить отправку…"),
+        command=lambda: select("preview_approval"),
+    ).pack(side="right")
+
+
 def permissions(window, state, request):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk

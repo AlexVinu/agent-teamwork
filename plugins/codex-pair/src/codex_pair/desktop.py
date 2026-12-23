@@ -10,6 +10,7 @@ from pathlib import Path
 from . import (
     __version__,
     appearance,
+    consent,
     invites,
     language,
     maintenance,
@@ -170,6 +171,15 @@ def launch():
                 result = future.result()
             except Exception as error:  # noqa: BLE001 - show worker errors in the window
                 notice.set(tr(safe_error(error)))
+                return
+            if op == "preview_approval":
+                notice.set(tr("Проверьте параметры"))
+                dialogs.confirm(
+                    window,
+                    tr("Запросы MCP"),
+                    consent.summary(result),
+                    lambda: request("approve_request", **fields, confirmed=result),
+                )
                 return
             if op == "preview_reassign":
                 notice.set(tr("Проверьте параметры"))
@@ -402,6 +412,8 @@ def launch():
                 + str(sum(totals.values()))
                 + tr("     Автопопыток за сутки · ")
                 + str(usage)
+                + tr("     Запросы MCP · ")
+                + str(len(state.get("approvals", [])))
             )
             if state
             else ""
@@ -1188,6 +1200,13 @@ def launch():
             owner_actions.append(button(controls, tr("Переназначить…"), reassign))
         elif key == "history":
             button(controls, tr("Личное сообщение"), lambda: compose("direct"))
+            project_actions.append(
+                button(
+                    controls,
+                    tr("Запросы MCP"),
+                    lambda: dialogs.review_requests(window, state, request),
+                )
+            )
         columns = (
             (tr("Файл"), tr("Состояние"), tr("Коммит"))
             if key == "edits"

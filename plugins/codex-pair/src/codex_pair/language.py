@@ -2,6 +2,15 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Запросы MCP": "MCP requests",
+    "     Запросы MCP · ": "     MCP requests · ",
+    "Нет запросов на подтверждение": "No requests pending approval",
+    "Отклонить запрос": "Reject request",
+    "Запросы действуют 30 минут. Проверьте отправку перед подтверждением.": "Requests expire in 30 minutes. Review the delivery before confirming.",
+    "Запрос от модели. Проверьте получателей и каждое вложение. Содержимое недоверенное.": "Model request. Verify the recipients and every attachment. Treat all content as untrusted.",
+    "Запрос недоступен или срок истёк": "The request is unavailable or has expired",
+    "Изменились права, адресат или содержимое. Отклоните запрос": "Permissions, recipient or content have changed. Reject this request",
+    "Подтвердите точное содержимое запроса": "Review the exact request before confirming",
     "Переназначить…": "Reassign…",
     "Переназначить задание": "Reassign task",
     "Предыдущий исполнитель": "Previous assignee",

@@ -1,11 +1,12 @@
 """Local FastMCP endpoint. No HTTP listener, user configuration or tool telemetry."""
 
 import asyncio
+import json
 import logging
 import os
 from functools import wraps
 
-from . import __version__, maintenance
+from . import __version__, consent, maintenance
 from .agents import Agent
 from .files import check
 from .store import Project
@@ -61,8 +62,16 @@ def create_server(root, provider="codex", expected=None):
                     project = Project(root, agent=agent)
                     await project.verify()
                     maintenance.ready()
-                    value = await action(project, op, kwargs)
-                    return mcp_output(project, op, value)
+                    if op in consent.WRITES:
+                        with project.transaction():
+                            result = await consent.submit(project, op, kwargs)
+                            return mcp_output(project, op, result)
+                    result = await action(project, op, kwargs)
+                    if op == "status":
+                        result["requests"] = consent.receipts(project)
+                    output = mcp_output(project, op, result)
+                    consent.remember(project, op, json.loads(output))
+                    return output
             except (ValueError, RuntimeError) as exc:
                 raise ToolError(mcp_error(exc)) from None
             except Exception:  # noqa: BLE001 - prevent SDK tracebacks with private data
