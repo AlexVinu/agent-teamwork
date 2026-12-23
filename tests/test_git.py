@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import iroh
 from codex_pair import account, changes, review
 from codex_pair.link import Link
+from codex_pair.membership import encode
 from codex_pair.store import Project
 from fake_vault import use_test_vault
 
@@ -137,6 +138,33 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(changes.integrate(p), "blocked")
         self.assertEqual(changes.git(p, "branch", "--list", "teamwork/*"), b"")
 
+    async def test_revoked_answer_access_blocks_commit_and_later_review(self):
+        p = self.p
+        first = self.answer()
+        p.configure(["task"], ["example.py"], [])
+        self.assertEqual(changes.integrate(p), "blocked")
+        changes.release(p, first)
+        p.configure(["task", "answer"], ["example.py"], [])
+        second = self.answer(marker="c")
+        self.assertEqual(changes.integrate(p), "committed")
+        p.configure(["task"], ["example.py"], [])
+        with self.assertRaises(ValueError):
+            review.inspect_edit(p, second)
+        with self.assertRaises(ValueError):
+            review.worktree(p, second, p.root.parent / "work")
+        self.assertFalse((p.root.parent / "work").exists())
+
+    async def test_edit_snapshot_must_match_response(self):
+        p = self.p
+        key = self.answer()
+        self.assertEqual(changes.integrate(p), "committed")
+        row = p.db.execute("SELECT data FROM q WHERE parent=?", (key,)).fetchone()
+        data = dict(json.loads(row[0]), text=json.dumps({"content": "other"}))
+        with p.db:
+            p.db.execute("UPDATE q SET data=? WHERE parent=?", (encode(data), key))
+        with self.assertRaisesRegex(ValueError, "не соответствует"):
+            review.inspect_edit(p, key)
+
     async def test_isolated_review(self):
         p = self.p
         key = self.answer()
@@ -231,7 +259,26 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         (p.root / "local.txt").write_text("only here")
         changes.git(p, "add", "local.txt")
         self.assertIn("+a=2", review.inspect_edit(p, keys[0])["diff"])
-        result = review.assemble(p, keys)
+        from codex_pair.controls import assembly_summary
+
+        plan = review.assembly_plan(p,keys)
+        preview = assembly_summary(plan)
+        self.assertIn("+a=2",preview)
+        self.assertIn(plan["branch"],preview)
+        self.assertFalse(changes.git(p, "branch","--list","teamwork/bundle-*"))
+        with self.assertRaises(ValueError):
+            review.assemble(p, keys, confirmed=dict(plan, branch="main"))
+        with self.assertRaises(ValueError):
+            review.assemble(p, list(reversed(keys)), confirmed=plan)
+        p.configure(["task","answer"],paths,[])
+        with self.assertRaisesRegex(ValueError,"параметры"):
+            review.assemble(p, keys, confirmed=plan)
+        self.assertFalse(changes.git(p, "branch","--list","teamwork/bundle-*"))
+        plan = review.assembly_plan(p,keys)
+        result = review.assemble(p, keys, confirmed=plan)
+        self.assertEqual(plan["branch"],result["branch"])
+        with self.assertRaises(ValueError):
+            review.assemble(p, keys, confirmed=plan)
         self.assertEqual(
             changes.git(p, "show", result["branch"] + ":example.py"), b"a=2\n"
         )

@@ -1,28 +1,22 @@
-"""Private per-launch control panel. No remote HTTP interface."""
+"""Per-account native panel state and connection management."""
 
 import asyncio
 import json
 import secrets
-import shutil
 import subprocess
 import sys
 import threading
 import time
-import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from socketserver import TCPServer
 
 from . import changes, consent, invites, maintenance, quarantine, reassignment, review
 from .agents import DESKTOP_CLIENTS, PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
-from .privacy import safe_error
 from .store import Project, check
 from .tools import action, status
 
-UI = Path(__file__).resolve().parents[2] / "ui"
-ENTRY = UI.parent / "main.py"
+ENTRY = Path(__file__).resolve().parents[2] / "main.py"
 
 
 class Panel:
@@ -75,44 +69,6 @@ class Panel:
         op = d["op"]
         if op == "list":
             return self.folders()
-        if op == "choose":
-            if sys.platform == "darwin":
-                command = [
-                    "/usr/bin/osascript",
-                    "-e",
-                    'POSIX path of (choose folder with prompt "Agent Teamwork")',
-                ]
-            elif sys.platform == "win32":
-                command = [
-                    sys.executable,
-                    "-I",
-                    "-X",
-                    "utf8",
-                    "-c",
-                    "from tkinter import Tk,filedialog; Tk().withdraw(); print(filedialog.askdirectory(mustexist=True))",
-                ]
-            elif shutil.which("zenity"):
-                command = [
-                    "zenity",
-                    "--file-selection",
-                    "--directory",
-                    "--title=Agent Teamwork",
-                ]
-            elif shutil.which("kdialog"):
-                command = ["kdialog", "--getexistingdirectory", str(Path.home())]
-            else:
-                raise ValueError(
-                    "Нет диалога выбора папки. Введите полный путь вручную."
-                )
-            result = await asyncio.to_thread(
-                subprocess.run,
-                command,
-                capture_output=True,
-                encoding="utf-8",
-                timeout=120,
-                check=False,
-            )
-            return result.stdout.strip()
         root = str(Path(d["root"]).expanduser().resolve())
         # Stopping a grant must work even when its project has disappeared.
         if op == "end_chat":
@@ -236,6 +192,11 @@ class Panel:
                     result = changes.assign(p, **args, confirmed=d["confirmed"])
                 else:
                     result = p.send(kind, **args, confirmed=d["confirmed"])
+            elif op == "preview_group":
+                return await consent.group(p, d["jobs"])
+            elif op == "dispatch_group":
+                check(isinstance(d.get("confirmed"), dict), "Подтвердите отправку")
+                result = await consent.group(p, d["jobs"], d["confirmed"])
             elif op == "preview_approval":
                 return await consent.decide(p, d["id"])
             elif op == "approve_request":
@@ -249,8 +210,11 @@ class Panel:
                 result = reassignment.apply(p, d["id"], d["to"], d.get("confirmed"))
             elif op == "collect":
                 result = await p.collect(d["batch"], 0)
+            elif op == "preview_assemble":
+                return review.assembly_plan(p,d["ids"])
             elif op == "assemble":
-                result = review.assemble(p, d["ids"])
+                check(isinstance(d.get("confirmed"), dict),"Подтвердите сборку")
+                result = review.assemble(p,d["ids"],confirmed=d["confirmed"])
             elif op == "release":
                 changes.release(p, d["id"], expected=d.get("expected"))
             elif op == "stop_auto":
@@ -390,7 +354,6 @@ class Workspace:
         self.base = base
         self.panels = {}
         self.hub = LocalHub()
-        self.lock = threading.Lock()
 
     async def call(self, d):
         if d["op"] == "stop_all":
@@ -512,99 +475,3 @@ class Workspace:
             panel.close_exchange()
             for root in list(panel.jobs):
                 panel.stop(root)
-
-
-def server(panel, token):
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def respond(self, body, mime="application/json", code=200):
-            self.send_response(code)
-            self.send_header("Content-Type", mime + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
-            )
-            self.end_headers()
-            self.wfile.write(body)
-
-        def valid(self):
-            return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
-
-        def do_GET(self):
-            names = {
-                "/": ("index.html", "text/html"),
-                "/app.js": ("app.js", "text/javascript"),
-                "/app.css": ("app.css", "text/css"),
-            }
-            if not self.valid() or self.path not in names:
-                return self.send_error(404)
-            name, mime = names[self.path]
-            self.respond((UI / name).read_bytes(), mime)
-
-        def do_POST(self):
-            # Drain a bounded request before closing. On Windows unread bytes
-            # reset the TCP stream and can hide the actual 403 response.
-            self.connection.settimeout(4)
-            try:
-                check(not self.headers.get("Transfer-Encoding")
-                      and len(self.headers.get_all("Content-Length", [])) == 1, "Размер запроса")
-                size = int(self.headers["Content-Length"])
-                check(0 < size <= 1024 * 1024, "Размер запроса")
-                raw = self.rfile.read(size)
-                check(len(raw) == size, "Неполный запрос")
-            except (OSError, ValueError):
-                return self.send_error(400)
-            if (
-                not self.valid()
-                or self.path != "/api"
-                or self.headers.get("Origin") != "http://" + self.headers["Host"]
-                or not secrets.compare_digest(
-                    self.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()
-                )
-            ):
-                return self.send_error(403)
-            try:
-                body = json.loads(raw)
-                check(not body.get("report_stops") and body.get("op") not in ("preview_approval", "approve_request", "dismiss_request"),
-                      "Используйте настольную панель или терминал")
-                with panel.lock:
-                    maintenance.ready()
-                    result = asyncio.run(panel.call(body))
-                self.respond(json.dumps(result).encode())
-            except Exception as exc:  # noqa: BLE001
-                self.respond(
-                    json.dumps(
-                        {"error": safe_error(exc)}
-                    ).encode(),
-                    code=400,
-                )
-
-    class LoopbackServer(ThreadingHTTPServer):
-        def server_bind(self):
-            TCPServer.server_bind(self)
-            self.server_name, self.server_port = self.server_address
-
-    return LoopbackServer(("127.0.0.1", 0), Handler)
-
-
-def launch():
-    panel = Workspace()
-    token = secrets.token_urlsafe(32)
-    with server(panel, token) as srv:
-        url = f"http://127.0.0.1:{srv.server_port}/#{token}"
-        print("Agent Teamwork · Ctrl+C остановит панель и её подключения.", flush=True)
-        if not webbrowser.open(url):
-            raise ValueError("Не удалось открыть браузер. Используйте pair desktop.")
-        try:
-            srv.timeout = 0.3
-            while not maintenance.stopping():
-                srv.handle_request()
-        finally:
-            with panel.lock:
-                panel.close()

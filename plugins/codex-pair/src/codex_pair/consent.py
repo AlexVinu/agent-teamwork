@@ -215,6 +215,32 @@ async def _dispatch(p, op, args, origins, *, preview):
             p.db.execute("RELEASE proposal")
 
 
+async def group(p, jobs, confirmed=None):
+    """Preview and commit a human-authored group under the same routing rules."""
+    with p.transaction():
+        prior = p.db.execute("SELECT max(rowid) FROM batches").fetchone()[0]
+        plan, result = await _dispatch(
+            p,
+            "distribute",
+            {"jobs": jobs},
+            {"items": [], "overflow": False},
+            preview=confirmed is None,
+        )
+        plan["previous"] = prior
+        plan["epoch"] = p.grant_epoch()
+        if confirmed is None:
+            return plan
+        check(
+            plan == confirmed,
+            "Изменились права, адресат или содержимое. Проверьте группу заново",
+        )
+        p.db.executemany(
+            "UPDATE fallback SET active=0 WHERE task=?",
+            [(item["id"],) for item in result],
+        )
+        return result
+
+
 async def submit(p, op, args, *, force_review=False):
     """The MCP caller may request a decision. It cannot grant consent."""
     check(op in WRITES, "Неизвестный запрос")
@@ -302,7 +328,10 @@ def summary(plan):
 
 
 def display(plan):
-    body = json.dumps(plan, ensure_ascii=False, indent=2)
+    return escaped(json.dumps(plan, ensure_ascii=False, indent=2))
+
+
+def escaped(body):
     # Escape invisible formatting and direction overrides in user-supplied data.
     return "".join(
         ascii(c)[1:-1]

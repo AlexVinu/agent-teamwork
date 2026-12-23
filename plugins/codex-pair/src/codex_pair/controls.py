@@ -456,6 +456,13 @@ def compose(window, state, request, op, incoming=None):
     else:
         target.current(0)
     target.pack(fill="x", pady=(4, 10))
+    area = None
+    if op in ("delegate", "edit"):
+        from .planning import areas
+
+        ttk.Label(panel, text=tr("Область")).pack(anchor="w")
+        area = ttk.Combobox(panel, values=areas(state), state="readonly")
+        area.pack(fill="x", pady=(4, 10))
     ttk.Label(panel, text=tr("Текст")).pack(anchor="w")
     body = ScrolledText(panel, height=9, width=60, wrap="word")
     body.pack(fill="both", expand=True, pady=(4, 10))
@@ -466,6 +473,16 @@ def compose(window, state, request, op, incoming=None):
     def refresh(*_):
         recipients = list(people.values()) if op == "send" else [people[target.get()]]
         files = available_files(state, recipients)
+        if area is not None:
+            from .planning import areas, candidates
+
+            allowed_areas = [
+                value
+                for value in areas(state)
+                if target.get() in candidates(state, value)
+            ]
+            area.configure(values=allowed_areas)
+            area.set(allowed_areas[0] if allowed_areas else "")
         if op == "edit":
             files = [
                 name for name in files if name in state.get("git", {}).get("files", [])
@@ -481,6 +498,16 @@ def compose(window, state, request, op, incoming=None):
             args["id"] = incoming["id"]
         else:
             args["to"] = "*" if op == "send" else target.get()
+        if area is not None:
+            if area.current() < 0:
+                messagebox.showerror(
+                    tr("Обмен"),
+                    tr("Нет доступного исполнителя в этой области"),
+                    parent=dialog,
+                )
+                return
+            if area.get():
+                args["area"] = area.get()
         if path.current() > 0:
             args["file"] = path.get()
         elif op == "edit":
@@ -514,6 +541,8 @@ def dispatch_summary(plan):
         data["kind"] + " · " + data.get("parent", ""),
         data["text"],
     ]
+    if data.get("area"):
+        lines.append(tr("Область") + " · " + data["area"])
     if data["text"].startswith("[teamwork-edit-v1] "):
         cfg = plan.get("reference") or {}
         lines.extend(
@@ -537,7 +566,28 @@ def dispatch_summary(plan):
                 file["content"],
             ]
         )
-    return "\n\n".join(lines)
+    from .consent import escaped
+
+    return escaped("\n\n".join(lines))
+
+
+def assembly_summary(plan):
+    from .consent import escaped
+
+    lines = [
+        tr(
+            "Будет создана локальная ветка. Рабочие файлы и исходная ветка останутся без изменений."
+        ),
+        plan["project"],
+        plan["profile"],
+        plan["source"] + " · " + plan["base"],
+        tr("Новая ветка") + " · " + plan["branch"],
+    ]
+    for part in plan["edits"]:
+        lines.extend(
+            ["", part["path"], part["id"] + " · " + part["commit"], part["diff"]]
+        )
+    return escaped("\n".join(lines))
 
 
 def reference(window, state, request):

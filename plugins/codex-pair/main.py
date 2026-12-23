@@ -172,12 +172,8 @@ async def execute(args):
     provider = args.pop("provider")
     expected = args.pop("agent_id")
     settings = args.pop("local_settings")
-    if op == "desktop":
+    if op in ("desktop", "ui"):
         from codex_pair.desktop import launch
-
-        return launch()
-    if op == "ui":
-        from codex_pair.dashboard import launch
 
         return launch()
     if op == "mcp":

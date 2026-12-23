@@ -27,9 +27,6 @@
 !/plugins/codex-pair/src/codex_pair/*.py
 !/LICENSE
 !/plugins/codex-pair/ui/
-!/plugins/codex-pair/ui/*.html
-!/plugins/codex-pair/ui/*.css
-!/plugins/codex-pair/ui/*.js
 !/Teamwork.command
 !/.claude-plugin/
 !/.claude-plugin/marketplace.json

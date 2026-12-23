@@ -1,10 +1,11 @@
 """Read verified owner edits and combine disjoint snapshots without checking out code."""
 
+import re
 import secrets
 import tempfile
 from pathlib import Path
 
-from .changes import current, git, snapshot
+from .changes import current, edit_result, git, snapshot
 from .files import MSG_ID, check
 from .privacy import secret_check
 
@@ -25,13 +26,9 @@ def verified(p, key, cfg):
         cfg.get("mode") in ("commit", "pr") and cfg.get("base") == base,
         "Сменился эталон",
     )
-    job = p.read(key)
-    p.authorize(p.code, job["to"], job)
+    original, content = edit_result(p, key, path)
     before, mode = snapshot(p, cfg, path)
-    check(
-        job["file"]["name"] == path and job["file"]["content"].encode() == before,
-        "Изменился исходник",
-    )
+    check(original == before, "Изменился исходник")
     ref = "refs/heads/teamwork/" + key
     check(
         git(p, "rev-parse", "--verify", ref).decode().strip() == sha,
@@ -56,7 +53,12 @@ def verified(p, key, cfg):
         == path.encode() + b"\x00",
         "В правке лишние пути",
     )
-    blob = git(p, "rev-parse", "--verify", sha + ":" + path).decode().strip()
+    blob = git(p, "hash-object", "--stdin", data=content.encode()).decode().strip()
+    check(
+        git(p, "ls-tree", "-z", sha, "--", path)
+        == f"{mode} blob {blob}\t{path}\0".encode(),
+        "Коммит не соответствует ответу",
+    )
     return path, mode, blob, sha
 
 
@@ -80,32 +82,102 @@ def inspect_edit(p, key):
         return {"path": path, "base": cfg["base"], "commit": sha, "diff": diff.decode()}
 
 
-def assemble(p, keys):
+def assembly_plan(p, keys, branch=None):
     check(
-        isinstance(keys, list) and 2 <= len(keys) <= 20 and len(set(keys)) == len(keys),
+        isinstance(keys, list)
+        and 2 <= len(keys) <= 20
+        and all(isinstance(key, str) and MSG_ID.fullmatch(key) for key in keys)
+        and len(set(keys)) == len(keys),
         "Выберите от 2 до 20 разных правок",
     )
-    with p.db, tempfile.TemporaryDirectory() as folder:
-        p.db.execute("BEGIN IMMEDIATE")
+    if branch is None:
+        branch = "teamwork/bundle-" + secrets.token_hex(8)
+    check(
+        isinstance(branch, str)
+        and re.fullmatch(r"teamwork/bundle-[a-f0-9]{16}", branch),
+        "Недопустимая ветка сборки",
+    )
+    with p.transaction():
         cfg = p.get("git", {})
-        parts = [verified(p, key, cfg) for key in keys]
-        paths = [part[0] for part in parts]
-        check(len(set(paths)) == len(paths), "Повторяющийся файл")
-        base = cfg["base"]
+        parts = []
+        for key in keys:
+            path, mode, blob, sha = verified(p, key, cfg)
+            diff = git(
+                p,
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                cfg["base"],
+                sha,
+                "--",
+                path,
+            ).decode()
+            secret_check(diff, key=p.key)
+            parts.append(
+                {
+                    "id": key,
+                    "path": path,
+                    "mode": mode,
+                    "blob": blob,
+                    "commit": sha,
+                    "diff": diff,
+                }
+            )
+        check(len({part["path"] for part in parts}) == len(parts), "Повторяющийся файл")
+        return {
+            "project": str(p.root),
+            "profile": p.code,
+            "revision": p.doc["revision"],
+            "epoch": p.grant_epoch(),
+            "base": cfg["base"],
+            "source": cfg["branch"],
+            "branch": branch,
+            "edits": parts,
+        }
+
+
+def assemble(p, keys, *, confirmed=None):
+    with p.transaction(), tempfile.TemporaryDirectory() as folder:
+        plan = assembly_plan(
+            p, keys, None if confirmed is None else confirmed.get("branch")
+        )
+        check(confirmed is None or plan == confirmed, "Изменились параметры сборки")
+        cfg = p.get("git", {})
+        parts = plan["edits"]
+        paths = [part["path"] for part in parts]
+        base = plan["base"]
         index = Path(folder) / "index"
         git(p, "read-tree", base, index=index)
-        for path, mode, blob, _ in parts:
-            git(p, "update-index", "--cacheinfo", mode, blob, path, index=index)
+        for part in parts:
+            git(
+                p,
+                "update-index",
+                "--cacheinfo",
+                part["mode"],
+                part["blob"],
+                part["path"],
+                index=index,
+            )
         git(p, "diff", "--cached", "--check", base, index=index)
         tree = git(p, "write-tree", index=index).decode().strip()
         message = "Teamwork: combine verified edits\n\n" + "\n".join(
-            part[3] for part in parts
+            part["commit"] for part in parts
         )
         sha = git(p, "commit-tree", tree, "-p", base, "-m", message).decode().strip()
         for path in paths:
             snapshot(p, cfg, path)
-        branch = "teamwork/bundle-" + secrets.token_hex(8)
-        git(p, "update-ref", "refs/heads/" + branch, sha, "")
+        branch = plan["branch"]
+        # One Git transaction verifies the source and all reviewed branch tips.
+        refs = [
+            (plan["source"], base),
+            *(("teamwork/" + part["id"], part["commit"]) for part in parts),
+        ]
+        commands = "".join(
+            f"verify refs/heads/{ref} {commit}\n" for ref, commit in refs
+        )
+        commands += f"create refs/heads/{branch} {sha}\n"
+        git(p, "update-ref", "--stdin", data=commands.encode())
         return {"branch": branch, "commit": sha, "base": base, "files": paths}
 
 
@@ -157,9 +229,13 @@ def rollback(p, key):
         check(original.startswith((b"100644 blob ", b"100755 blob ")), "Нет исходника")
         git(p, "update-index", "-z", "--index-info", data=original, index=index)
         tree = git(p, "write-tree", index=index).decode().strip()
-        sha = git(
-            p, "commit-tree", tree, "-p", head["base"], "-m", "Undo Teamwork " + key
-        ).decode().strip()
+        sha = (
+            git(
+                p, "commit-tree", tree, "-p", head["base"], "-m", "Undo Teamwork " + key
+            )
+            .decode()
+            .strip()
+        )
         check(current(p) == head, "Ветка изменилась")
         branch = "teamwork/undo-" + secrets.token_hex(8)
         git(p, "update-ref", "refs/heads/" + branch, sha, "")

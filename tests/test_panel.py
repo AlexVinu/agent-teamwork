@@ -1,14 +1,10 @@
 import asyncio
 import json
-import secrets
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 from codex_pair import account, dashboard
 from codex_pair.store import Project
@@ -128,6 +124,92 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(state["board"][0]["peer"], "third")
         with self.assertRaises(ValueError):
             self.call("reassign",**fields,confirmed=plan)
+
+    def test_group_preview_is_atomic_and_binds_routing_and_file(self):
+        from codex_pair import planning
+
+        self.call("open", mode="owner", name="alice")
+        b = self.call("open", "work", mode="member")
+        c = self.call("open", "other", mode="member")
+        for peer, name in ((b, "bob"), (c, "carol")):
+            self.call(
+                "invite",
+                name=name,
+                key=peer["public_id"],
+                role="worker",
+                manager=None,
+                areas=["api"],
+            )
+        path = self.root / "demo/note.txt"
+        path.write_text("test data")
+        state = self.call(
+            "policy",
+            types=["task", "answer"],
+            files=[],
+            auto=[],
+            accept=False,
+            peers=None,
+            shares=[("note.txt", "bob")],
+            fallback=["carol"],
+        )
+        jobs = [
+            planning.part(state, 1, "write", area="api", file="note.txt"),
+            planning.part(state, 2, "independent check", area="api", review="1"),
+            planning.part(state, 3, "finish", area="api", after="1, 2"),
+        ]
+        for kwargs in (
+            {"area": "art"},
+            {"area": "api", "file": "note.txt", "recipient": "carol"},
+            {"area": "api", "after": "1,1"},
+            {"area": "api", "after": "2"},
+            {"area": "api", "review": "-1"},
+        ):
+            with self.assertRaises(ValueError):
+                planning.part(state, 2, "bad", **kwargs)
+        with self.assertRaises(ValueError):
+            planning.drop(jobs, 1)
+        fields = {"jobs": jobs, "revision": state["revision"]}
+        plan = self.call("preview_group", **fields)
+        self.assertEqual(self.call("status")["groups"], [])
+        self.assertEqual(
+            [x["recipient"] for x in plan["deliveries"][:2]], ["bob", "carol"]
+        )
+        self.assertIn("test data", planning.summary(plan))
+        self.assertEqual(plan["deliveries"][1]["after"], [1])
+        with self.assertRaises(ValueError):
+            self.call("dispatch_group", **fields)
+        path.write_text("changed")
+        with self.assertRaises(ValueError):
+            self.call("dispatch_group", **fields, confirmed=plan)
+        self.assertFalse(self.call("status")["policy_state"]["outbox"])
+        path.write_text("test data")
+        with self.assertRaises(ValueError):
+            self.call(
+                "dispatch_group",
+                jobs=[jobs[0], dict(jobs[1], to="bob")],
+                confirmed=plan,
+            )
+        self.assertFalse(self.call("status")["board"])
+        result = self.call("dispatch_group", **fields, confirmed=plan)
+        batch = result["groups"][0]["batch"]
+        self.assertEqual(
+            [row["status"] for row in result["result"]],
+            ["queued", "waiting", "waiting"],
+        )
+        self.assertEqual(self.call("collect", batch=batch)["result"]["pending"], 3)
+        with self.assertRaises(ValueError):
+            self.call("dispatch_group", **fields, confirmed=plan)
+        other = self.call("preview_group", jobs=[jobs[2] | {"after": []}])
+        self.call("stop_auto")
+        with self.assertRaises(ValueError):
+            self.call("dispatch_group", jobs=[jobs[2] | {"after": []}], confirmed=other)
+        self.assertEqual(len(self.call("status")["groups"]), 1)
+        jobs.insert(0, {"text": "extra"})
+        jobs[2]["review_of"] = 2
+        jobs[3]["after"] = [2, 3]
+        planning.drop(jobs, 1)
+        self.assertEqual(jobs[1]["review_of"], 1)
+        self.assertEqual(jobs[2]["after"], [1, 2])
 
     def test_native_policy_roundtrip_and_stale_consent(self):
         from codex_pair.controls import policy_diff, policy_form, validate_form
@@ -469,41 +551,23 @@ class PanelTests(unittest.TestCase):
                 self.assertFalse(request("stop", agent=first)["running"])
                 endpoint.assert_not_called()
 
-    def test_http(self):
-        token = secrets.token_urlsafe(32)
-        with dashboard.server(self.panel, token) as srv:
-            thread = threading.Thread(target=srv.serve_forever, daemon=True)
-            thread.start()
-            base = f"http://127.0.0.1:{srv.server_port}"
-            try:
-                for auth, origin in [("", base), (token, "https://example.invalid")]:
-                    with self.assertRaises(HTTPError) as err:
-                        urlopen(
-                            Request(
-                                base + "/api",
-                                data=b"{}",
-                                headers={
-                                    "Authorization": "Bearer " + auth,
-                                    "Origin": origin,
-                                },
-                            ),
-                            timeout=3,
-                        )
-                    with err.exception:
-                        self.assertEqual(err.exception.code, 403)
-                with urlopen(
-                    Request(
-                        base + "/api",
-                        data=b'{"op":"list"}',
-                        headers={"Authorization": "Bearer " + token, "Origin": base},
-                    ),
-                    timeout=3,
-                ) as reply:
-                    self.assertEqual(json.load(reply), [])
-                with urlopen(base, timeout=3) as page:
-                    self.assertNotIn(token.encode(), page.read())
-            finally:
-                srv.shutdown()
+    def test_old_ui_command_opens_native_window_without_browser_or_server(self):
+        import runpy
+        import sys
+
+        self.assertFalse(hasattr(dashboard,"server"))
+        with patch.object(sys, "path", list(sys.path)):
+            main = runpy.run_path(str(dashboard.ENTRY), run_name="test")["execute"]
+        for op in ("desktop", "ui"):
+            with (
+                self.subTest(op=op),
+                patch("codex_pair.desktop.launch") as launch,
+                patch("webbrowser.open", side_effect=AssertionError("browser")),
+                patch("socket.socket.bind", side_effect=AssertionError("server")),
+                patch("codex_pair.agents.Agent.connect", side_effect=AssertionError("login")),
+            ):
+                asyncio.run(main({"op":op,"project":self.root,"provider":"codex","agent_id":None,"local_settings":None}))
+                launch.assert_called_once_with()
 
 
 class DesktopTests(unittest.TestCase):

@@ -38,6 +38,7 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/appearance.py",
     "tests/test_appearance.py",
     PLUGIN + "src/codex_pair/controls.py",
+    PLUGIN + "src/codex_pair/planning.py",
     "scripts/removal.py",
     "tests/test_removal.py",
     PLUGIN + "src/codex_pair/privacy.py",
@@ -89,9 +90,6 @@ EXPECTED = {
     "Install.command",
     "Teamwork.command",
     PLUGIN + "src/codex_pair/dashboard.py",
-    PLUGIN + "ui/index.html",
-    PLUGIN + "ui/app.css",
-    PLUGIN + "ui/app.js",
     PLUGIN + "ui/teamwork.svg",
     "tests/test_panel.py",
     "tests/test_agents.py",
@@ -154,7 +152,7 @@ def main():
     for manifest in (PLUGIN + ".codex-plugin/plugin.json", "plugins/claude/.claude-plugin/plugin.json"):
         if json.loads(git("show", ":" + manifest))["version"] != version:
             errors.append((manifest, "version mismatch"))
-    for name in (PLUGIN + "src/codex_pair/__init__.py", PLUGIN + "ui/index.html", "README.md"):
+    for name in (PLUGIN + "src/codex_pair/__init__.py", "README.md"):
         if version not in git("show", ":" + name).decode():
             errors.append((name, "version mismatch"))
     for path in sorted(files):

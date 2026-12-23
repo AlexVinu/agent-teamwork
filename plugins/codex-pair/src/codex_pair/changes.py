@@ -180,14 +180,31 @@ def assign(p, file, text, to=None, area=None, *, confirmed=None):
         return job
 
 
-def commit(p, key, path, base, answer):
-    cfg = p.get("git", {})
-    check(cfg.get("base") == base and cfg["mode"] in ("commit", "pr"), "Эталон изменён")
-    job = p.read(key)
-    p.authorize(p.code, job["to"], job)
-    before, mode = snapshot(p, cfg, path)
-    check(before == job["file"]["content"].encode(), "Изменился исходник")
-    response = json.loads(answer)
+def edit_result(p, key, path):
+    """The task and the returned content must both still be visible to this owner."""
+    job = p.visible(p.read(key))
+    check(
+        job["sender"] == p.code
+        and job["kind"] == "task"
+        and job["text"].startswith(PREFIX)
+        and job.get("file", {}).get("name") == path,
+        "Правка не соответствует заданию",
+    )
+    row = p.db.execute(
+        "SELECT id FROM q WHERE parent=? AND side='in' AND kind='answer' AND peer=?",
+        (key, job["to"]),
+    ).fetchone()
+    check(row, "Нет ответа на правку")
+    answer = p.visible(p.read(row[0]))
+    check(
+        "outcome" not in answer
+        and "file" not in answer
+        and answer.get("parent") == key
+        and answer.get("sender") == job["to"]
+        and answer.get("to") == p.code,
+        "Ответ не соответствует заданию",
+    )
+    response = json.loads(answer["text"])
     check(
         isinstance(response, dict) and set(response) == {"content"},
         "Ожидается JSON с content",
@@ -201,6 +218,15 @@ def commit(p, key, path, base, answer):
         "Некорректный результат",
     )
     secret_check(content, key=p.key)
+    return job["file"]["content"].encode(), content
+
+
+def commit(p, key, path, base):
+    cfg = p.get("git", {})
+    check(cfg.get("base") == base and cfg["mode"] in ("commit", "pr"), "Эталон изменён")
+    original, content = edit_result(p, key, path)
+    before, mode = snapshot(p, cfg, path)
+    check(before == original, "Изменился исходник")
     check(before != content.encode(), "Нет изменений")
     if path.endswith(".py"):
         compile(content, path, "exec")
@@ -284,14 +310,14 @@ def integrate(p):
         if p.paused():
             return
         row = p.db.execute(
-            """SELECT e.id,e.path,e.base,q.data FROM edits e JOIN q ON q.parent=e.id AND q.side='in' WHERE e.state='pending' AND q.peer NOT IN (SELECT peer FROM quarantine) LIMIT 1"""
+            """SELECT e.id,e.path,e.base FROM edits e JOIN q ON q.parent=e.id AND q.side='in' WHERE e.state='pending' AND q.peer NOT IN (SELECT peer FROM quarantine) LIMIT 1"""
         ).fetchone()
         if not row:
             return
-        key, path, base, data = row
+        key, path, base = row
         state, detail = "blocked", "Проверьте ответ и эталон"
         try:
-            branch, sha = commit(p, key, path, base, json.loads(data)["text"])
+            branch, sha = commit(p, key, path, base)
             p.db.execute("INSERT INTO results VALUES(?,?)", (key, sha))
             state, detail = "committed", branch
 
@@ -327,7 +353,7 @@ def publication(p, key, confirmed=None):
         branch = "teamwork/" + key
         preview = {"repository":cfg["repo"],"target":cfg["branch"],"base":cfg["base"],
                    "branch":branch,"commit":sha,"path":path,"revision":p.doc["revision"],
-                   "diff":diff}
+                   "diff":diff,"epoch":p.grant_epoch()}
         if confirmed is None:
             return preview
         check(preview == confirmed, "Изменились параметры публикации")

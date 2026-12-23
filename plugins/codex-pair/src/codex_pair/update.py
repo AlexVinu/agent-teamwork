@@ -93,7 +93,13 @@ def verify(package, key, current):
             "src/codex_pair/vault.py",
             "src/codex_pair/privacy.py",
             "src/codex_pair/maintenance.py",
-            "ui/index.html",
+            "ui/teamwork.svg",
+            "src/codex_pair/desktop.py",
+            "src/codex_pair/desktop_chat.py",
+            "src/codex_pair/desktop_export.py",
+            "src/codex_pair/controls.py",
+            "src/codex_pair/dashboard.py",
+            "src/codex_pair/planning.py",
             "src/codex_pair/__init__.py",
         }
         <= files.keys(),
@@ -107,7 +113,7 @@ def stage(folder, files):
         check(
             re.fullmatch(
                 r"main\.py|\.codex-plugin/plugin\.json|src/codex_pair/[a-z_]+\.py|"
-                r"ui/[a-z]+\.(?:html|css|js|svg)|skills/[a-z-]+/SKILL\.md",
+                r"ui/teamwork\.svg|skills/[a-z-]+/SKILL\.md",
                 name,
             ),
             "Недопустимый путь в пакете",

@@ -16,6 +16,7 @@ from . import (
     invites,
     language,
     maintenance,
+    planning,
     presets,
     reassignment,
     transfer,
@@ -221,7 +222,7 @@ def launch():
 
         finish()
 
-    def request(op, *, exit_panel=False, **fields):
+    def request(op, *, exit_panel=False, parent=None, **fields):
         nonlocal busy
         if op == "open":
             folders.set(state["project"] if state else "")
@@ -256,6 +257,41 @@ def launch():
                 result = future.result()
             except Exception as error:  # noqa: BLE001 - show worker errors in the window
                 notice.set(tr(safe_error(error)))
+                if parent is not None and parent.winfo_exists():
+                    parent.grab_set()
+                    messagebox.showerror(
+                        tr("Группы заданий"), tr(safe_error(error)), parent=parent
+                    )
+                return
+            if op == "forget":
+                state = None
+                search.set("")
+                folders.configure(values=result)
+                folders.set("")
+                render()
+                settings.update(previous, state)
+                notice.set(tr("Проект скрыт. История и настройки сохранены."))
+                return
+            if op == "preview_assemble":
+                notice.set(tr("Проверьте параметры"))
+                dialogs.confirm(
+                    window,
+                    tr("Собрать правки"),
+                    dialogs.assembly_summary(result),
+                    lambda: request("assemble", **fields, confirmed=result),
+                )
+                return
+            if op == "preview_group":
+                if parent is not None and parent.winfo_exists():
+                    notice.set(tr("Проверьте параметры"))
+                    dialogs.confirm(
+                        parent,
+                        tr("Группы заданий"),
+                        planning.summary(result),
+                        lambda: request(
+                            "dispatch_group", parent=parent, **fields, confirmed=result
+                        ),
+                    )
                 return
             if op == "preview_chat":
                 notice.set(tr("Проверьте параметры"))
@@ -360,6 +396,22 @@ def launch():
                 notice.set(tr("Проект · ") + state["project"])
             render()
             settings.update(previous, state)
+            if op == "assemble":
+                bundle = state["result"]
+                messagebox.showinfo(
+                    tr("Локальная ветка создана"),
+                    bundle["branch"] + "\n" + bundle["commit"],
+                    parent=window,
+                )
+                return
+            if op == "dispatch_group":
+                if parent is not None and parent.winfo_exists():
+                    parent.destroy()
+                request("collect", batch=state["result"][0]["batch"])
+                return
+            if op == "collect":
+                planning.results(window, state["result"], request)
+                return
             if op == "stop_auto":
                 notice.set(
                     tr(
@@ -503,8 +555,9 @@ def launch():
                 rows = messages(state, key)
             for item_id, values in rows:
                 table.insert("", "end", iid=item_id, values=values)
-            if previous and table.exists(previous[0]):
-                table.selection_set(previous[0])
+            retained = [key for key in previous if table.exists(key)]
+            if retained:
+                table.selection_set(*retained)
                 table.yview_moveto(scroll)
         owner = bool(state and state["invite"].get("owner") == state["public_id"])
         for control in owner_actions:
@@ -681,6 +734,25 @@ def launch():
     button(bar, tr("Открыть…"), lambda: choose("existing"))
     button(bar, tr("Создать команду"), lambda: choose("owner"))
     button(bar, tr("Я участник"), lambda: choose("member"))
+
+    def forget():
+        if (
+            state
+            and not busy
+            and messagebox.askyesno(
+                tr("Скрыть проект"),
+                state["project"]
+                + "\n"
+                + tr(
+                    "Остановить связь этой панели с проектом и убрать его из списка? История и настройки сохранятся."
+                ),
+                default="no",
+                parent=window,
+            )
+        ):
+            request("forget")
+
+    hide_project = button(bar, tr("Скрыть"), forget)
     network = row()
     connection = tk.StringVar()
     info = row()
@@ -1216,13 +1288,22 @@ def launch():
         if not busy and state:
             dialogs.reference(window, state, request)
 
+    def assemble():
+        if busy or not state:
+            return
+        selected = tables["edits"].selection()
+        if not 2 <= len(selected) <= 20:
+            notice.set(tr("Выберите от 2 до 20 разных правок"))
+            return
+        request("preview_assemble", ids=list(selected), revision=state["revision"])
+
     def release():
         if busy or not state:
             return
         selected = tables["edits"].selection()
         row = next((e for e in state["edits"] if e["id"] in selected), None)
-        if not row:
-            notice.set(tr("Выберите правку"))
+        if not row or len(selected) != 1:
+            notice.set(tr("Выберите одну правку"))
             return
         if messagebox.askyesno(
             tr("Освободить файл"),
@@ -1246,6 +1327,7 @@ def launch():
     actions = ttk.Frame(roster)
     actions.pack(fill="x", pady=6)
     project_actions = [
+        hide_project,
         button(actions, tr("Мой пресет"), preset),
         button(actions, tr("Мой ключ"), lambda: copy(state["public_id"])),
         button(actions, tr("QR / ссылка"), invitation),
@@ -1325,6 +1407,9 @@ def launch():
 
     def inspect(key):
         selected = tables[key].selection()
+        if key == "edits" and len(selected) != 1:
+            notice.set(tr("Выберите одну правку"))
+            return
         if selected:
             request("review" if key == "edits" else "read", args={"id": selected[0]})
 
@@ -1365,6 +1450,7 @@ def launch():
                     button(controls, tr("Эталон…"), reference),
                     button(controls, tr("Поручить правку"), lambda: compose("edit")),
                     button(controls, tr("Освободить"), release),
+                    button(controls, tr("Собрать правки…"), assemble),
                 ]
             )
         elif key == "chat":
@@ -1373,6 +1459,20 @@ def launch():
             button(controls, tr("Поручить"), lambda: compose("delegate"))
             button(controls, tr("Ответить"), lambda: compose("answer"))
             owner_actions.append(button(controls, tr("Переназначить…"), reassign))
+            project_actions.extend(
+                [
+                    button(
+                        controls,
+                        tr("Разделить…"),
+                        lambda: planning.compose(window, state, request),
+                    ),
+                    button(
+                        controls,
+                        tr("Группы…"),
+                        lambda: planning.groups(window, state, request),
+                    ),
+                ]
+            )
         elif key == "history":
             button(controls, tr("Личное сообщение"), lambda: compose("direct"))
             project_actions.append(
@@ -1388,7 +1488,10 @@ def launch():
             else (tr("Участник"), tr("Тип"), tr("Состояние"), tr("Текст"))
         )
         table = ttk.Treeview(
-            page, columns=columns, show="headings", selectmode="browse"
+            page,
+            columns=columns,
+            show="headings",
+            selectmode="extended" if key == "edits" else "browse",
         )
         for col in columns:
             table.heading(col, text=col)

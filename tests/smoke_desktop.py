@@ -53,6 +53,7 @@ async def demo(self, request):
         "board": [{"id":"outgoing", "peer":"beta", "side":"out", "status":"delivered", "text":"title"}],
         "chat": [],
         "edits": [],
+        "groups": [{"batch":"demo","answered":1,"total":2}],
     }
 
 
@@ -95,12 +96,74 @@ def exercise(window):
             board.selection_set("outgoing")
             buttons["Переназначить…"].invoke()
             dialog = window.grab_current()
-            assert isinstance(dialog, tk.Toplevel) and dialog.title() == "Переназначить задание"
+            assert (
+                isinstance(dialog, tk.Toplevel)
+                and dialog.title() == "Переназначить задание"
+            )
             target = next(w for w in widgets(dialog) if w.winfo_class() == "TCombobox")
             assert tuple(target.cget("values")) == ("gamma",)
             dialog.destroy()
-            for action, title in (("Права","Права проекта"), ("Эталон…","Эталон Git"), ("Запросы MCP","Запросы MCP"),
-                                  ("Поручить","Поручить задание"),("Написать всем","Общий чат")):
+            buttons["Разделить…"].invoke()
+            group = window.grab_current()
+            assert (
+                isinstance(group, tk.Toplevel) and group.title() == "Разделить работу"
+            )
+
+            def invoke(dialog, label):
+                next(
+                    w
+                    for w in widgets(dialog)
+                    if w.winfo_class() == "TButton" and w.cget("text") == label
+                ).invoke()
+
+            invoke(group, "Добавить часть")
+            edit = window.grab_current()
+            assert edit is not group and edit.title().endswith("1")
+            next(w for w in widgets(edit) if w.winfo_class() == "Text").insert(
+                "1.0", "test task"
+            )
+            invoke(edit, "Сохранить часть")
+            assert window.grab_current() is group
+            parts = next(w for w in widgets(group) if w.winfo_class() == "Treeview")
+            assert len(parts.get_children()) == 1
+            invoke(group, "Убрать")
+            assert not parts.get_children()
+            group.destroy()
+            from codex_pair import planning
+
+            planning.results(
+                window,
+                {
+                    "batch": "demo",
+                    "parts": [
+                        {
+                            "id": "sample",
+                            "to": "beta",
+                            "status": "answered",
+                            "answer": "reply",
+                            "text": "test result",
+                        }
+                    ],
+                    "answered": 1,
+                    "pending": 0,
+                    "failed": 0,
+                },
+                lambda *a, **kw: None,
+            )
+            group = window.grab_current()
+            assert group.title() == "Сводка группы"
+            assert "test result" in next(
+                w for w in widgets(group) if w.winfo_class() == "Text"
+            ).get("1.0", "end")
+            group.destroy()
+            for action, title in (
+                ("Группы…", "Группы заданий"),
+                ("Права", "Права проекта"),
+                ("Эталон…", "Эталон Git"),
+                ("Запросы MCP", "Запросы MCP"),
+                ("Поручить", "Поручить задание"),
+                ("Написать всем", "Общий чат"),
+            ):
                 buttons[action].invoke()
                 dialog = window.grab_current()
                 assert isinstance(dialog, tk.Toplevel) and dialog.title() == title
