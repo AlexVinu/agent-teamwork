@@ -69,13 +69,17 @@ async def child(*args, cwd, env, capture=True):
     finally:
         if close_job:
             close_job()
-        if os.name != "nt" and proc.returncode is None:
+        if os.name != "nt":
+            # The CLI can exit before a helper. Its private session still owns
+            # that group even when the group leader has already been reaped.
             with suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGTERM)
-                try:
+                with suppress(TimeoutError):
                     await asyncio.wait_for(proc.wait(), .4)
-                except TimeoutError:
-                    os.killpg(proc.pid, signal.SIGKILL)
+                # On macOS an exiting orphan can briefly report EPERM while
+                # being reaped. Give helpers a chance to release their handles.
+                await asyncio.sleep(.075)
+                os.killpg(proc.pid, signal.SIGKILL)
         if proc.returncode is None:
             with suppress(ProcessLookupError):
                 proc.kill()

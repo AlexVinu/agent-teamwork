@@ -7,7 +7,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from . import account, cli_process, gemini, vault
+from . import account, cli_process, gemini, model_cli, vault
 from .files import check, project_dir
 from .inference import Model
 from .native import private
@@ -15,18 +15,27 @@ from .native import private
 PROVIDERS = ("codex", "claude", "gemini", "local")
 
 
-async def claude_cli(args, prompt=None):
+async def claude_cli(args, prompt=None, *, expected=None):
     with tempfile.TemporaryDirectory() as tmp:
+        env = {k: v for k, v in account.child_env().items() if k != "CODEX_HOME"}
+        env.update(
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            DISABLE_AUTOUPDATER="1",
+            CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
+            TMPDIR=tmp,
+            TEMP=tmp,
+            TMP=tmp,
+        )
         async with cli_process.child(
-            account.executable("claude"),
-            *args,
-            cwd=tmp,
-            env={k: v for k, v in account.child_env().items() if k != "CODEX_HOME"},
+            account.executable("claude"), *args, cwd=tmp, env=env
         ) as proc:
-            async with asyncio.timeout(240 if prompt else 20):
-                return await cli_process.exchange(
-                    proc, prompt.encode() if prompt else b""
-                )
+            if prompt is None:
+                async with asyncio.timeout(20):
+                    return await cli_process.exchange(proc)
+            async with asyncio.timeout(30):
+                payload = await model_cli.claude_input(proc, expected, prompt)
+            async with asyncio.timeout(240):
+                return await cli_process.exchange(proc, payload)
 
 
 async def login(provider):
@@ -124,23 +133,6 @@ class Agent:
             return await gemini.solve(task, self._email)
         check(self.provider == "claude", "Неизвестный провайдер")
         result = await claude_cli(
-            [
-                "--safe-mode",
-                "-p",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disallowedTools",
-                "mcp__*",
-                "--disable-slash-commands",
-                "--no-session-persistence",
-                "--permission-mode",
-                "dontAsk",
-                "--output-format",
-                "text",
-            ],
-            account.prompt_for(task),
+            model_cli.claude_args(), account.prompt_for(task), expected=self._email
         )
-        check(0 < len(result) <= 16000, "Неверная длина ответа Claude")
-        account.secret_check(result)
-        return result
+        return model_cli.claude_result(result)

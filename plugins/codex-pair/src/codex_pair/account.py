@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from . import __version__, cli_process
+from . import __version__, cli_process, model_cli
 from .discovery import find_client
 from .privacy import secret_check
 
@@ -58,11 +58,24 @@ async def identity(salt):
 
 async def codex_login():
     """Match the signed-in CLI profile locally. Never expose an email or token."""
-    async with cli_process.child(
-        executable("codex"), "app-server", "--stdio", cwd=Path.home(), env=child_env()
-    ) as proc:
-        async with asyncio.timeout(18):
-            return await read_account(proc)
+    with tempfile.TemporaryDirectory(prefix="teamwork-login-") as tmp:
+        async with cli_process.child(
+            executable("codex"),
+            "app-server",
+            "--stdio",
+            "--forced-login-method",
+            "chatgpt",
+            "--disable",
+            "plugins",
+            "--disable",
+            "hooks",
+            "--log-dir",
+            tmp,
+            cwd=tmp,
+            env=child_env(),
+        ) as proc:
+            async with asyncio.timeout(18):
+                return await read_account(proc)
 
 
 async def read_account(proc):
@@ -126,55 +139,16 @@ def prompt_for(task):
 async def solve(task):
     prompt = prompt_for(task)
     with tempfile.TemporaryDirectory(prefix="codex-pair-") as tmp:
-        result = Path(tmp) / "answer.txt"
-        args = [
-            executable("codex"),
-            "exec",
-            "--ignore-user-config",
-            "--skip-git-repo-check",
-            "--ephemeral",
-            "--sandbox",
-            "read-only",
-            "--no-subagents",
-            "-c",
-            'approval_policy="never"',
-            "-c",
-            'web_search="disabled"',
-            "-c",
-            "project_doc_max_bytes=0",
-            "-c",
-            "mcp_servers={}",
-            "-c",
-            'model_provider="openai"',
-            "--output-last-message",
-            str(result),
-        ]
-        for feature in (
-            "apps",
-            "plugins",
-            "shell_tool",
-            "unified_exec",
-            "hooks",
-            "memories",
-            "browser_use",
-            "computer_use",
-            "multi_agent_v2",
-        ):
-            args += ["--disable", feature]
+        env = child_env()
+        # The CLI resolves credentials itself. Keep generated files out of the
+        # user's home and never request an output file containing the reply.
+        env.setdefault("CODEX_HOME", str(Path.home() / ".codex"))
+        env.update(HOME=tmp, USERPROFILE=tmp, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+        command = executable("codex")
+        await model_cli.check_codex(command, tmp, env)
         async with cli_process.child(
-            *args, "-", cwd=tmp, env=child_env(), capture=False
+            command, *model_cli.codex_args(), cwd=tmp, env=env
         ) as proc:
             async with asyncio.timeout(240):
-                await cli_process.exchange(proc, prompt.encode())
-            if (
-                not result.is_file()
-                or result.is_symlink()
-                or result.stat().st_nlink != 1
-                or result.stat().st_size > 64000
-            ):
-                raise RuntimeError("Codex exec не вернул результат.")
-            answer = result.read_text(encoding="utf-8").strip()
-            if not answer or len(answer) > 16000:
-                raise ValueError("Ответ пуст или слишком длинный.")
-            secret_check(answer)
-            return answer
+                output = await cli_process.exchange(proc, prompt.encode())
+    return model_cli.codex_result(output)

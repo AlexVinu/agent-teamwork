@@ -111,7 +111,33 @@ class Providers(unittest.IsolatedAsyncioTestCase):
             cli.return_value = '{"loggedIn": true, "authMethod":"api_key"}'
             with self.assertRaises(ValueError):
                 await agents.login("claude")
-            cli.return_value = "ok"
+
+            def response(text):
+                return "\n".join(
+                    json.dumps(item)
+                    for item in [
+                        {
+                            "type": "system",
+                            "subtype": "init",
+                            "tools": [],
+                            "mcp_servers": [],
+                        },
+                        {
+                            "type": "assistant",
+                            "message": {"content": [{"type": "text", "text": text}]},
+                        },
+                        {
+                            "type": "result",
+                            "subtype": "success",
+                            "num_turns": 1,
+                            "permission_denials": [],
+                            "is_error": False,
+                            "result": text,
+                        },
+                    ]
+                )
+
+            cli.return_value = response("ok")
             with tempfile.TemporaryDirectory() as tmp:
                 agent = Agent("claude", "test", Path(tmp))
                 self.assertEqual(await agent.solve({"text": "test"}), "ok")
@@ -119,7 +145,8 @@ class Providers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args[args.index("--tools") + 1], "")
             self.assertIn("--strict-mcp-config", args)
             self.assertIn("test", prompt)
-            cli.return_value = "sk-" + "a" * 32
+            self.assertEqual(cli.call_args.kwargs["expected"], "test")
+            cli.return_value = response("sk-" + "a" * 32)
             with self.assertRaisesRegex(ValueError, "секрет"):
                 await agent.solve({"text": "test"})
 

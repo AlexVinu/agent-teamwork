@@ -125,6 +125,9 @@ jobs:
           npm install --global --ignore-scripts --no-audit --no-fund "@openai/codex@${version}"
           python -I -X utf8 scripts/install.py codex
           codex plugin list --marketplace codex-pair-local --json | python -c "import json,sys; data=json.load(sys.stdin); assert 'codex-pair@codex-pair-local' in json.dumps(data)"
+          runtime="$HOME/.local/share/codex-teamwork/venv/bin/python"
+          if [ "$RUNNER_OS" = Windows ]; then runtime="$HOME/.local/share/codex-teamwork/venv/Scripts/python.exe"; fi
+          "$runtime" -IB -X utf8 tests/check_clients.py codex
       - name: Register Claude Code and verify its plugin inventory
         if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
         run: |
@@ -135,6 +138,7 @@ jobs:
           claude --version
           python -I scripts/install.py claude
           claude plugin list --json | python -c "import json,sys; assert any(p['id']=='agent-teamwork@agent-teamwork' and p['enabled'] for p in json.load(sys.stdin))"
+          "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/check_clients.py claude
       - name: Register Gemini CLI in the disposable runner home
         timeout-minutes: 4
         if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}

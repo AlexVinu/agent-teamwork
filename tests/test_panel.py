@@ -384,7 +384,35 @@ class PanelTests(unittest.TestCase):
             with (
                 patch(
                     "codex_pair.agents.claude_cli",
-                    AsyncMock(return_value="local reply"),
+                    AsyncMock(
+                        return_value="\n".join(
+                            json.dumps(event)
+                            for event in [
+                                {
+                                    "type": "system",
+                                    "subtype": "init",
+                                    "tools": [],
+                                    "mcp_servers": [],
+                                },
+                                {
+                                    "type": "assistant",
+                                    "message": {
+                                        "content": [
+                                            {"type": "text", "text": "local reply"}
+                                        ]
+                                    },
+                                },
+                                {
+                                    "type": "result",
+                                    "subtype": "success",
+                                    "num_turns": 1,
+                                    "permission_denials": [],
+                                    "is_error": False,
+                                    "result": "local reply",
+                                },
+                            ]
+                        )
+                    ),
                 ) as solve,
                 patch("iroh.Endpoint.bind") as endpoint,
             ):
@@ -404,6 +432,7 @@ class PanelTests(unittest.TestCase):
                     time.sleep(0.1)
                 self.assertEqual(data["parts"][0]["text"], "local reply")
                 solve.assert_awaited_once()
+                self.assertIn("--restricted",solve.await_args.args[0])
                 self.assertFalse(request("stop", agent=other)["running"])
                 self.assertTrue(request("status", agent=first)["running"])
                 request("start", agent=other, count=0, network="local")
