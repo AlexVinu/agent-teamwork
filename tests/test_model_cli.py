@@ -90,7 +90,9 @@ def provider(name, mode, trace, args):
         if args[0] == "app-server":
             for method in ("initialize", "initialized", "account/read"):
                 message = json.loads(sys.stdin.readline())
-                assert message["method"] == method and "task contents" not in str(message)
+                assert message["method"] == method and "task contents" not in str(
+                    message
+                )
                 if method == "initialized":
                     continue
                 result = {}
@@ -127,6 +129,15 @@ def provider(name, mode, trace, args):
         print(stream(*codex_events()))
         return
     assert name == "claude"
+    if args == ["--version"]:
+        print(
+            {"old": "2.1.209 (Claude Code)", "unknown": "unknown"}.get(
+                mode, "2.1.353 (Claude Code)"
+            )
+        )
+        return
+    assert args[args.index("--setting-sources") + 1] == ""
+    assert "Never call tools" in args[args.index("--system-prompt") + 1]
     assert "--restricted" in args and "--strict-mcp-config" in args
     assert "--safe-mode" in args and args[args.index("--tools") + 1] == ""
     assert "--no-session-persistence" in args
@@ -264,6 +275,10 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.trace.exists())
 
     async def test_claude_control_channel_precedes_input(self):
+        for mode in ("old", "unknown"):
+            with self.subTest(mode), self.assertRaisesRegex(ValueError, "2.1.248"):
+                await self.solve("claude", mode)
+            self.assertFalse(self.trace.exists())
         for mode in (
             "switch",
             "mcp",

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import account, cli_process
 from .files import check
+from .model_cli import TEXT_SYSTEM
 from .privacy import secret_check
 
 # The exact CLI release is also exercised by the disposable installation job.
@@ -106,6 +107,7 @@ def settings():
         "telemetry": {"enabled": False, "logPrompts": False},
         "context": {
             "fileName": secrets.token_hex(16) + ".md",
+            "includeDirectoryTree": False,
             "includeDirectories": [],
             "discoveryMaxDirs": 0,
         },
@@ -121,6 +123,7 @@ def isolated(home):
     # An empty file stops the CLI's upward search for user API keys and settings.
     (cwd / ".env").touch(mode=0o600)
     (cwd / "no-tools.toml").write_text(DENY, encoding="utf-8")
+    (config / "system.md").write_text(TEXT_SYSTEM, encoding="utf-8")
     (config / "settings.json").write_text(json.dumps(settings()), encoding="utf-8")
     env = {
         k: v
@@ -148,7 +151,13 @@ def isolated(home):
     # 0.74.1's OAuthCredentialStorage selects the OS vault first. An empty
     # temporary HOME has no oauth_creds.json or file-based fallback to read.
     env.update(
-        GEMINI_FORCE_ENCRYPTED_FILE_STORAGE="true", NO_BROWSER="true", NO_COLOR="1"
+        GEMINI_FORCE_ENCRYPTED_FILE_STORAGE="true",
+        NO_BROWSER="true",
+        NO_COLOR="1",
+        # Scoped to this process and its new, empty private directory, never
+        # to a project, a user-supplied path or a saved trusted-folders file.
+        GEMINI_CLI_TRUST_WORKSPACE="true",
+        GEMINI_SYSTEM_MD=str(config / "system.md"),
     )
     return cwd, env
 
@@ -227,7 +236,12 @@ async def solve(task, expected):
     executable = command()
     with tempfile.TemporaryDirectory(prefix="teamwork-check-") as tmp:
         await verify_cli(Path(tmp), executable)
-    with tempfile.TemporaryDirectory(prefix="teamwork-gemini-") as tmp:
+    # 0.74.1 unconditionally includes its temporary directory in session_context.
+    # Keep it out of the user's home, project and user-specific cache directories.
+    parent = (
+        Path(os.environ["SYSTEMROOT"]) / "Temp" if os.name == "nt" else Path("/tmp")
+    )
+    with tempfile.TemporaryDirectory(prefix="teamwork-gemini-", dir=parent) as tmp:
         home = Path(tmp)
         cwd, env = isolated(home)
         policy = cwd / "no-tools.toml"
@@ -248,6 +262,9 @@ async def solve(task, expected):
                 validate_host()
                 check(
                     policy.read_text(encoding="utf-8") == DENY
+                    and (home / ".gemini/system.md").read_text(encoding="utf-8")
+                    == TEXT_SYSTEM
+                    and (cwd / ".env").read_bytes() == b""
                     and (home / ".gemini/settings.json").read_bytes() == initial,
                     MANAGED,
                 )

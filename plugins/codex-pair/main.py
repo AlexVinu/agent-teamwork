@@ -91,7 +91,7 @@ def parse():
     run.add_argument("--auto", type=int, default=0)
     run.add_argument("--report-stops", action="store_true", help="Сообщать отправителям об остановке автоответов. До 50 уведомлений о лимите или сбое за запуск, без подробностей")
     run.add_argument("--grant-epoch", type=int, help=argparse.SUPPRESS)
-    run.add_argument("--gemini-text", action="store_true", help="Разрешить Gemini CLI отвечать в Google на прямые текстовые задания")
+    run.add_argument("--gemini-text", action="store_true", help="Разрешить Gemini CLI передавать в Google прямые текстовые задания, дату, ОС и путь к временной папке")
     cfg = sub.add_parser("reference")
     cfg.add_argument("mode", choices=["commit", "pr", "off"])
     cfg.add_argument("--repo", metavar="OWNER/REPO")

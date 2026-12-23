@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import tempfile
 from pathlib import Path
 
@@ -13,6 +14,36 @@ from .inference import Model
 from .native import private
 
 PROVIDERS = ("codex", "claude", "gemini", "local")
+
+
+async def claude_preflight(executable=None):
+    """Refuse an unsupported launcher before reserving an automatic reply."""
+    executable = executable or account.executable("claude")
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {k: v for k, v in account.child_env().items() if k != "CODEX_HOME"}
+        env.update(
+            HOME=tmp,
+            USERPROFILE=tmp,
+            TMPDIR=tmp,
+            TMP=tmp,
+            TEMP=tmp,
+            CLAUDE_CONFIG_DIR=tmp,
+            DISABLE_AUTOUPDATER="1",
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        )
+        async with cli_process.child(
+            executable, "--version", cwd=tmp, env=env
+        ) as probe:
+            async with asyncio.timeout(12):
+                version = await cli_process.exchange(probe, limit=4096)
+        match = re.fullmatch(
+            r"([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})(?: \(Claude Code\))?",
+            version,
+        )
+        check(
+            match and tuple(map(int, match.groups())) >= (2, 1, 248),
+            "Для автоответов нужен Claude Code 2.1.248 или новее",
+        )
 
 
 async def claude_cli(args, prompt=None, *, expected=None):
@@ -26,9 +57,10 @@ async def claude_cli(args, prompt=None, *, expected=None):
             TEMP=tmp,
             TMP=tmp,
         )
-        async with cli_process.child(
-            account.executable("claude"), *args, cwd=tmp, env=env
-        ) as proc:
+        executable = account.executable("claude")
+        if prompt is not None:
+            await claude_preflight(executable)
+        async with cli_process.child(executable, *args, cwd=tmp, env=env) as proc:
             if prompt is None:
                 async with asyncio.timeout(20):
                     return await cli_process.exchange(proc)
@@ -43,7 +75,9 @@ async def login(provider):
     if provider == "codex":
         return await account.codex_login()
     if provider == "claude":
-        info = json.loads(await claude_cli(["auth", "status"]))
+        info = json.loads(
+            await claude_cli(["--safe-mode", "--setting-sources", "", "auth", "status"])
+        )
         check(
             info.get("loggedIn") is True and info.get("authMethod") == "claude.ai",
             "Войдите в Claude Code через аккаунт Claude",

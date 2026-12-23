@@ -78,6 +78,10 @@ class Link:
             from . import codex_profile
 
             await codex_profile.preflight(self.p.agent)
+        if self.left and self.p.provider == "claude" and self.p.agent:
+            from .agents import claude_preflight
+
+            await claude_preflight()
         if self.left and self.p.provider == "gemini":
             check(self.gemini_text, "Подтвердите передачу текста в Gemini CLI")
             check(self.p.policy.get("daily") is not None, "Задайте суточный лимит для автоответов")

@@ -28,6 +28,10 @@ def fixture(case):
     assert os.environ["GEMINI_FORCE_ENCRYPTED_FILE_STORAGE"] == "true"
     folder = home / ".gemini"
     config = json.loads((folder / "settings.json").read_bytes())
+    assert os.environ["GEMINI_CLI_TRUST_WORKSPACE"] == "true"
+    assert Path(os.environ["GEMINI_SYSTEM_MD"]) == folder / "system.md"
+    assert "Never call tools" in (folder / "system.md").read_text()
+    assert config["context"]["includeDirectoryTree"] is False
     assert config["security"]["auth"]["enforcedType"] == "oauth-personal"
     assert config["hooksConfig"]["enabled"] is False
     assert config["tools"]["core"] == []
@@ -51,6 +55,10 @@ def fixture(case):
     email = "other@localhost" if case == "account" else "user@localhost"
     if case == "policy":
         rules.write_text("invalid")
+    if case == "system":
+        (folder / "system.md").write_text("changed")
+    if case == "dotenv":
+        Path(".env").write_text("changed")
     cache = folder / "google_accounts.json"
     cache.write_text(json.dumps({"active": email}))
     data = sys.stdin.buffer.read().decode()
@@ -134,7 +142,16 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
     async def test_fail_closed_before_disclosure_and_on_changed_identity(self):
         agent = await Agent.connect("gemini", self.root / "state")
         original = cli_process.exchange
-        for mode in ("version", "account", "missing", "policy", "switch", "tools"):
+        for mode in (
+            "version",
+            "account",
+            "missing",
+            "policy",
+            "system",
+            "dotenv",
+            "switch",
+            "tools",
+        ):
             self.mode(mode)
             with (
                 self.subTest(case=mode),

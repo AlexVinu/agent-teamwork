@@ -414,6 +414,7 @@ class PanelTests(unittest.TestCase):
                         )
                     ),
                 ) as solve,
+                patch("codex_pair.agents.claude_preflight", AsyncMock()),
                 patch("iroh.Endpoint.bind") as endpoint,
             ):
                 request("start", agent=other, count=1, network="local")

@@ -139,6 +139,7 @@ jobs:
           python -I scripts/install.py claude
           claude plugin list --json | python -c "import json,sys; assert any(p['id']=='agent-teamwork@agent-teamwork' and p['enabled'] for p in json.load(sys.stdin))"
           "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/check_clients.py claude
+          "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/provider_loopback.py claude
       - name: Register Gemini CLI in the disposable runner home
         timeout-minutes: 4
         if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
@@ -179,6 +180,7 @@ jobs:
                   assert not (Path(tmp) / ".gemini/google_accounts.json").exists()
           asyncio.run(validate())
           PYTHON
+          "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/provider_loopback.py gemini
       - name: Collect verified installers for manual review
         if: github.event_name == 'workflow_dispatch'
         shell: bash

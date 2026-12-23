@@ -95,6 +95,47 @@ class Install(unittest.TestCase):
             with self.assertRaises(ValueError):
                 find_client("../client")
 
+    def test_claude_desktop_fallback_requires_the_apple_signature(self):
+        from codex_pair import discovery
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(discovery, "folders", return_value=[]),
+            patch("os.access", return_value=True),
+            patch("subprocess.run") as verify,
+        ):
+            home = Path(tmp).resolve()
+            root = home / "Library/Application Support/Claude/claude-code"
+            files = {}
+            for version in ("999.999.999-rc", "2.1.9", "2.1.209", "2.1.353"):
+                binary = root / version / "claude.app/Contents/MacOS/claude"
+                binary.parent.mkdir(parents=True)
+                binary.touch(mode=0o700)
+                files[version] = binary
+            verify.side_effect = [Mock(returncode=1), Mock(returncode=0)]
+            self.assertEqual(
+                discovery.find_client("claude", system="darwin", home=home),
+                str(files["2.1.209"]),
+            )
+            self.assertEqual(
+                verify.call_args_list[0].args[0][-1], str(files["2.1.353"])
+            )
+            command = verify.call_args.args[0]
+            self.assertEqual(
+                command[:4], ["/usr/bin/codesign", "--verify", "--strict", "-R"]
+            )
+            self.assertIn("Q6L2SF6YDW", command[4])
+            self.assertIn("com.anthropic.claude-code", command[4])
+            verify.side_effect = subprocess.TimeoutExpired("codesign", 5)
+            self.assertIsNone(
+                discovery.find_client("claude", system="darwin", home=home)
+            )
+            verify.reset_mock()
+            self.assertIsNone(
+                discovery.find_client("claude", system="linux", home=home)
+            )
+            verify.assert_not_called()
+
     def test_intel_tools_are_opt_in(self):
         app = runpy.run_path(str(ROOT / "scripts/intel.py"), run_name="test")
         prepare = app["prepare_tools"]
