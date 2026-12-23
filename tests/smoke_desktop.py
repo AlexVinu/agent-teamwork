@@ -91,6 +91,21 @@ def exercise(window):
                 dialog = window.grab_current()
                 assert isinstance(dialog, tk.Toplevel) and dialog.title() == title
                 dialog.destroy()
+            menu_button = next(w for w in widgets(window) if w.winfo_class() == "TMenubutton")
+            menu = menu_button.nametowidget(menu_button.cget("menu"))
+            menu.invoke("English")
+            assert buttons["Права"].cget("text") == "Permissions"
+            assert table.heading("#0","text") == "Member"
+            menu.invoke("Dark theme")
+            assert window.cget("background") == "#112326"
+            buttons["Права"].invoke()
+            dialog = window.grab_current()
+            assert dialog.title() == "Project permissions"
+            dialog.destroy()
+            menu.invoke("Русский")
+            menu.invoke("Светлая тема")
+            assert buttons["Права"].cget("text") == "Права"
+            assert window.cget("background") == "#f3f6f5"
             captured = []
 
             def save(dialog, revision, fields):
@@ -160,5 +175,5 @@ with (
     graphical.launch(
         install, lambda: {"codex": False, "claude": True, "gemini": False}, Path(home)
     )
-    with patch.object(desktop.Workspace, "call", demo):
+    with patch.object(desktop.Workspace, "call", demo), patch.object(Path, "home", return_value=Path(home)):
         desktop.launch()

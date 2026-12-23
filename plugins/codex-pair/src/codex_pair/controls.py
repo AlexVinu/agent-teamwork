@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from .files import check, safe_name
+from .language import tr
 from .privacy import safe_error
 
 LIMITS = ("daily", "per_sender", "repeats")
@@ -60,27 +61,27 @@ def validate_form(state, fields):
     needed.update(name for _, name in fields["shares"])
     check(
         needed <= peers <= people,
-        "Сначала разрешите контакт со всеми выбранными участниками",
+        tr("Сначала разрешите контакт со всеми выбранными участниками"),
     )
     if fields["auto"]:
         check(
             {"task", "answer"} <= set(fields["types"]),
-            "Для автоответов нужны задания и ответы",
+            tr("Для автоответов нужны задания и ответы"),
         )
-        check(state.get("provider") != "gemini", "Gemini работает через MCP")
-        check(fields["daily"] is not None, "Задайте суточный лимит для автоответов")
+        check(state.get("provider") != "gemini", tr("Gemini работает через MCP"))
+        check(fields["daily"] is not None, tr("Задайте суточный лимит для автоответов"))
     check(
         not fields["accept"] or not fields["accept_from"],
-        "Выберите один режим приёма файлов",
+        tr("Выберите один режим приёма файлов"),
     )
     check(
         not set(fields["files"]).intersection(p for p, _ in fields["shares"]),
-        "Уберите персональный файл из общего списка",
+        tr("Уберите персональный файл из общего списка"),
     )
     for value in (fields[key] for key in LIMITS):
         check(
             value is None or type(value) is int and 0 <= value <= 10000,
-            "Лимиты от 0 до 10000",
+            tr("Лимиты от 0 до 10000"),
         )
     return dict(fields, revision=state["revision"], expected=state["policy_state"])
 
@@ -89,17 +90,20 @@ def policy_diff(state, changed):
     old = policy_form(state)
     result = []
     for key, label in LABELS.items():
+        label = tr(label)
         before, after = old[key], changed[key]
         if isinstance(before, list) and isinstance(after, list):
             before, after = sorted(before), sorted(after)
         if before == after:
             continue
 
-        def display(value,key=key):
+        def display(value, key=key):
             if value is None:
-                return "все, включая будущих" if key == "peers" else "без лимита"
+                return (
+                    tr("все, включая будущих") if key == "peers" else tr("без лимита")
+                )
             if isinstance(value, bool):
-                return "да" if value else "нет"
+                return tr("да") if value else tr("нет")
             return json.dumps(value, ensure_ascii=False)
 
         result.append(f"{label}\n{display(before)}  →  {display(after)}")
@@ -107,11 +111,11 @@ def policy_diff(state, changed):
         return ""
     result.extend(
         [
-            "Открытые ключи участников",
+            tr("Открытые ключи участников"),
             *[f"{name} · {key}" for name, key in participants(state).items()],
-            "Ожидающие отправки будут отменены · "
+            tr("Ожидающие отправки будут отменены · ")
             + str(len(state["policy_state"]["outbox"])),
-            "Ранее переданные копии файлов могут остаться у получателей.",
+            tr("Ранее переданные копии файлов могут остаться у получателей."),
         ]
     )
     return "\n\n".join([state["project"], state["public_id"], *result])
@@ -165,8 +169,8 @@ def confirm(window, title, text, accept):
 
     dialog.protocol("WM_DELETE_WINDOW", cancel)
     dialog.bind("<Escape>", lambda _: cancel())
-    ttk.Button(bar, text="Подтвердить", command=submit).pack(side="right")
-    dismiss = ttk.Button(bar, text="Отмена", command=cancel)
+    ttk.Button(bar, text=tr("Подтвердить"), command=submit).pack(side="right")
+    dismiss = ttk.Button(bar, text=tr("Отмена"), command=cancel)
     dismiss.pack(side="right", padx=6)
     dismiss.focus_set()
 
@@ -176,7 +180,7 @@ def permissions(window, state, request):
     from tkinter import filedialog, messagebox, ttk
 
     dialog = tk.Toplevel(window)
-    dialog.title("Права проекта")
+    dialog.title(tr("Права проекта"))
     dialog.transient(window)
     dialog.grab_set()
     dialog.minsize(620, 410)
@@ -185,15 +189,19 @@ def permissions(window, state, request):
     tabs = ttk.Notebook(dialog)
     tabs.pack(fill="both", expand=True, padx=14, pady=12)
     contacts, files, budget = (ttk.Frame(tabs, padding=12) for _ in range(3))
-    for page, title in ((contacts, "Обмен"), (files, "Файлы"), (budget, "Автоответы")):
+    for page, title in (
+        (contacts, tr("Обмен")),
+        (files, tr("Файлы")),
+        (budget, tr("Автоответы")),
+    ):
         tabs.add(page, text=title)
     flags = {}
     bar = ttk.Frame(contacts)
     bar.pack(fill="x")
     for key, label in (
-        ("message", "Сообщения"),
-        ("task", "Задания"),
-        ("answer", "Ответы"),
+        ("message", tr("Сообщения")),
+        ("task", tr("Задания")),
+        ("answer", tr("Ответы")),
     ):
         flags[key] = tk.BooleanVar(dialog, value=key in policy["types"])
         ttk.Checkbutton(bar, text=label, variable=flags[key]).pack(side="left", padx=4)
@@ -203,7 +211,7 @@ def permissions(window, state, request):
     def choices(parent, key):
         frame = ttk.Frame(parent)
         frame.pack(side="left", fill="both", expand=True, padx=5)
-        ttk.Label(frame, text=LABELS[key]).pack(anchor="w", pady=6)
+        ttk.Label(frame, text=tr(LABELS[key])).pack(anchor="w", pady=6)
         lb = tk.Listbox(
             frame, selectmode="multiple", exportselection=False, height=7, width=25
         )
@@ -226,12 +234,12 @@ def permissions(window, state, request):
 
     ttk.Checkbutton(
         contacts,
-        text="Контакты со всеми, включая будущих участников",
+        text=tr("Контакты со всеми, включая будущих участников"),
         variable=everyone,
         command=toggle,
     ).pack(anchor="w", pady=6)
     ttk.Checkbutton(
-        contacts, text=LABELS["accept"], variable=all_files, command=toggle
+        contacts, text=tr(LABELS["accept"]), variable=all_files, command=toggle
     ).pack(anchor="w", pady=4)
     for key in ("peers", "accept_from", "fallback"):
         choices(contacts, key)
@@ -241,13 +249,15 @@ def permissions(window, state, request):
     limits_box = ttk.Frame(budget)
     limits_box.pack(side="left", padx=10, fill="both", expand=True)
     for key in LIMITS:
-        ttk.Label(limits_box, text=LABELS[key]).pack(anchor="w", pady=(6, 2))
+        ttk.Label(limits_box, text=tr(LABELS[key])).pack(anchor="w", pady=(6, 2))
         value = policy[key]
         limits[key] = tk.StringVar(dialog, value="" if value is None else str(value))
         ttk.Entry(limits_box, textvariable=limits[key], width=12).pack(anchor="w")
     ttk.Label(
         limits_box,
-        text="0–10000. Пустое поле снимает лимит.\nДля автоответов укажите общий лимит.",
+        text=tr(
+            "0–10000. Пустое поле снимает лимит.\nДля автоответов укажите общий лимит."
+        ),
         wraplength=340,
     ).pack(anchor="w", pady=10)
     if state.get("provider") == "gemini":
@@ -255,8 +265,8 @@ def permissions(window, state, request):
 
     grants = [(path, None) for path in policy["files"]] + policy["shares"]
     paths = ttk.Treeview(files, columns=("file", "target"), show="headings", height=7)
-    paths.heading("file", text="Файл проекта")
-    paths.heading("target", text="Разрешённый получатель")
+    paths.heading("file", text=tr("Файл проекта"))
+    paths.heading("target", text=tr("Разрешённый получатель"))
     paths.pack(fill="both", expand=True)
 
     def redraw():
@@ -266,7 +276,7 @@ def permissions(window, state, request):
                 "",
                 "end",
                 iid=str(i),
-                values=(path, target or "Все разрешённые контакты"),
+                values=(path, target or tr("Все разрешённые контакты")),
             )
 
     def add():
@@ -283,7 +293,9 @@ def permissions(window, state, request):
             )
         except ValueError:
             messagebox.showerror(
-                "Файлы", "Выберите безопасный файл в папке проекта", parent=dialog
+                tr("Файлы"),
+                tr("Выберите безопасный файл в папке проекта"),
+                parent=dialog,
             )
             return
         rule = (path, target.get() if target.current() else None)
@@ -300,15 +312,18 @@ def permissions(window, state, request):
     tools = ttk.Frame(files)
     tools.pack(fill="x", pady=10)
     target = ttk.Combobox(
-        tools, values=["Все разрешённые контакты", *people], state="readonly", width=28
+        tools,
+        values=[tr("Все разрешённые контакты"), *people],
+        state="readonly",
+        width=28,
     )
     if people:
         target.current(1)
     target.pack(side="left", padx=4)
-    ttk.Button(tools, text="Добавить файл…", command=add).pack(side="left", padx=5)
-    ttk.Button(tools, text="Отозвать", command=remove).pack(side="left")
+    ttk.Button(tools, text=tr("Добавить файл…"), command=add).pack(side="left", padx=5)
+    ttk.Button(tools, text=tr("Отозвать"), command=remove).pack(side="left")
     ttk.Label(
-        files, text="У получателей могут сохраниться ранее отправленные файлы."
+        files, text=tr("У получателей могут сохраниться ранее отправленные файлы.")
     ).pack(anchor="w")
 
     def save():
@@ -330,23 +345,23 @@ def permissions(window, state, request):
                 value = limit.get().strip()
                 check(
                     not value or value.isdecimal() and len(value) <= 5,
-                    "Лимиты от 0 до 10000",
+                    tr("Лимиты от 0 до 10000"),
                 )
                 fields[key] = int(value) if value else None
             args = validate_form(state, fields)
             diff = policy_diff(state, fields)
-            check(diff, "Права не изменились")
+            check(diff, tr("Права не изменились"))
         except ValueError as exc:
-            messagebox.showerror("Права", safe_error(exc), parent=dialog)
+            messagebox.showerror(tr("Права"), safe_error(exc), parent=dialog)
             return
 
         def apply():
             dialog.destroy()
             request("policy", **args)
 
-        confirm(dialog, "Проверить изменения прав", diff, apply)
+        confirm(dialog, tr("Проверить изменения прав"), diff, apply)
 
-    ttk.Button(dialog, text="Проверить изменения…", command=save).pack(
+    ttk.Button(dialog, text=tr("Проверить изменения…"), command=save).pack(
         anchor="e", padx=14, pady=(0, 12)
     )
 
@@ -364,25 +379,25 @@ def compose(window, state, request, op, incoming=None):
         if k not in state["isolated"] and (allowed is None or k in allowed)
     }
     if not people or incoming and incoming["peer"] not in people:
-        messagebox.showinfo("Обмен", "Нет доступных получателей", parent=window)
+        messagebox.showinfo(tr("Обмен"), tr("Нет доступных получателей"), parent=window)
         return
     dialog = tk.Toplevel(window)
     titles = {
-        "delegate": "Поручить задание",
-        "edit": "Поручить правку",
-        "answer": "Ответить",
-        "send": "Общий чат",
-        "direct": "Личное сообщение",
+        "delegate": tr("Поручить задание"),
+        "edit": tr("Поручить правку"),
+        "answer": tr("Ответить"),
+        "send": tr("Общий чат"),
+        "direct": tr("Личное сообщение"),
     }
     dialog.title(titles[op])
     dialog.transient(window)
     dialog.grab_set()
     panel = ttk.Frame(dialog, padding=14)
     panel.pack(fill="both", expand=True)
-    ttk.Label(panel, text="Получатель").pack(anchor="w")
+    ttk.Label(panel, text=tr("Получатель")).pack(anchor="w")
     target = ttk.Combobox(panel, state="readonly", values=list(people))
     if op == "send":
-        target.set("Все разрешённые контакты")
+        target.set(tr("Все разрешённые контакты"))
         target.configure(state="disabled")
     elif incoming:
         target.set(incoming["peer"])
@@ -390,10 +405,10 @@ def compose(window, state, request, op, incoming=None):
     else:
         target.current(0)
     target.pack(fill="x", pady=(4, 10))
-    ttk.Label(panel, text="Текст").pack(anchor="w")
+    ttk.Label(panel, text=tr("Текст")).pack(anchor="w")
     body = ScrolledText(panel, height=9, width=60, wrap="word")
     body.pack(fill="both", expand=True, pady=(4, 10))
-    ttk.Label(panel, text="Разрешённое вложение").pack(anchor="w")
+    ttk.Label(panel, text=tr("Разрешённое вложение")).pack(anchor="w")
     path = ttk.Combobox(panel, state="readonly")
     path.pack(fill="x", pady=(4, 10))
 
@@ -418,7 +433,9 @@ def compose(window, state, request, op, incoming=None):
         if path.current() > 0:
             args["file"] = path.get()
         elif op == "edit":
-            messagebox.showerror("Git", "Выберите файл из эталона Git", parent=dialog)
+            messagebox.showerror(
+                "Git", tr("Выберите файл из эталона Git"), parent=dialog
+            )
             return
         dialog.destroy()
         request(
@@ -430,7 +447,9 @@ def compose(window, state, request, op, incoming=None):
 
     target.bind("<<ComboboxSelected>>", refresh)
     refresh()
-    ttk.Button(panel, text="Проверить отправку…", command=send).pack(anchor="e", pady=4)
+    ttk.Button(panel, text=tr("Проверить отправку…"), command=send).pack(
+        anchor="e", pady=4
+    )
     body.focus_set()
 
 
@@ -439,20 +458,31 @@ def dispatch_summary(plan):
     lines = [
         plan["project"],
         plan["profile"],
-        "Получатели",
+        tr("Получатели"),
         *[f"{name} · {key}" for key, name in plan["targets"].items()],
         data["kind"] + " · " + data.get("parent", ""),
         data["text"],
     ]
     if data["text"].startswith("[teamwork-edit-v1] "):
         cfg = plan.get("reference") or {}
-        lines.extend(["Локальная правка в отдельной ветке Git", cfg.get("branch", ""), cfg.get("base", "")])
+        lines.extend(
+            [
+                tr("Локальная правка в отдельной ветке Git"),
+                cfg.get("branch", ""),
+                cfg.get("base", ""),
+            ]
+        )
     if "file" in data:
         file = data["file"]
         lines.extend(
             [
-                "После отправки у получателей останется копия файла.",
-                f"{file['name']} · {len(file['content'].encode())} байт",
+                tr("После отправки у получателей останется копия файла."),
+                (
+                    str(file["name"])
+                    + " · "
+                    + str(len(file["content"].encode()))
+                    + tr(" байт")
+                ),
                 file["content"],
             ]
         )
@@ -464,7 +494,7 @@ def reference(window, state, request):
     from tkinter import ttk
 
     dialog = tk.Toplevel(window)
-    dialog.title("Эталон Git")
+    dialog.title(tr("Эталон Git"))
     dialog.transient(window)
     dialog.grab_set()
     panel = ttk.Frame(dialog, padding=16)
@@ -472,23 +502,23 @@ def reference(window, state, request):
     current = state.get("git", {"mode": "off"})
     mode = tk.StringVar(dialog, value=current["mode"])
     for value, label in (
-        ("off", "Выключить Git"),
-        ("commit", "Локальный коммит в отдельной ветке"),
-        ("pr", "Коммит с возможностью публикации черновика PR"),
+        ("off", tr("Выключить Git")),
+        ("commit", tr("Локальный коммит в отдельной ветке")),
+        ("pr", tr("Коммит с возможностью публикации черновика PR")),
     ):
         ttk.Radiobutton(panel, text=label, variable=mode, value=value).pack(
             anchor="w", pady=2
         )
     ttk.Label(
-        panel, text="Публикация требует отдельного подтверждения в терминале."
+        panel, text=tr("Публикация требует отдельного подтверждения в терминале.")
     ).pack(anchor="w", pady=8)
-    ttk.Label(panel, text="Репозиторий GitHub для PR · владелец/репозиторий").pack(
+    ttk.Label(panel, text=tr("Репозиторий GitHub для PR · владелец/репозиторий")).pack(
         anchor="w"
     )
     repo = ttk.Entry(panel, width=48)
     repo.insert(0, current.get("repo", ""))
     repo.pack(fill="x", pady=6)
-    ttk.Label(panel, text="Файлы из «Прав» для правок").pack(anchor="w")
+    ttk.Label(panel, text=tr("Файлы из «Прав» для правок")).pack(anchor="w")
     files = tk.Listbox(panel, selectmode="multiple", exportselection=False, height=7)
     files.pack(fill="both", expand=True, pady=4)
     for name in sorted(
@@ -508,6 +538,6 @@ def reference(window, state, request):
         dialog.destroy()
         request("preview_reference", **args)
 
-    ttk.Button(panel, text="Проверить эталон…", command=preview).pack(
+    ttk.Button(panel, text=tr("Проверить эталон…"), command=preview).pack(
         anchor="e", pady=5
     )

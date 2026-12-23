@@ -96,6 +96,17 @@ def join_notice(doc, owner, participant):
         raise ValueError("Неверное приглашение") from exc
     check(participant in team, "Вы не приглашены")
     member = team[participant]
+    from . import language
+    if language.LANGUAGE == "en":
+        return (
+            "Owner-managed project. The owner can change team membership, your role, "
+            "manager and areas of responsibility. You keep control of local permissions.\n\n"
+            f"Owner · {team[owner]['name']}\n{owner}\n"
+            f"Roster version · {doc['revision']}\n"
+            f"Your agent · {member['name']} · {member['role']}\n"
+            f"Manager · {team.get(member['manager'], {}).get('name', '—')}\n"
+            f"Areas · {', '.join(member['areas']) or 'all'}"
+        )
     return (
         "Проект неравноправный. Глава может менять состав, вашу роль, "
         "руководителя и области ответственности. Локальные разрешения остаются у вас.\n\n"

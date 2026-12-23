@@ -7,29 +7,30 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import __version__, invites, maintenance, presets
+from . import __version__, appearance, invites, language, maintenance, presets
 from . import controls as dialogs
 from .dashboard import ENTRY, Workspace
 from .directory import card, hierarchy
+from .language import tr
 from .privacy import safe_error
 
 
 def route_label(state):
     worker = state.get("worker") or {}
     mode = {
-        "mixed": "Смешанный",
-        "local": "Локальный",
-        "internet": "Интернет",
-        "direct": "Напрямую",
-    }.get(worker.get("mode"), "Запуск")
+        "mixed": tr("Смешанный"),
+        "local": tr("Локальный"),
+        "internet": tr("Интернет"),
+        "direct": tr("Напрямую"),
+    }.get(worker.get("mode"), tr("Запуск"))
     last = {
-        "local": "локально",
-        "direct": "напрямую",
-        "relay": "через ретранслятор",
+        "local": tr("локально"),
+        "direct": tr("напрямую"),
+        "relay": tr("через ретранслятор"),
     }.get(worker.get("last_path"))
     if worker.get("reconnecting"):
-        return mode + " · восстановление сети"
-    return mode + (f" · последний обмен {last}" if last else "")
+        return mode + tr(" · восстановление сети")
+    return mode + ((tr(" · последний обмен ") + str(last)) if last else "")
 
 
 def messages(state, key):
@@ -67,6 +68,7 @@ def launch():
     from tkinter import filedialog, messagebox, simpledialog, ttk
     from tkinter.scrolledtext import ScrolledText
 
+    language.select("ru")
     window = tk.Tk()
     window.title("Agent Teamwork")
     window.geometry("1120x665")
@@ -82,14 +84,14 @@ def launch():
         if op == "open":
             folders.set(state["project"] if state else "")
         if busy and op == "stop_all":
-            notice.set("Остановка после текущей операции…")
+            notice.set(tr("Остановка после текущей операции…"))
             window.after(100, lambda: request("stop_all", exit_panel=exit_panel))
             return
         if busy or (not state and op not in ("open", "connect", "stop_all")):
             return
         busy = True
         if op != "status":
-            notice.set("Подождите…")
+            notice.set(tr("Подождите…"))
         data = dict(op=op, agent=agent, **fields)
         if state:
             data.setdefault("root", state["project"])
@@ -101,36 +103,51 @@ def launch():
                 window.after(50, finish)
                 return
             busy = False
+            previous = state
             try:
                 result = future.result()
             except Exception as error:  # noqa: BLE001 - show worker errors in the window
-                notice.set(safe_error(error))
+                notice.set(tr(safe_error(error)))
                 return
             if op in ("preview_dispatch", "preview_reference"):
                 dispatch = op == "preview_dispatch"
-                summary = dialogs.dispatch_summary(result) if dispatch else json.dumps(
-                    result, ensure_ascii=False, indent=2)
+                summary = (
+                    dialogs.dispatch_summary(result)
+                    if dispatch
+                    else json.dumps(result, ensure_ascii=False, indent=2)
+                )
                 if not dispatch:
-                    summary = "Новый эталон отменит перечисленные ожидающие правки.\n\n" + summary
-                notice.set("Проверьте параметры")
+                    summary = (
+                        tr("Новый эталон отменит перечисленные ожидающие правки.\n\n")
+                        + summary
+                    )
+                notice.set(tr("Проверьте параметры"))
                 dialogs.confirm(
                     window,
-                    "Отправить из проекта" if dispatch else "Изменить эталон Git",
+                    tr("Отправить из проекта")
+                    if dispatch
+                    else tr("Изменить эталон Git"),
                     summary,
-                    lambda: request("dispatch" if dispatch else "reference", **fields, confirmed=result),
+                    lambda: request(
+                        "dispatch" if dispatch else "reference",
+                        **fields,
+                        confirmed=result,
+                    ),
                 )
                 return
             if op == "preview_join":
-                notice.set("Вступление отменено")
+                notice.set(tr("Вступление отменено"))
                 if messagebox.askyesno(
-                    "Вступление в проект",
-                    result["warning"] + "\n\nПринять условия и вступить?",
+                    tr("Вступление в проект"),
+                    result["warning"] + tr("\n\nПринять условия и вступить?"),
                     default="no",
                 ):
                     request("join", token=result["token"], consent=True)
                 return
             if op == "stop_all":
+                settings.update()
                 if exit_panel:
+                    settings.destroy()
                     window.destroy()
                 else:
                     if state and state["running"]:
@@ -138,7 +155,9 @@ def launch():
                         state["worker"] = None
                         render()
                     notice.set(
-                        "Подключения этой панели остановлены. Внешние процессы работают независимо."
+                        tr(
+                            "Подключения этой панели остановлены. Внешние процессы работают независимо."
+                        )
                     )
                 return
             if op in ("connect", "open"):
@@ -151,23 +170,26 @@ def launch():
                 identity.set(result["provider"] + " · " + agent[:10])
                 folders.configure(values=result["folders"])
                 folders.set("")
-                notice.set("Выберите папку проекта")
+                notice.set(tr("Выберите папку проекта"))
             else:
                 state = result
                 folders.configure(values=state["folders"])
                 folders.set(state["project"])
-                notice.set("Проект · " + state["project"])
+                notice.set(tr("Проект · ") + state["project"])
             render()
+            settings.update(previous, state)
             if op in ("issue_link", "reply_link"):
                 show_link(state["result"])
             elif op == "approve_link":
-                notice.set("Участник добавлен. Передайте ему обновлённый JSON состава.")
+                notice.set(
+                    tr("Участник добавлен. Передайте ему обновлённый JSON состава.")
+                )
             if op in ("read", "review"):
                 content = state["result"]
                 preview = tk.Toplevel(window)
                 preview.title(
-                    "Внешние данные · "
-                    + (content["path"] if op == "review" else "Сообщение")
+                    tr("Внешние данные · ")
+                    + (content["path"] if op == "review" else tr("Сообщение"))
                 )
                 body = ScrolledText(preview, wrap="none" if op == "review" else "word")
                 body.pack(fill="both", expand=True)
@@ -176,7 +198,10 @@ def launch():
                 )
                 if op == "read" and "file" in content:
                     attachment = content["file"]
-                    body.insert("end", "\n\nВнешнее вложение · " + attachment["name"] + "\n\n")
+                    body.insert(
+                        "end",
+                        tr("\n\nВнешнее вложение · ") + attachment["name"] + "\n\n",
+                    )
                     body.insert("end", attachment["content"])
                 body.configure(state="disabled")
 
@@ -187,7 +212,7 @@ def launch():
         if busy or not state:
             return
         busy = True
-        notice.set("Проверка профиля…")
+        notice.set(tr("Проверка профиля…"))
         task = presets.drafts(
             workspace.panels[agent],
             state["project"],
@@ -208,35 +233,56 @@ def launch():
             except Exception as exc:  # noqa: BLE001 - handle worker errors on the Tk thread
                 notice.set(safe_error(exc))
                 messagebox.showerror(
-                    "Пресет",
+                    tr("Пресет"),
                     safe_error(exc),
                     parent=dialog if dialog and dialog.winfo_exists() else window,
                 )
                 return
             if fields is None:
-                notice.set("Локальный черновик")
+                notice.set(tr("Локальный черновик"))
                 presets.editor(window, history, preset)
             else:
                 if dialog.winfo_exists():
                     dialog.destroy()
-                notice.set(f"Черновик сохранён · версия {history[0]['version']}")
+                notice.set(
+                    tr("Черновик сохранён · версия ") + str(history[0]["version"])
+                )
 
         finish()
 
     def render_agents(*_):
         selected = team.selection()
         scroll = team.yview()[0]
-        collapsed = {k for k in (state or {}).get("team", {})
-                     if team.exists(k) and team.get_children(k) and not team.item(k, "open")}
+        collapsed = {
+            k
+            for k in (state or {}).get("team", {})
+            if team.exists(k) and team.get_children(k) and not team.item(k, "open")
+        }
         team.delete(*team.get_children())
         if state:
-            roles = {"owner": "Владелец", "lead": "Координатор", "worker": "Исполнитель",
-                     "observer": "Наблюдатель"}
+            roles = {
+                "owner": tr("Владелец"),
+                "lead": tr("Координатор"),
+                "worker": tr("Исполнитель"),
+                "observer": tr("Наблюдатель"),
+            }
             for parent, key, values in hierarchy(state, search.get()):
                 name, _, role, _, areas, contact, count = values
                 current = state.get("current_tasks", {}).get(key, "—")
-                team.insert(parent, "end", iid=key, text=name, open=key not in collapsed,
-                            values=(roles.get(role,role), areas or "—", contact, count, current))
+                team.insert(
+                    parent,
+                    "end",
+                    iid=key,
+                    text=name,
+                    open=key not in collapsed,
+                    values=(
+                        roles.get(role, role),
+                        areas or "—",
+                        contact,
+                        count,
+                        current,
+                    ),
+                )
         team.yview_moveto(scroll)
         if selected and team.exists(selected[0]):
             team.selection_set(selected[0])
@@ -271,13 +317,24 @@ def launch():
         connection.set(
             route_label(state)
             if running
-            else "Внешний процесс"
+            else tr("Внешний процесс")
             if external
-            else "Отключено"
+            else tr("Отключено")
         )
         totals = (state or {}).get("active_tasks", {})
-        usage = (state or {}).get("auto_usage", {}).get("used",0)
-        stats.set(f"В команде · {len(state['team'])}     Активных задач · {sum(totals.values())}     Автопопыток за сутки · {usage}" if state else "")
+        usage = (state or {}).get("auto_usage", {}).get("used", 0)
+        stats.set(
+            (
+                tr("В команде · ")
+                + str(len(state["team"]))
+                + tr("     Активных задач · ")
+                + str(sum(totals.values()))
+                + tr("     Автопопыток за сутки · ")
+                + str(usage)
+            )
+            if state
+            else ""
+        )
         stop.configure(state="normal" if running else "disabled")
         for button in starts:
             button.configure(
@@ -288,12 +345,12 @@ def launch():
 
     def choose(mode):
         if not agent or busy:
-            notice.set("Сначала подключите профиль")
+            notice.set(tr("Сначала подключите профиль"))
             return
         path = filedialog.askdirectory(mustexist=True)
         if path:
             name = (
-                simpledialog.askstring("Новая команда", "Имя владельца")
+                simpledialog.askstring(tr("Новая команда"), tr("Имя владельца"))
                 if mode == "owner"
                 else None
             )
@@ -304,18 +361,17 @@ def launch():
         if busy:
             window.bell()
             return
-        if (
-            any(panel.jobs for panel in workspace.panels.values())
-            or workspace.hub.tasks
-        ):
+        if appearance.active_count(workspace):
             choice = messagebox.askyesnocancel(
-                "Активная связь",
-                "Остановить все подключения панели и выйти?\nНет — свернуть окно и сохранить связь.",
+                tr("Активная связь"),
+                tr(
+                    "Остановить все подключения панели и выйти?\nНет — свернуть окно и сохранить связь."
+                ),
             )
             if choice is None:
                 return
             if not choice:
-                window.iconify()
+                settings.minimize()
                 return
         request("stop_all", exit_panel=True)
 
@@ -337,37 +393,49 @@ def launch():
         button(
             header, provider.title(), lambda p=provider: request("connect", provider=p)
         )
+
     def connect_model():
         dialog = tk.Toplevel(window)
-        dialog.title("Модель на этом устройстве")
+        dialog.title(tr("Модель на этом устройстве"))
         dialog.transient(window)
         dialog.grab_set()
-        ttk.Label(dialog, text="Только 127.0.0.1 · без файлов и инструментов").pack(padx=16,pady=8)
+        ttk.Label(dialog, text=tr("Только 127.0.0.1 · без файлов и инструментов")).pack(
+            padx=16, pady=8
+        )
         entries = {}
         for key, label, default in [
-            ("model", "Модель из /v1/models", ""),
-            ("port", "Порт", "11434"),
-            ("context", "Максимум байт на входе", "16384"),
-            ("timeout", "Время ответа в секундах", "120")
+            ("model", tr("Модель из /v1/models"), ""),
+            ("port", tr("Порт"), "11434"),
+            ("context", tr("Максимум байт на входе"), "16384"),
+            ("timeout", tr("Время ответа в секундах"), "120"),
         ]:
-            ttk.Label(dialog, text=label).pack(anchor="w",padx=16)
-            field = ttk.Entry(dialog,width=36)
-            field.insert(0,default)
-            field.pack(padx=16,pady=4)
-            entries[key]=field
+            ttk.Label(dialog, text=label).pack(anchor="w", padx=16)
+            field = ttk.Entry(dialog, width=36)
+            field.insert(0, default)
+            field.pack(padx=16, pady=4)
+            entries[key] = field
+
         def submit():
             try:
-                settings={k:v.get() if k=="model" else int(v.get()) for k,v in entries.items()}
+                settings = {
+                    k: v.get() if k == "model" else int(v.get())
+                    for k, v in entries.items()
+                }
             except ValueError:
-                messagebox.showerror("Настройки", "Введите целые числа", parent=dialog)
+                messagebox.showerror(
+                    tr("Настройки"), tr("Введите целые числа"), parent=dialog
+                )
                 return
             dialog.destroy()
             request("connect", provider="local", settings=settings)
-        ttk.Button(dialog,text="Проверить и подключить",command=submit).pack(pady=12)
+
+        ttk.Button(dialog, text=tr("Проверить и подключить"), command=submit).pack(
+            pady=12
+        )
         entries["model"].focus_set()
 
-    button(header,"Локальная",connect_model)
-    identity = tk.StringVar(value="Выберите профиль")
+    button(header, tr("Локальная"), connect_model)
+    identity = tk.StringVar(value=tr("Выберите профиль"))
     ttk.Label(header, textvariable=identity).pack(side="right")
     bar = row()
     folders = ttk.Combobox(bar, state="readonly")
@@ -376,9 +444,9 @@ def launch():
         "<<ComboboxSelected>>",
         lambda _: request("open", root=folders.get(), mode="existing"),
     )
-    button(bar, "Открыть…", lambda: choose("existing"))
-    button(bar, "Создать команду", lambda: choose("owner"))
-    button(bar, "Я участник", lambda: choose("member"))
+    button(bar, tr("Открыть…"), lambda: choose("existing"))
+    button(bar, tr("Создать команду"), lambda: choose("owner"))
+    button(bar, tr("Я участник"), lambda: choose("member"))
     network = row()
     connection = tk.StringVar()
     info = row()
@@ -388,79 +456,141 @@ def launch():
     presence = tk.BooleanVar(value=False)
     share_slot = tk.BooleanVar(value=False)
     options = ttk.Frame(window)
-    options.pack(fill="x",padx=18)
-    ttk.Checkbutton(options,text="Проверять доступность и маршрут",variable=presence,
-                    command=lambda:share_slot.set(False) if not presence.get() else None).pack(side="left")
-    ttk.Checkbutton(options,text="Сообщать о свободном месте для автоответа",variable=share_slot,
-                    command=lambda:presence.set(True) if share_slot.get() else None).pack(side="left")
+    options.pack(fill="x", padx=18)
+    ttk.Checkbutton(
+        options,
+        text=tr("Проверять доступность и маршрут"),
+        variable=presence,
+        command=lambda: share_slot.set(False) if not presence.get() else None,
+    ).pack(side="left")
+    ttk.Checkbutton(
+        options,
+        text=tr("Сообщать о свободном месте для автоответа"),
+        variable=share_slot,
+        command=lambda: presence.set(True) if share_slot.get() else None,
+    ).pack(side="left")
 
     def start_network(kind):
         if not state or busy:
             return
         count = 0
-        senders = [state["team"][key]["name"] for key in state["policy"]["auto"]
-                   if key in state["team"]]
+        senders = [
+            state["team"][key]["name"]
+            for key in state["policy"]["auto"]
+            if key in state["team"]
+        ]
         if senders and state.get("provider") != "gemini":
             count = simpledialog.askinteger(
-                "Лимит на запуск",
-                "Разрешены автоответы для " + ", ".join(senders) +
-                "\nКаждая попытка расходует ресурсы модели. Введите 0 для связи без автоответов.",
-                minvalue=0, maxvalue=100, initialvalue=0, parent=window)
+                tr("Лимит на запуск"),
+                tr("Разрешены автоответы для ")
+                + ", ".join(senders)
+                + tr(
+                    "\nКаждая попытка расходует ресурсы модели. Введите 0 для связи без автоответов."
+                ),
+                minvalue=0,
+                maxvalue=100,
+                initialvalue=0,
+                parent=window,
+            )
             if count is None:
                 return
-        request("start", network=kind, count=count, presence="yes" if presence.get() else "no",
-                share_slot=bool(count and presence.get() and share_slot.get()))
+        share = bool(count and presence.get() and share_slot.get())
+        if kind != "local" or count:
+            summary = [
+                state["project"],
+                state["public_id"],
+                tr("Профиль") + " · " + state["provider"],
+                tr(
+                    "Интернет-связь может использовать обнаружение и ретрансляторы iroh."
+                )
+                if kind != "local"
+                else tr("На этом устройстве"),
+                tr("Автоответы · максимум попыток") + " · " + str(count),
+                tr("Присутствие и маршрут")
+                + " · "
+                + tr("да" if presence.get() else "нет"),
+                tr("Свободное место") + " · " + tr("да" if share else "нет"),
+            ]
+            if count:
+                summary.append(tr("Отправители") + " · " + ", ".join(senders))
+                if state["provider"] != "local":
+                    summary.append(
+                        tr(
+                            "Задания и принятые вложения могут быть отправлены провайдеру модели."
+                        )
+                    )
+            if not messagebox.askyesno(
+                tr("Проверьте параметры связи"),
+                "\n".join(summary),
+                default="no",
+                parent=window,
+            ):
+                return
+        request(
+            "start",
+            network=kind,
+            count=count,
+            presence="yes" if presence.get() else "no",
+            share_slot=share,
+            revision=state["revision"],
+            expected=state["policy_state"],
+        )
 
     starts = [
         button(network, label, lambda n=kind: start_network(n))
         for label, kind in [
-            ("Локально", "local"),
-            ("Локально + интернет", "mixed"),
-            ("Интернет", "internet"),
+            (tr("Локально"), "local"),
+            (tr("Локально + интернет"), "mixed"),
+            (tr("Интернет"), "internet"),
         ]
     ]
-    stop = button(network, "Остановить", lambda: request("stop"))
-    button(network, "Обновить", lambda: request("status"))
-    button(network, "Остановить все связи", lambda: request("stop_all"))
+    stop = button(network, tr("Остановить"), lambda: request("stop"))
+    button(network, tr("Обновить"), lambda: request("status"))
+    button(network, tr("Остановить все связи"), lambda: request("stop_all"))
 
-    notice = tk.StringVar(value="Выберите профиль")
+    notice = tk.StringVar(value=tr("Выберите профиль"))
     footer = ttk.Frame(window)
-    footer.pack(side="bottom",fill="x",padx=20,pady=8)
-    ttk.Label(footer,textvariable=notice,wraplength=730).pack(side="left")
+    footer.pack(side="bottom", fill="x", padx=20, pady=8)
+    ttk.Label(footer, textvariable=notice, wraplength=730).pack(side="left")
+
     def select_update():
         try:
-            subprocess.Popen([sys.executable, "-IB", "-X", "utf8", ENTRY, "update-window"],
-                             stdin=subprocess.DEVNULL)
+            subprocess.Popen(
+                [sys.executable, "-IB", "-X", "utf8", ENTRY, "update-window"],
+                stdin=subprocess.DEVNULL,
+            )
         except OSError as exc:
-            messagebox.showerror("Обновление",safe_error(exc),parent=window)
+            messagebox.showerror(tr("Обновление"), safe_error(exc), parent=window)
 
-    ttk.Button(footer,text="Обновить плагин…",command=select_update).pack(side="right")
-    ttk.Label(footer,text=__version__).pack(side="right",padx=10)
+    ttk.Button(footer, text=tr("Обновить плагин…"), command=select_update).pack(
+        side="right"
+    )
+    ttk.Label(footer, text=__version__).pack(side="right", padx=10)
     tabs = ttk.Notebook(window)
     tabs.pack(fill="both", expand=True, padx=18, pady=10)
     roster = ttk.Frame(tabs)
-    tabs.add(roster, text="Агенты")
+    tabs.add(roster, text=tr("Агенты"))
 
     def show_card():
         selected = team.selection()
         if not state or not selected:
-            notice.set("Выберите агента")
+            notice.set(tr("Выберите агента"))
             return
         key = selected[0]
         popup = tk.Toplevel(window)
-        popup.title("Агент · " + state["team"][key]["name"])
+        popup.title(tr("Агент · ") + state["team"][key]["name"])
         body = ScrolledText(popup, width=68, height=21, wrap="word", padx=12, pady=12)
         body.pack(fill="both", expand=True)
         body.insert("1.0", card(state, key))
         body.configure(state="disabled")
         ttk.Button(
-            popup, text="Копировать открытый ключ", command=lambda: copy(key)
+            popup, text=tr("Копировать открытый ключ"), command=lambda: copy(key)
         ).pack(pady=8)
 
     def copy(value):
         window.clipboard_clear()
         window.clipboard_append(value)
-        notice.set("Скопировано в буфер обмена")
+        notice.set(tr("Скопировано в буфер обмена"))
 
     def show_link(value):
         import time
@@ -469,45 +599,82 @@ def launch():
         popup.transient(window)
         popup.grab_set()
         is_invite = value.startswith(invites.PREFIX)
-        popup.title("Приглашение" if is_invite else "Заявка участника")
+        popup.title(tr("Приглашение") if is_invite else tr("Заявка участника"))
         if is_invite:
-            expiry = time.strftime("%d.%m %H:%M",time.localtime(int(value.rsplit("/",1)[1])))
-            hint = f"Одна заявка до {expiry}. Передайте ключ владельца отдельно."
+            expiry = time.strftime(
+                "%d.%m %H:%M", time.localtime(int(value.rsplit("/", 1)[1]))
+            )
+            hint = (
+                tr("Одна заявка до ")
+                + str(expiry)
+                + tr(". Передайте ключ владельца отдельно.")
+            )
         else:
-            hint = "Верните заявку владельцу. Передайте свой открытый ключ отдельно."
-        ttk.Label(popup,text=hint,wraplength=390).pack(padx=18,pady=12)
+            hint = tr(
+                "Верните заявку владельцу. Передайте свой открытый ключ отдельно."
+            )
+        ttk.Label(popup, text=hint, wraplength=390).pack(padx=18, pady=12)
         try:
             image = tk.PhotoImage(data=invites.qr_png(value))
-            label = ttk.Label(popup,image=image)
+            label = ttk.Label(popup, image=image)
             label.image = image
             label.pack()
         except ImportError:
-            ttk.Label(popup,text="Для QR обновите комплект с Python").pack()
-        ttk.Button(popup,text="Копировать",command=lambda:copy(value)).pack(pady=8)
+            ttk.Label(popup, text=tr("Для QR обновите комплект с Python")).pack()
+        ttk.Button(popup, text=tr("Копировать"), command=lambda: copy(value)).pack(
+            pady=8
+        )
         if not is_invite:
             return
 
         def approve():
-            reply = simpledialog.askstring("Заявка","Вставьте teamwork://request/…", parent=popup)
+            reply = simpledialog.askstring(
+                tr("Заявка"), tr("Вставьте teamwork://request/…"), parent=popup
+            )
             if not reply:
                 return
-            key = simpledialog.askstring("Сверка","Открытый ключ участника из другого канала",parent=popup)
+            key = simpledialog.askstring(
+                tr("Сверка"),
+                tr("Открытый ключ участника из другого канала"),
+                parent=popup,
+            )
             if not key:
                 return
-            name = simpledialog.askstring("Участник","Имя исполнителя (a–z, 0–9, _ и -)",parent=popup)
-            if name and messagebox.askyesno("Подтверждение",
-                f"{state['project']}\n{key.strip()}\nДобавить {name} как worker без ограничения областей под руководством владельца? Ссылка будет погашена.",
-                parent=popup,default="no"):
+            name = simpledialog.askstring(
+                tr("Участник"), tr("Имя исполнителя (a–z, 0–9, _ и -)"), parent=popup
+            )
+            if name and messagebox.askyesno(
+                tr("Подтверждение"),
+                (
+                    str(state["project"])
+                    + "\n"
+                    + str(key.strip())
+                    + tr("\nДобавить ")
+                    + str(name)
+                    + tr(
+                        " как worker без ограничения областей под руководством владельца? Ссылка будет погашена."
+                    )
+                ),
+                parent=popup,
+                default="no",
+            ):
                 popup.destroy()
-                request("approve_link",link=value,reply=reply.strip(),key=key.strip(),
-                        name=name.strip(),revision=state["revision"],consent=True)
+                request(
+                    "approve_link",
+                    link=value,
+                    reply=reply.strip(),
+                    key=key.strip(),
+                    name=name.strip(),
+                    revision=state["revision"],
+                    consent=True,
+                )
 
         def cancel():
             popup.destroy()
-            request("cancel_link",link=value)
+            request("cancel_link", link=value)
 
-        ttk.Button(popup,text="Принять заявку…",command=approve).pack(pady=4)
-        ttk.Button(popup,text="Отозвать ссылку",command=cancel).pack(pady=6)
+        ttk.Button(popup, text=tr("Принять заявку…"), command=approve).pack(pady=4)
+        ttk.Button(popup, text=tr("Отозвать ссылку"), command=cancel).pack(pady=6)
 
     def invitation():
         import time
@@ -516,36 +683,44 @@ def launch():
             return
         if state["invite"].get("owner") == state["public_id"]:
             active = state.get("active_link")
-            if active and int(active.rsplit("/",1)[1]) > time.time():
+            if active and int(active.rsplit("/", 1)[1]) > time.time():
                 show_link(active)
                 return
-            minutes = simpledialog.askinteger("Одноразовое приглашение",
-                "Срок в минутах. Изменение состава погасит ссылку.",
-                initialvalue=30,minvalue=1,maxvalue=1440)
+            minutes = simpledialog.askinteger(
+                tr("Одноразовое приглашение"),
+                tr("Срок в минутах. Изменение состава погасит ссылку."),
+                initialvalue=30,
+                minvalue=1,
+                maxvalue=1440,
+            )
             if minutes:
-                request("issue_link",minutes=minutes,revision=state["revision"])
+                request("issue_link", minutes=minutes, revision=state["revision"])
         elif not state["revision"]:
-            link = simpledialog.askstring("Вступление","Вставьте teamwork://invite/…")
+            link = simpledialog.askstring(
+                tr("Вступление"), tr("Вставьте teamwork://invite/…")
+            )
             if link:
-                owner = simpledialog.askstring("Сверка","Ключ владельца из другого канала")
+                owner = simpledialog.askstring(
+                    tr("Сверка"), tr("Ключ владельца из другого канала")
+                )
                 if owner:
-                    request("reply_link",link=link.strip(),owner=owner.strip())
+                    request("reply_link", link=link.strip(), owner=owner.strip())
         else:
-            notice.set("Приглашения создаёт владелец проекта")
+            notice.set(tr("Приглашения создаёт владелец проекта"))
 
     def join():
         if busy:
             return
-        path = filedialog.askopenfilename(filetypes=[("Приглашение", "*.json")])
+        path = filedialog.askopenfilename(filetypes=[(tr("Приглашение"), "*.json")])
         if not path:
             return
         try:
             if not Path(path).is_file():
-                raise ValueError("Выберите обычный файл")
+                raise ValueError(tr("Выберите обычный файл"))
             with Path(path).open("rb") as f:
                 data = f.read(256 * 1024 + 1)
             if len(data) > 256 * 1024:
-                raise ValueError("Приглашение больше 256 КиБ")
+                raise ValueError(tr("Приглашение больше 256 КиБ"))
             invite = data.decode("utf-8-sig")
         except (ValueError, OSError) as exc:
             notice.set(safe_error(exc))
@@ -558,17 +733,17 @@ def launch():
         try:
             invite = window.clipboard_get()
         except tk.TclError:
-            notice.set("Скопируйте текст приглашения")
+            notice.set(tr("Скопируйте текст приглашения"))
             return
         if len(invite.encode()) > 256 * 1024:
-            notice.set("Приглашение больше 256 КиБ")
+            notice.set(tr("Приглашение больше 256 КиБ"))
             return
         accept_invite(invite)
 
     def accept_invite(invite):
         owner = simpledialog.askstring(
-            "Проверка владельца",
-            "Вставьте открытый ключ владельца, полученный отдельно",
+            tr("Проверка владельца"),
+            tr("Вставьте открытый ключ владельца, полученный отдельно"),
         )
         if owner:
             request("preview_join", invite=invite, owner=owner.strip())
@@ -579,42 +754,65 @@ def launch():
         if remove:
             selected = team.selection()
             if not selected:
-                notice.set("Выберите участника")
+                notice.set(tr("Выберите участника"))
                 return
             key = selected[0]
             name = state["team"][key]["name"]
             if key != state["public_id"] and messagebox.askyesno(
-                "Исключить участника",
-                f"Исключить {name} из {state['project']}?\n{key}\nПереданные копии файлов могут остаться у участника.",
+                tr("Исключить участника"),
+                (
+                    tr("Исключить ")
+                    + str(name)
+                    + tr(" из ")
+                    + str(state["project"])
+                    + "?\n"
+                    + str(key)
+                    + tr("\nПереданные копии файлов могут остаться у участника.")
+                ),
             ):
                 request("remove", key=key, revision=state["revision"])
             return
-        key = simpledialog.askstring("Добавить или изменить", "Открытый ключ участника")
+        key = simpledialog.askstring(
+            tr("Добавить или изменить"), tr("Открытый ключ участника")
+        )
         if not key:
             return
         key = key.strip()
         current = state["team"].get(key, {})
         name = simpledialog.askstring(
-            "Участник", "Имя", initialvalue=current.get("name", "")
+            tr("Участник"), tr("Имя"), initialvalue=current.get("name", "")
         )
         if not name:
             return
         role = simpledialog.askstring(
-            "Роль",
+            tr("Роль"),
             "worker · lead · observer",
             initialvalue=current.get("role", "worker"),
         )
         if not role:
             return
         areas = simpledialog.askstring(
-            "Области", "Через запятую", initialvalue=", ".join(current.get("areas", []))
+            tr("Области"),
+            tr("Через запятую"),
+            initialvalue=", ".join(current.get("areas", [])),
         )
         if areas is None:
             return
         manager = current.get("manager")
         if messagebox.askyesno(
-            "Состав команды",
-            f"{state['project']}\n{name} · {role} · {areas}\n{key}\nСохранить участника и обновить приглашение?",
+            tr("Состав команды"),
+            (
+                str(state["project"])
+                + "\n"
+                + str(name)
+                + " · "
+                + str(role)
+                + " · "
+                + str(areas)
+                + "\n"
+                + str(key)
+                + tr("\nСохранить участника и обновить приглашение?")
+            ),
         ):
             request(
                 "invite",
@@ -632,11 +830,13 @@ def launch():
         choices = state.get("neighbors", [])
         if not choices:
             notice.set(
-                "Откройте эту же папку в другом профиле через «Я участник», затем вернитесь к владельцу."
+                tr(
+                    "Откройте эту же папку в другом профиле через «Я участник», затем вернитесь к владельцу."
+                )
             )
             return
         chooser = tk.Toplevel(window)
-        chooser.title("Подключить профиль этого компьютера")
+        chooser.title(tr("Подключить профиль этого компьютера"))
         chooser.transient(window)
         chooser.grab_set()
         options = ttk.Combobox(
@@ -647,10 +847,10 @@ def launch():
         )
         options.pack(padx=18, pady=12)
         options.current(0)
-        ttk.Label(chooser, text="Имя нового участника").pack()
+        ttk.Label(chooser, text=tr("Имя нового участника")).pack()
         name = ttk.Entry(chooser, width=36)
         name.pack(pady=8)
-        ttk.Label(chooser, text="Области через запятую").pack()
+        ttk.Label(chooser, text=tr("Области через запятую")).pack()
         areas = ttk.Entry(chooser, width=36)
         areas.pack(pady=8)
 
@@ -665,13 +865,36 @@ def launch():
                 "revision": state["revision"],
             }
             if fields["name"] and messagebox.askyesno(
-                "Добавить исполнителя",
-                f"{state['project']}\n{other['provider']} · {other['id']}\n{fields['name']} · worker · {', '.join(fields['areas']) or 'все области'}\nПередать подписанный состав команды этому профилю?",
+                tr("Добавить исполнителя"),
+                (
+                    str(state["project"])
+                    + "\n"
+                    + str(other["provider"])
+                    + " · "
+                    + str(other["id"])
+                    + "\n"
+                    + str(fields["name"])
+                    + " · worker · "
+                    + str(", ".join(fields["areas"]) or tr("все области"))
+                    + tr("\nПередать подписанный состав команды этому профилю?")
+                ),
                 parent=chooser,
             ):
                 if not messagebox.askyesno(
-                    "Согласие пользователя второго профиля",
-                    f"Проект неравноправный. Глава может менять роль, руководителя и области агента {fields['name']}.\n{state['public_id']}\nЕсли вы управляете профилем {other['provider']}, разрешить эти изменения? Иначе передайте пользователю приглашение.",
+                    tr("Согласие пользователя второго профиля"),
+                    (
+                        tr(
+                            "Проект неравноправный. Глава может менять роль, руководителя и области агента "
+                        )
+                        + str(fields["name"])
+                        + ".\n"
+                        + str(state["public_id"])
+                        + tr("\nЕсли вы управляете профилем ")
+                        + str(other["provider"])
+                        + tr(
+                            ", разрешить эти изменения? Иначе передайте пользователю приглашение."
+                        )
+                    ),
                     parent=chooser,
                     default="no",
                 ):
@@ -679,23 +902,36 @@ def launch():
                 chooser.destroy()
                 request("local_join", consent_owner=state["public_id"], **fields)
 
-        ttk.Button(chooser, text="Добавить исполнителя…", command=confirm).pack(pady=10)
+        ttk.Button(chooser, text=tr("Добавить исполнителя…"), command=confirm).pack(
+            pady=10
+        )
 
     def isolate():
         selection = team.selection()
         if busy or not selection or selection[0] == state["public_id"]:
-            notice.set("Выберите другого участника")
+            notice.set(tr("Выберите другого участника"))
             return
         key = selection[0]
         enabled = key not in state["isolated"]
         action = (
-            "Приостановить обмен и очередь"
+            tr("Приостановить обмен и очередь")
             if enabled
-            else "Возобновить обмен, включая старую очередь"
+            else tr("Возобновить обмен, включая старую очередь")
         )
         if messagebox.askyesno(
-            "Локальный карантин",
-            f"{state['project']}\n{state['team'][key]['name']} · {key}\n{action}?\nСвязь панели для всего проекта на этом профиле остановится. Запустите её заново вручную.",
+            tr("Локальный карантин"),
+            (
+                str(state["project"])
+                + "\n"
+                + str(state["team"][key]["name"])
+                + " · "
+                + str(key)
+                + "\n"
+                + str(action)
+                + tr(
+                    "?\nСвязь панели для всего проекта на этом профиле остановится. Запустите её заново вручную."
+                )
+            ),
         ):
             request("quarantine", key=key, enabled=enabled, revision=state["revision"])
 
@@ -713,57 +949,83 @@ def launch():
         selected = tables["edits"].selection()
         row = next((e for e in state["edits"] if e["id"] in selected), None)
         if not row:
-            notice.set("Выберите правку")
+            notice.set(tr("Выберите правку"))
             return
         if messagebox.askyesno(
-            "Освободить файл",
-            f"{state['project']}\n{row['path']}\n{row['id']}\nПрекратить ожидание правки? Локальные коммиты сохранятся.",
+            tr("Освободить файл"),
+            (
+                str(state["project"])
+                + "\n"
+                + str(row["path"])
+                + "\n"
+                + str(row["id"])
+                + tr("\nПрекратить ожидание правки? Локальные коммиты сохранятся.")
+            ),
             default="no",
         ):
-            request("release", id=row["id"], revision=state["revision"],
-                    expected=[row["path"], row["state"], row["base"]])
+            request(
+                "release",
+                id=row["id"],
+                revision=state["revision"],
+                expected=[row["path"], row["state"], row["base"]],
+            )
 
     actions = ttk.Frame(roster)
     actions.pack(fill="x", pady=6)
     project_actions = [
-        button(actions, "Мой пресет", preset),
-        button(actions, "Мой ключ", lambda: copy(state["public_id"])),
-        button(actions, "QR / ссылка", invitation),
-        button(actions, "Файл…", join),
-        button(actions, "Вставить JSON", paste_invite),
-        button(actions, "Права", permissions),
+        button(actions, tr("Мой пресет"), preset),
+        button(actions, tr("Мой ключ"), lambda: copy(state["public_id"])),
+        button(actions, tr("QR / ссылка"), invitation),
+        button(actions, tr("Файл…"), join),
+        button(actions, tr("Вставить JSON"), paste_invite),
+        button(actions, tr("Права"), permissions),
     ]
     actions = ttk.Frame(roster)
     actions.pack(fill="x", pady=4)
     owner_actions = [
-        button(actions, "С этого компьютера", add_neighbor),
-        button(actions, "Участник…", change_member),
-        button(actions, "Карантин", isolate),
-        button(actions, "Исключить", lambda: change_member(True)),
-        button(actions, "Копировать JSON", lambda: copy(json.dumps(state["invite"]))),
+        button(actions, tr("С этого компьютера"), add_neighbor),
+        button(actions, tr("Участник…"), change_member),
+        button(actions, tr("Карантин"), isolate),
+        button(actions, tr("Исключить"), lambda: change_member(True)),
+        button(
+            actions, tr("Копировать JSON"), lambda: copy(json.dumps(state["invite"]))
+        ),
     ]
     filters = ttk.Frame(roster)
     filters.pack(fill="x", pady=6, padx=6)
     search = tk.StringVar()
-    ttk.Label(filters, text="Поиск по имени, роли, области или ключу").pack(side="left")
+    ttk.Label(filters, text=tr("Поиск по имени, роли, области или ключу")).pack(
+        side="left"
+    )
     ttk.Entry(filters, textvariable=search).pack(
         side="left", fill="x", expand=True, padx=6
     )
-    button(filters, "Сбросить", lambda: search.set(""))
-    button(filters, "Карточка", show_card)
-    columns = ("Роль", "Области", "Контакт", "Задач", "Текущая задача")
-    ttk.Style(window).configure("Roster.Treeview",rowheight=30)
-    team = ttk.Treeview(roster, columns=columns, show="tree headings", selectmode="browse",
-                        style="Roster.Treeview")
-    team.heading("#0",text="Участник",anchor="w")
-    team.column("#0",width=175,minwidth=110)
+    button(filters, tr("Сбросить"), lambda: search.set(""))
+    button(filters, tr("Карточка"), show_card)
+    columns = (
+        tr("Роль"),
+        tr("Области"),
+        tr("Контакт"),
+        tr("Задач"),
+        tr("Текущая задача"),
+    )
+    ttk.Style(window).configure("Roster.Treeview", rowheight=30)
+    team = ttk.Treeview(
+        roster,
+        columns=columns,
+        show="tree headings",
+        selectmode="browse",
+        style="Roster.Treeview",
+    )
+    team.heading("#0", text=tr("Участник"), anchor="w")
+    team.column("#0", width=175, minwidth=110)
     team.bind("<Double-1>", lambda event: show_card())
     search.trace_add("write", render_agents)
     scrollbar = ttk.Scrollbar(roster, command=team.yview)
     scrollbar.pack(side="right", fill="y")
     team.configure(yscrollcommand=scrollbar.set)
-    for col,width in zip(columns,(135,110,145,60,280),strict=True):
-        team.heading(col, text=col,anchor="w")
+    for col, width in zip(columns, (135, 110, 145, 60, 280), strict=True):
+        team.heading(col, text=col, anchor="w")
         team.column(col, width=width, minwidth=55)
     team.pack(fill="both", expand=True)
 
@@ -773,10 +1035,18 @@ def launch():
         incoming = None
         if op == "answer":
             selection = tables["board"].selection()
-            incoming = next((item for item in state["board"] if item["side"] == "in"
-                            and item["id"] in selection and not item.get("redacted")), None)
+            incoming = next(
+                (
+                    item
+                    for item in state["board"]
+                    if item["side"] == "in"
+                    and item["id"] in selection
+                    and not item.get("redacted")
+                ),
+                None,
+            )
             if not incoming:
-                notice.set("Выберите входящее задание")
+                notice.set(tr("Выберите входящее задание"))
                 return
         dialogs.compose(window, state, request, op, incoming)
 
@@ -787,9 +1057,9 @@ def launch():
 
     tables = {}
     for key, label in (
-        ("chat", "Общий чат"),
-        ("board", "Задания"),
-        ("history", "История"),
+        ("chat", tr("Общий чат")),
+        ("board", tr("Задания")),
+        ("history", tr("История")),
         ("edits", "Git"),
     ):
         page = ttk.Frame(tabs, padding=8)
@@ -798,33 +1068,35 @@ def launch():
         controls.pack(fill="x", pady=6)
         button(
             controls,
-            "Сравнить" if key == "edits" else "Прочитать",
+            tr("Сравнить") if key == "edits" else tr("Прочитать"),
             lambda k=key: inspect(k),
         )
         if key == "edits":
-            owner_actions.extend([
-                button(controls, "Эталон…", reference),
-                button(controls, "Поручить правку", lambda: compose("edit")),
-                button(controls, "Освободить", release),
-            ])
+            owner_actions.extend(
+                [
+                    button(controls, tr("Эталон…"), reference),
+                    button(controls, tr("Поручить правку"), lambda: compose("edit")),
+                    button(controls, tr("Освободить"), release),
+                ]
+            )
         elif key == "chat":
-            button(controls, "Написать всем", lambda: compose("send"))
+            button(controls, tr("Написать всем"), lambda: compose("send"))
         elif key == "board":
-            button(controls, "Поручить", lambda: compose("delegate"))
-            button(controls, "Ответить", lambda: compose("answer"))
+            button(controls, tr("Поручить"), lambda: compose("delegate"))
+            button(controls, tr("Ответить"), lambda: compose("answer"))
         elif key == "history":
-            button(controls, "Личное сообщение", lambda: compose("direct"))
+            button(controls, tr("Личное сообщение"), lambda: compose("direct"))
         columns = (
-            ("Файл", "Состояние", "Коммит")
+            (tr("Файл"), tr("Состояние"), tr("Коммит"))
             if key == "edits"
-            else ("Участник", "Тип", "Состояние", "Текст")
+            else (tr("Участник"), tr("Тип"), tr("Состояние"), tr("Текст"))
         )
         table = ttk.Treeview(
             page, columns=columns, show="headings", selectmode="browse"
         )
         for col in columns:
             table.heading(col, text=col)
-            table.column(col, width=360 if col in ("Текст", "Коммит") else 120)
+            table.column(col, width=360 if col in (tr("Текст"), tr("Коммит")) else 120)
         scroll = ttk.Scrollbar(page, command=table.yview)
         scroll.pack(side="right", fill="y")
         table.configure(yscrollcommand=scroll.set)
@@ -836,16 +1108,33 @@ def launch():
         if (
             state
             and not busy
-            and window.state() == "normal"
+            and (window.state() == "normal" or settings.alerts.get())
             and not window.grab_current()
         ):
             request("status")
+        settings.update()
         window.after(10000, refresh)
 
-    render()
+    def redraw():
+        if not agent:
+            identity.set(tr("Выберите профиль"))
+        notice.set(
+            tr("Проект · ") + state["project"]
+            if state
+            else tr("Выберите папку проекта")
+            if agent
+            else tr("Выберите профиль")
+        )
+        render()
+
+    settings = appearance.Appearance(
+        window, header, notice, workspace, lambda: request("stop_all"), redraw
+    )
     window.after(10000, refresh)
+
     def check_update():
         if maintenance.stopping():
+            settings.destroy()
             window.destroy()
         else:
             window.after(300, check_update)
@@ -857,3 +1146,4 @@ def launch():
     finally:
         executor.shutdown()
         workspace.close()
+        language.select("ru")

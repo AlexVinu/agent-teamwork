@@ -208,6 +208,8 @@ class Panel:
             elif op == "release":
                 changes.release(p, d["id"], expected=d.get("expected"))
             elif op == "start":
+                if "expected" in d:
+                    check(d["expected"] == p.policy_state(), "Права или очередь изменились. Обновите проект")
                 check(p.code in p.team, "Примите приглашение")
                 check(
                     not status(p)["worker"] and not self.running(root),
