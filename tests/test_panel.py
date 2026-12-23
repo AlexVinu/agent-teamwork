@@ -465,6 +465,49 @@ class PanelTests(unittest.TestCase):
                 request("status", agent=first)
             self.assertEqual(request("connect", provider="codex")["folders"], [])
 
+    def test_published_member_profile_uses_exact_review_and_search(self):
+        from codex_pair import directory
+
+        a = self.call("open", mode="owner", name="first")
+        b = self.call("open", "work", mode="member")
+        key = b["public_id"]
+        member = {
+            "name": "second",
+            "role": "Иллюстратор",
+            "manager": a["public_id"],
+            "areas": ["art"],
+            "status": "Готов",
+            "skills": ["Акварель", "Обложки"],
+            "instructions": "Покажи два варианта.",
+            "routing": ["work"],
+        }
+        fields = {"key": key, "member": member, "revision": a["revision"]}
+        plan = self.call("preview_member", **fields)
+        self.assertIsNone(plan["before"])
+        self.assertNotIn(key, self.call("status")["team"])
+        with self.assertRaises(ValueError):
+            self.call("save_member", **fields)
+        current = self.call("save_member", **fields, confirmed=plan)
+        self.assertEqual(current["team"][key]["version"], 1)
+        for term in ("иллюстратор", "готов", "обложки", "Акварель art"):
+            self.assertEqual([k for k, _ in directory.directory(current, term)], [key])
+        self.assertIn("Покажи два варианта.", directory.card(current, key))
+        preview = self.call(
+            "preview_join",
+            "work",
+            invite=json.dumps(current["invite"]),
+            owner=a["public_id"],
+        )
+        self.assertIn("Покажи два варианта.", preview["warning"])
+        self.call("join", "work", token=preview["token"], consent=True)
+        fields.update(revision=current["revision"], member=dict(member, status="Занят"))
+        with self.assertRaises(ValueError):
+            self.call("preview_member", "work", **fields)
+        plan = self.call("preview_member", **fields)
+        self.assertEqual(plan["before"]["status"], "Готов")
+        updated = self.call("save_member", **fields, confirmed=plan)
+        self.assertEqual(updated["team"][key]["version"], 2)
+
     def test_preset_import_restricts_fields_and_secrets(self):
         from codex_pair.presets import parse_preset
 

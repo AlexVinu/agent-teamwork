@@ -26,6 +26,10 @@ async def demo(self, request):
     if request["op"] == "stop_all":
         return {"stopped": True}
     assert request["op"] == "open"
+    return sample()
+
+
+def sample():
     return {
         "project": "demo",
         "folders": ["demo"],
@@ -219,6 +223,16 @@ def exercise(window):
                 "skills": ["Design", "Review"],
                 "instructions": "demo",
             }
+            captured_profiles = []
+            desktop.member_editor.editor(
+                window, sample(), lambda op, **args: captured_profiles.append((op, args)), "beta"
+            )
+            profile = window.grab_current()
+            assert profile.title() == "Профиль участника"
+            invoke(profile,"Проверить изменения…")
+            assert captured_profiles[0][0] == "preview_member"
+            assert captured_profiles[0][1]["member"]["routing"] == ["work"]
+            profile.destroy()
             desktop.presets.editor(window, [dict(preset, version=3)], save)
             next(
                 w

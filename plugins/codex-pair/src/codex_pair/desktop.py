@@ -17,6 +17,7 @@ from . import (
     invites,
     language,
     maintenance,
+    member_editor,
     permissions,
     planning,
     presets,
@@ -262,7 +263,7 @@ def launch():
                 if parent is not None and parent.winfo_exists():
                     parent.grab_set()
                     messagebox.showerror(
-                        tr("Группы заданий"), tr(safe_error(error)), parent=parent
+                        parent.title(), tr(safe_error(error)), parent=parent
                     )
                 return
             if op == "audit":
@@ -286,6 +287,18 @@ def launch():
                     dialogs.assembly_summary(result),
                     lambda: request("assemble", **fields, confirmed=result),
                 )
+                return
+            if op == "preview_member":
+                if parent is not None and parent.winfo_exists():
+                    notice.set(tr("Проверьте параметры"))
+                    dialogs.confirm(
+                        parent,
+                        tr("Профиль участника"),
+                        member_editor.summary(result),
+                        lambda: request(
+                            "save_member", parent=parent, **fields, confirmed=result
+                        ),
+                    )
                 return
             if op == "preview_group":
                 if parent is not None and parent.winfo_exists():
@@ -410,6 +423,10 @@ def launch():
                     parent=window,
                 )
                 return
+            if op == "save_member":
+                if parent is not None and parent.winfo_exists():
+                    parent.destroy()
+                return
             if op == "dispatch_group":
                 if parent is not None and parent.winfo_exists():
                     parent.destroy()
@@ -524,7 +541,8 @@ def launch():
                 "observer": tr("Наблюдатель"),
             }
             for parent, key, values in hierarchy(state, search.get()):
-                name, _, role, _, areas, contact, count = values
+                name, head, role, _, areas, contact, count = values
+                member = state["team"][key]
                 current = state.get("current_tasks", {}).get(key, "—")
                 team.insert(
                     parent,
@@ -533,7 +551,9 @@ def launch():
                     text=name,
                     open=key not in collapsed,
                     values=(
-                        roles.get(role, role),
+                        head,
+                        member.get("status", "—"),
+                        role if "routing" in member else roles.get(role, role),
                         areas or "—",
                         contact,
                         count,
@@ -1131,56 +1151,12 @@ def launch():
                 request("remove", key=key, revision=state["revision"])
             return
         key = simpledialog.askstring(
-            tr("Добавить или изменить"), tr("Открытый ключ участника")
+            tr("Добавить или изменить"),
+            tr("Открытый ключ участника"),
+            initialvalue=team.selection()[0] if team.selection() else "",
         )
-        if not key:
-            return
-        key = key.strip()
-        current = state["team"].get(key, {})
-        name = simpledialog.askstring(
-            tr("Участник"), tr("Имя"), initialvalue=current.get("name", "")
-        )
-        if not name:
-            return
-        role = simpledialog.askstring(
-            tr("Роль"),
-            "worker · lead · observer",
-            initialvalue=current.get("role", "worker"),
-        )
-        if not role:
-            return
-        areas = simpledialog.askstring(
-            tr("Области"),
-            tr("Через запятую"),
-            initialvalue=", ".join(current.get("areas", [])),
-        )
-        if areas is None:
-            return
-        manager = current.get("manager")
-        if messagebox.askyesno(
-            tr("Состав команды"),
-            (
-                str(state["project"])
-                + "\n"
-                + str(name)
-                + " · "
-                + str(role)
-                + " · "
-                + str(areas)
-                + "\n"
-                + str(key)
-                + tr("\nСохранить участника и обновить приглашение?")
-            ),
-        ):
-            request(
-                "invite",
-                key=key,
-                name=name,
-                role=role,
-                manager=manager,
-                areas=[a.strip() for a in areas.split(",") if a.strip()],
-                revision=state["revision"],
-            )
+        if key and key.strip():
+            member_editor.editor(window, state, request, key.strip())
 
     def add_neighbor():
         if busy:
@@ -1363,7 +1339,7 @@ def launch():
     filters = ttk.Frame(roster)
     filters.pack(fill="x", pady=6, padx=6)
     search = tk.StringVar()
-    ttk.Label(filters, text=tr("Поиск по имени, роли, области или ключу")).pack(
+    ttk.Label(filters, text=tr("Поиск по имени, роли, навыку или ключу")).pack(
         side="left"
     )
     ttk.Entry(filters, textvariable=search).pack(
@@ -1372,6 +1348,8 @@ def launch():
     button(filters, tr("Сбросить"), lambda: search.set(""))
     button(filters, tr("Карточка"), show_card)
     columns = (
+        tr("Глава"),
+        tr("Статус"),
         tr("Роль"),
         tr("Области"),
         tr("Контакт"),
@@ -1393,7 +1371,7 @@ def launch():
     scrollbar = ttk.Scrollbar(roster, command=team.yview)
     scrollbar.pack(side="right", fill="y")
     team.configure(yscrollcommand=scrollbar.set)
-    for col, width in zip(columns, (135, 110, 145, 60, 280), strict=True):
+    for col, width in zip(columns, (72, 90, 110, 95, 120, 55, 220), strict=True):
         team.heading(col, text=col, anchor="w")
         team.column(col, width=width, minwidth=55)
     team.pack(fill="both", expand=True)

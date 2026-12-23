@@ -152,7 +152,15 @@ def mcp_output(p, op, value):
             return dict(entry, text="[Содержимое скрыто]", redacted=True)
         return entry
 
-    if op == "inbox":
+    if op == "status":
+        from .roles import public_view
+
+        # Do not expose a local filesystem path or published free-form profile
+        # descriptions to the model. The native panel keeps the complete view.
+        value = dict(value)
+        value.pop("project", None)
+        value["team"] = {k: public_view(m) for k, m in value["team"].items()}
+    elif op == "inbox":
         value = [preview(entry, entry["id"]) for entry in value]
     elif op == "collect":
         value = dict(

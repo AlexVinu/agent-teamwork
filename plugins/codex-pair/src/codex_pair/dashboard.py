@@ -9,7 +9,16 @@ import threading
 import time
 from pathlib import Path
 
-from . import changes, consent, invites, maintenance, quarantine, reassignment, review
+from . import (
+    changes,
+    consent,
+    invites,
+    maintenance,
+    member_editor,
+    quarantine,
+    reassignment,
+    review,
+)
 from .agents import DESKTOP_CLIENTS, PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
@@ -150,6 +159,12 @@ class Panel:
                       and pending[5] > time.monotonic() and d.get("consent") is True and "invite" not in d and "owner" not in d,
                       "Сначала проверьте приглашение и подтвердите полномочия главы")
                 p.adopt(pending[3], pending[4])
+            elif op in ("preview_member","save_member"):
+                with p.transaction():
+                    params = (p,d["key"],d["member"],d["revision"])
+                    if op == "preview_member":
+                        return member_editor.prepare(*params)
+                    member_editor.apply(*params,d.get("confirmed"))
             elif op == "invite":
                 p.edit(
                     d["key"], {k: d[k] for k in ("name", "areas", "manager", "role")}

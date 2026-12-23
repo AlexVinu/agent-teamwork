@@ -7,6 +7,7 @@ from . import permissions as rights
 from .files import check, safe_name
 from .language import tr
 from .privacy import safe_error
+from .roles import routing
 
 LIMITS = ("daily", "per_sender", "repeats")
 LABELS = {
@@ -751,7 +752,7 @@ def reassign(window, state, request, item):
         for name, peer in participants(state).items()
         if rights.available(state, peer, "out", "task")
         and name != item["peer"]
-        and state["team"][peer]["role"] != "observer"
+        and "work" in routing(state["team"][peer])
     )
     title = tr("Переназначить задание")
     if not names:

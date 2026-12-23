@@ -10,7 +10,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from . import roles
 from .files import CODE, check
+from .privacy import secret_check
 
 LABEL = re.compile("[a-z][a-z0-9_-]{0,47}")
 DOMAIN = b"codex-teamwork-members-v1:"
@@ -52,44 +54,50 @@ def validate(doc, owner):
     except Exception as e:
         raise ValueError("Неверная подпись состава") from e
     team = doc["members"]
-    check(owner in team, "Нет владельца")
+    check(isinstance(team, dict) and owner in team, "Нет владельца")
     suspended = doc.get("suspended", [])
     check(
         isinstance(suspended, list)
-        and all(isinstance(k,str) and k != owner and k in team for k in suspended)
+        and all(isinstance(k, str) and k != owner and k in team for k in suspended)
         and suspended == sorted(set(suspended)),
         "Неверный список карантина",
     )
     names = set()
     for key, m in team.items():
         check(
-            CODE.fullmatch(key) and set(m) == {"name", "role", "areas", "manager"},
+            isinstance(key, str)
+            and CODE.fullmatch(key)
+            and isinstance(m, dict)
+            and set(m) in (roles.BASIC, roles.BASIC | roles.DETAILS),
             "Неверный участник",
         )
         iroh.EndpointId.from_bytes(bytes.fromhex(key))
         check(
-            LABEL.fullmatch(m["name"]) and m["name"] not in names,
+            isinstance(m["name"], str)
+            and LABEL.fullmatch(m["name"])
+            and m["name"] not in names,
             "Нужно уникальное имя a-z, 0-9, _ или -",
         )
         names.add(m["name"])
-        check(
-            m["role"]
-            in (["owner"] if key == owner else ["lead", "worker", "observer"]),
-            "Неверная роль",
-        )
+        roles.verify(m, key == owner)
         check(
             isinstance(m["areas"], list)
-            and all(LABEL.fullmatch(a) for a in m["areas"]),
+            and all(isinstance(a, str) and LABEL.fullmatch(a) for a in m["areas"]),
             "Неверная область",
         )
+        secret_check(m["name"])
+        for area in m["areas"]:
+            secret_check(area)
+    for key, m in team.items():
         seen = {key}
         manager = m["manager"]
         while manager is not None:
             check(
                 key != owner
+                and isinstance(manager, str)
                 and manager in team
                 and manager not in seen
-                and team[manager]["role"] in ("owner", "lead"),
+                and "assign" in roles.routing(team[manager]),
                 "Проверьте иерархию",
             )
             seen.add(manager)
@@ -106,24 +114,26 @@ def join_notice(doc, owner, participant):
     check(participant in team, "Вы не приглашены")
     member = team[participant]
     from . import language
+
     if language.LANGUAGE == "en":
         return (
             "Owner-managed project. The owner can change team membership, your role, "
-            "manager and areas of responsibility. You keep control of local permissions.\n\n"
+            "status, skills, notes, manager and assignment rules. You keep control of local permissions.\n\n"
             f"Owner · {team[owner]['name']}\n{owner}\n"
             f"Roster version · {doc['revision']}\n"
             f"Your agent · {member['name']} · {member['role']}\n"
             f"Manager · {team.get(member['manager'], {}).get('name', '—')}\n"
-            f"Areas · {', '.join(member['areas']) or 'all'}"
+            f"Areas · {', '.join(member['areas']) or 'all'}\n\n"
+            + roles.describe(member)
         )
     return (
         "Проект неравноправный. Глава может менять состав, вашу роль, "
-        "руководителя и области ответственности. Локальные разрешения остаются у вас.\n\n"
+        "статус, навыки, указания, руководителя и правила назначения задач. Локальные разрешения остаются у вас.\n\n"
         f"Глава · {team[owner]['name']}\n{owner}\n"
         f"Версия состава · {doc['revision']}\n"
         f"Ваш агент · {member['name']} · {member['role']}\n"
         f"Руководитель · {team.get(member['manager'], {}).get('name', '—')}\n"
-        f"Области · {', '.join(member['areas']) or 'все'}"
+        f"Области · {', '.join(member['areas']) or 'все'}\n\n" + roles.describe(member)
     )
 
 
@@ -131,9 +141,9 @@ def eligible(team, sender, target, area):
     if sender == target or sender not in team or target not in team:
         return False
     src, dst = team[sender], team[target]
-    if src["role"] not in ("owner", "lead") or dst["role"] == "observer":
+    if "assign" not in roles.routing(src) or "work" not in roles.routing(dst):
         return False
-    if src["role"] != "owner":
+    if "across" not in roles.routing(src):
         if dst["manager"] not in (None, sender):
             return False
         if src["areas"] and area not in src["areas"]:

@@ -4,38 +4,8 @@ import json
 
 from .language import tr
 from .privacy import safe_error
-from .store import Project, check, secret_check
-
-
-def validate(role, status, skills, instructions):
-    def label(value):
-        check(
-            isinstance(value, str)
-            and 0 < len(value.strip()) <= 100
-            and value.isprintable(),
-            tr("Укажите название от 1 до 100 печатных символов"),
-        )
-        secret_check(value)
-        return value.strip()
-
-    check(
-        isinstance(skills, list) and len(skills) <= 32, tr("Допускается до 32 навыков")
-    )
-    names = [label(s) for s in skills]
-    check(len({s.casefold() for s in names}) == len(names), tr("Навык указан дважды"))
-    check(
-        isinstance(instructions, str)
-        and len(instructions) <= 8000
-        and "\0" not in instructions,
-        tr("Указания должны занимать до 8000 символов"),
-    )
-    secret_check(instructions)
-    return {
-        "role": label(role),
-        "status": label(status),
-        "skills": names,
-        "instructions": instructions.strip(),
-    }
+from .roles import validate
+from .store import Project, check
 
 
 def parse_preset(raw):

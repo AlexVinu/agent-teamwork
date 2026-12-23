@@ -13,7 +13,7 @@ from pathlib import Path
 
 import iroh
 
-from . import account, maintenance, permissions, quarantine, reassignment, vault
+from . import account, maintenance, permissions, quarantine, reassignment, roles, vault
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import check_database, private, status_io, worker_lock
@@ -458,6 +458,9 @@ class Project:
             if prev == doc:
                 return
             check(doc["revision"] > prev.get("revision", 0), "Устаревший состав")
+            roles.transition(prev.get("members",{}), team)
+            for identity, member in team.items():
+                roles.verify(member, identity == owner, key=self.key)
             check("suspended" not in prev or "suspended" in doc, "Отсутствует состояние карантина")
             self.save("roster", doc)
             self.db.execute("DELETE FROM roster_sync WHERE revision<?", (doc["revision"],))

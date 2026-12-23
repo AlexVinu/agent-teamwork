@@ -1,6 +1,6 @@
 """Read-only agent directory built from the current local panel snapshot."""
 
-from . import permissions
+from . import permissions, roles
 from .language import tr
 from .membership import eligible
 
@@ -42,7 +42,9 @@ def directory(state, query=""):
             ", ".join(member["areas"]),
             contact(state, key),
         )
-        index = " ".join((*labels, key)).casefold()
+        index = " ".join(
+            (*labels, key, member.get("status", ""), *member.get("skills", []))
+        ).casefold()
         if all(term in index for term in terms):
             yield key, (*labels, state["active_tasks"].get(key, 0))
 
@@ -96,6 +98,13 @@ def card(state, key):
         + (", ".join(member["areas"]) or tr("без ограничения по области")),
         tr("Контакт · ") + contact(state, key),
     ]
+    if "routing" in member:
+        lines.extend(
+            (
+                tr("Версия профиля") + " · " + str(member["version"]),
+                roles.describe(member),
+            )
+        )
     sync = state.get("sync", {}).get(key)
     if sync:
         lines.append(

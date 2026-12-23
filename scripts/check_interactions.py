@@ -59,9 +59,16 @@ GUARDS = {
         ),
     ),
     "privileges": (
-        ("mcp.verified_project_and_concurrent_wait", "team.domains_and_permissions"),
+        (
+            "mcp.verified_project_and_concurrent_wait",
+            "team.domains_and_permissions",
+            "team.legacy_role_migration_keeps_all_assignment_constraints",
+            "panel.published_member_profile_uses_exact_review_and_search",
+        ),
         (
             "consent.no_model_decisions_or_policy_changes",
+            "team.signed_custom_title_does_not_change_routing_or_local_access",
+            "team.signed_profile_rejects_untrusted_fields_paths_and_downgrade",
             "interactions.plain_message_never_grants_rights_or_starts_a_model",
         ),
     ),
