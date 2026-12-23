@@ -123,10 +123,7 @@ class Link:
         self.closing = False
         try:
             self.endpoint = await self.bind()
-            with self.p.db:
-                self.p.db.execute(
-                    "UPDATE q SET status='interrupted' WHERE status='running'"
-                )
+            synchronization.reconnect(self.p)
         except BaseException:
             try:
                 if self.endpoint:
@@ -222,6 +219,7 @@ class Link:
             if self.closing:
                 return
             self.reconnecting = True
+            synchronization.reconnect(self.p)
             self.contacts = {k:v for k,v in self.contacts.items() if v["path"] == "local"}
             if not self.endpoint.is_closed():
                 await self.endpoint.close()
@@ -444,7 +442,7 @@ class Link:
             return False
         try:
             self.p.authorize(task["sender"], self.p.code, task)
-            return permissions.auto(self.p.policy, task["sender"])
+            return self.p.confirmed(task["sender"]) and permissions.auto(self.p.policy, task["sender"])
         except ValueError:
             return False
 

@@ -19,6 +19,8 @@ def contact(state, key):
         return tr("Запрещён")
     if not permissions.any_exchange(state["policy"], key):
         return tr("Нет обмена")
+    if governance.modern(state.get("invite", {})) and not state.get("sync", {}).get(key):
+        return tr("Нет подтверждения")
     worker = state.get("worker") or {}
     info = worker.get("contacts", {}).get(key, {})
     path = info.get("path")

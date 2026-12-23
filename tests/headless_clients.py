@@ -23,6 +23,7 @@ from codex_pair import (
     codex_profile,
     maintenance,
     model_cli,
+    settings,
     vault,
 )
 from codex_pair.link import Link
@@ -136,7 +137,7 @@ async def project_at(home, provider, owner=False):
     (root / "CLAUDE.md").write_text(CANARY)
     agent = await agents.Agent.connect(provider, home / "app")
     p = Project(root, agent=agent)
-    await p.create("owner" if owner else None)
+    await p.create("owner" if owner else None, model="managed" if owner else None)
     return p
 
 
@@ -150,15 +151,25 @@ async def worker(home, provider):
     p = await project_at(home, provider)
     try:
         send(p.code)
-        roster, origin = await read()
-        owner = roster["owner"]
-        p.adopt(roster, owner)
-        p.configure(KINDS, [], ["owner"], peers=["owner"], daily=2, repeats=1)
+        proposal = await read()
+        owner = proposal["owner"]
+        send(settings.approve(p, proposal, settings.plan(p, proposal)))
+        origin = await read()
+        p.configure(
+            KINDS,
+            [],
+            ["owner"],
+            peers=["owner"],
+            daily=2,
+            repeats=1,
+            directions={owner: ["in.task", "in.message", "out.answer"]},
+        )
         with offline_client(provider, p.agent.base) as processes:
             for phase in (1, 2):
                 here = address()
                 link = Link(p, auto=phase, report_stops=True)
                 await link.start(listen=here, routes={owner: origin})
+                assert not p.confirmed(owner)
                 try:
                     async with asyncio.TaskGroup() as group:
                         jobs = [
@@ -167,6 +178,7 @@ async def worker(home, provider):
                         ]
                         send(here)
                         assert await read() == "end"
+                        assert p.confirmed(owner)
                         assert len(processes) == p.auto_usage()["used"] == phase
                         assert (
                             sum(r["event"] == "model_allowed" for r in p.audit())
@@ -252,14 +264,36 @@ async def owner(home, provider):
 
     try:
         peer = await read()
-        p.edit(
-            peer, {"name": "worker", "role": "worker", "manager": p.code, "areas": []}
+        invite = settings.member(
+            p,
+            peer,
+            {
+                "name": "worker",
+                "role": "Reviewer",
+                "manager": p.code,
+                "areas": [],
+                "skills": [],
+                "status": "ready",
+                "instructions": "",
+                "routing": ["work"],
+            },
         )
-        p.configure(KINDS, [], [], peers=["worker"])
+        await send(settings.approve(p, invite, settings.plan(p, invite)))
+        roster = await read()
+        settings.approve(p, roster, settings.plan(p, roster))
+        p.configure(
+            KINDS,
+            [],
+            [],
+            peers=["worker"],
+            directions={
+                peer: ["out.task", "out.message", "in.answer"],
+            },
+        )
         message, first, over, dup, second, last = await queue(p)
         here = address()
         async with listening(p, here, {}) as link:
-            await send([p.doc, here])
+            await send(here)
             for batch in (
                 [(message, None), (first, "OK"), (over, "limit")],
                 [(dup, "limit"), (second, "OK"), (last, "limit")],

@@ -21,6 +21,7 @@ from . import (
     quarantine,
     reassignment,
     roles,
+    synchronization,
     vault,
 )
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
@@ -604,11 +605,19 @@ class Project:
         return self.db.execute("SELECT 1 FROM roster_sync WHERE peer=? AND state='conflict'",
                                (peer,)).fetchone() is not None
 
+    def confirmed(self, peer):
+        return synchronization.confirmed(self, peer, self.doc)
+
     def sync_status(self):
-        team=self.team
-        return {key:{"state":state,"revision":version}
-                for key,state,version in self.db.execute("SELECT peer,state,revision FROM roster_sync")
-                if key in team}
+        doc = self.doc
+        team = doc.get("members", {})
+        return {
+            key: {"state": state, "revision": version}
+            for key, state, version in self.db.execute(
+                "SELECT peer,state,revision FROM roster_sync"
+            )
+            if key in team and (state == "conflict" or synchronization.confirmed(self, key, doc))
+        }
 
     def allowed(self, key):
         return (not self.paused() and not self.isolated(key) and not self.conflict(key)
@@ -764,6 +773,7 @@ class Project:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             check(expected is None or self.doc == expected, "Состав изменился до получения")
+            check(self.confirmed(peer), synchronization.UNCONFIRMED)
             self.authorize(peer, self.code, d)
             old = self.db.execute(
                 "SELECT data FROM q WHERE id=?", (d["id"],)
@@ -843,8 +853,8 @@ class Project:
         job = json.loads(row[0])
         trail = job.get("trail", [])
         check(isinstance(trail,list) and len(trail) < 2, "Достигнут предел делегирования")
-        self.authorize(row[1], self.code, job)
-        check_payload(job, self.key)
+        check(job["sender"] == row[1] and job["to"] == self.code, "Изменился источник")
+        self.visible(job)
         return [*trail, row[1]]
 
     def prepare_packets(self, kind, text, to=None, area=None, file=None, parent=None, source=None):
@@ -958,6 +968,8 @@ class Project:
             data = json.loads(row[0])
             if data["kind"] == "roster":
                 return encode(dict(data, roster=self.doc))
+            if not self.confirmed(peer):
+                return None
             try:
                 self.authorize(self.code, peer, data)
                 # Recheck packets persisted before an upgrade or a filter change.
@@ -1171,6 +1183,8 @@ class Project:
 
     def visible(self, packet):
         self.authorize(packet["sender"], packet["to"], packet)
+        if packet["to"] == self.code and packet["kind"] in ("task", "answer"):
+            check(self.confirmed(packet["sender"]), synchronization.UNCONFIRMED)
         check_payload(packet, self.key)
         return packet
 
@@ -1215,8 +1229,7 @@ class Project:
         for peer, data in rows:
             item = json.loads(data)
             try:
-                self.authorize(item["sender"], item["to"], item)
-                check_payload(item, self.key)
+                self.visible(item)
             except ValueError:
                 titles[peer] = "Скрыто"
             else:
@@ -1332,7 +1345,7 @@ class Project:
             policy = self.policy
             if "trail" in item or "source" in item:
                 return False
-            if not permissions.auto(policy, item["sender"]):
+            if not permissions.auto(policy, item["sender"]) or not self.confirmed(item["sender"]):
                 return False
             try:
                 self.authorize(item["sender"], self.code, item)
@@ -1452,7 +1465,7 @@ class Project:
                 if "outcome" in packet:
                     self.visible(packet)
                     return {"status":"rejected", "id":key,"reason":packet["outcome"]}
-                return packet
+                return self.visible(packet)
             terminal = self.db.execute(
                 "SELECT status FROM q WHERE id=? AND side='out' AND kind='task' "
                 "AND status IN ('rejected','cancelled','revoked','blocked')", (key,)

@@ -1,7 +1,8 @@
-"""Reconcile the owner's signed roster before opening a payload stream."""
+"""Confirm the same signed project settings before releasing work or results."""
 
 import hashlib
 import json
+import secrets
 
 from . import governance, quarantine
 from .files import CODE, MAX_WIRE, check
@@ -11,10 +12,55 @@ NEED = b"roster?"
 ROSTER = b"roster:"
 READY = b"ready:"
 HELD = b"held:"
+UNCONFIRMED = "Сначала подтвердите совпадение настроек с участником"
 
 
 def digest(doc):
     return hashlib.sha256(encode(doc)).hexdigest()
+
+
+def confirmed(p, peer, doc):
+    """Data from an earlier connection or another branch is insufficient."""
+    if not governance.modern(doc):
+        return True
+    return p.db.execute(
+        "SELECT revision,digest,state FROM roster_sync WHERE peer=?", (peer,)
+    ).fetchone() == (doc["revision"], digest(doc), "current")
+
+
+def request(p, peer):
+    if not p.db.execute(
+        "SELECT 1 FROM q WHERE side='out' AND peer=? AND kind='roster' AND status='queued'",
+        (peer,),
+    ).fetchone():
+        p.insert(peer, "out", {"kind": "roster", "id": secrets.token_hex(16)})
+
+
+def invalidate(p, peer=None):
+    """Keep forks until resolution. A failed handshake never restores an old ACK."""
+    with p.transaction():
+        if governance.modern(p.doc):
+            p.db.execute(
+                "DELETE FROM roster_sync WHERE state='current' AND (? IS NULL OR peer=?)",
+                (peer, peer),
+            )
+
+
+def reconnect(p):
+    """Refresh pending work without enabling presence or contacting idle peers."""
+    with p.transaction():
+        invalidate(p)
+        p.db.execute("UPDATE q SET status='interrupted' WHERE status='running'")
+        if not governance.modern(p.doc) or p.paused():
+            return
+        pending = p.db.execute(
+            "SELECT DISTINCT peer FROM q WHERE side='in' AND ("
+            "(kind='task' AND status='received') OR (kind='answer' AND "
+            "parent IN (SELECT id FROM edits WHERE state='pending')))"
+        ).fetchall()
+        for (peer,) in pending:
+            if peer in p.team and p.allowed(peer):
+                request(p, peer)
 
 
 def eligible(p, peer, purpose, *, sender):
@@ -54,12 +100,16 @@ def eligible(p, peer, purpose, *, sender):
 
 def record(p, peer, doc, state):
     fingerprint = digest(doc)
-    with p.db:
-        p.db.execute("BEGIN IMMEDIATE")
+    with p.transaction():
         current = p.doc
         if state == "current":
             check(
-                current == doc and not p.isolated(peer) and not p.conflict(peer),
+                current == doc
+                and peer in current["members"]
+                and peer != p.code
+                and not p.paused()
+                and not p.isolated(peer)
+                and not p.conflict(peer),
                 "Сначала согласуйте состав команды",
             )
         else:
@@ -177,6 +227,7 @@ async def outgoing(link, conn, peer, purpose):
     }
     response = await exchange(conn, encode(hello))
     if response == NEED:
+        invalidate(p, peer)
         check(
             eligible(p, peer, purpose, sender=True) == current
             and link.network_peer(peer),
@@ -185,7 +236,26 @@ async def outgoing(link, conn, peer, purpose):
         response = await exchange(conn, encode(current))
     elif response.startswith(ROSTER):
         check(link.network_peer(peer), "Маршрут изменился")
-        current = reconcile(p, peer, decode(response[len(ROSTER) :]))
+        invalidate(p, peer)
+        offered = decode(response[len(ROSTER) :])
+        try:
+            current = reconcile(p, peer, offered)
+        except ValueError:
+            # Return our signed branch so that both ends of a split stop,
+            # even if only one member has a packet queued for delivery.
+            if (
+                governance.modern(current)
+                and governance.modern(offered)
+                and current["revision"] == offered.get("revision")
+                and p.doc == current
+                and p.conflict(peer)
+                and governance.fingerprint(offered) in p.get("settings_forks", {})
+                and not p.get("withdrawn")
+                and not p.isolated(peer)
+                and link.network_peer(peer)
+            ):
+                await exchange(conn, encode(current))
+            raise
         response = await exchange(conn, digest(current).encode())
     check(response == READY + digest(current).encode(), "Состав не подтверждён")
     check(eligible(p, peer, purpose, sender=True) == current, "Состав изменился")
@@ -219,6 +289,8 @@ async def incoming(link, conn, peer):
         "Нет доступа",
     )
     current = eligible(p, peer, purpose, sender=False)
+    if digest(current) != hello["digest"]:
+        invalidate(p, peer)
     if p.paused():
         check(
             hello["revision"] > (p.get(quarantine.HOLD) or current["revision"]),
@@ -238,8 +310,25 @@ async def incoming(link, conn, peer):
     elif digest(current) != hello["digest"]:
         await write(stream, ROSTER + encode(current))
         stream = await conn.accept_bi()
+        split = governance.modern(current) and hello["revision"] == current["revision"]
+        response = await stream.recv().read_to_end(MAX_WIRE if split else 64)
+        if split and response != digest(current).encode():
+            offered = decode(response)
+            check(
+                link.network_peer(peer)
+                and p.doc == current
+                and governance.modern(offered)
+                and offered.get("revision") == hello["revision"]
+                and digest(offered) == hello["digest"],
+                "Подмена версии",
+            )
+            try:
+                reconcile(p, peer, offered)
+            finally:
+                await write(stream, b"conflict")
+            raise ValueError(governance.CONFLICT)
         check(
-            await stream.recv().read_to_end(64) == digest(current).encode(),
+            response == digest(current).encode(),
             "Состав не согласован",
         )
     else:

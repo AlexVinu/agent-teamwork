@@ -46,10 +46,7 @@ class LocalLink(Link):
         maintenance.ready()
         self.lock = self.p.connection_lock()
         try:
-            with self.p.db:
-                self.p.db.execute(
-                    "UPDATE q SET status='interrupted' WHERE status='running'"
-                )
+            synchronization.reconnect(self.p)
             self.hub.links[self.p.code] = self
             self.hub.known.add(self.p.code)
         except BaseException:
@@ -89,9 +86,11 @@ class LocalLink(Link):
 
     def permitted(self, task):
         try:
-            current = self.synchronize()
+            # A pre-submission transaction must only check state, not adopt
+            # a new roster inside a transaction that may be rolled back.
+            current = self.p.doc if self.p.db.in_transaction else self.synchronize()
             source = self.hub.links.get(task["sender"])
-            if source and source.p.doc != current:
+            if source and (source.p.doc != current or source.p.paused() or source.p.isolated(self.p.code)):
                 return False
             return super().permitted(task)
         except (ValueError, KeyError, TypeError, sqlite3.Error):
@@ -119,15 +118,18 @@ class LocalLink(Link):
         # An absent owner cannot resolve a fork. Keep the packet queued.
         current = self.synchronize()
         check(current == dest.synchronize(), "Сначала синхронизируйте состав")
-        if item is None:
-            if not (self.can_probe(peer) and dest.can_probe(sender)):
-                return
-        else:
-            wire = self.p.prepare_delivery(peer, item)
+        if item is None and not (self.can_probe(peer) and dest.can_probe(sender)):
+            return
+        if governance.modern(current):
+            check(not self.p.paused() and not dest.p.paused(), quarantine.PAUSED)
+            synchronization.record(self.p,peer,current,"current")
+            synchronization.record(dest.p,sender,current,"current")
+        if item is not None:
+            wire = self.p.prepare_delivery(peer, item, expected=current)
             if wire is None:
                 return
             try:
-                dest.p.receive(sender, json.loads(wire))
+                dest.p.receive(sender, json.loads(wire), expected=current)
             except (ValueError, TypeError, KeyError, sqlite3.IntegrityError):
                 self.p.finish_delivery(peer, item, accepted=False)
                 return

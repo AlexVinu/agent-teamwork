@@ -500,7 +500,7 @@ def activity(p, decision):
 
 
 def act(p, decision, confirmed):
-    import secrets
+    from . import synchronization
 
     with p.transaction():
         view = activity(p, decision)
@@ -512,14 +512,9 @@ def act(p, decision, confirmed):
         elif decision == "discard":
             discard(p, confirmed["proposal"])
         else:
+            synchronization.invalidate(p)
             for peer in view["targets"]:
-                if not p.db.execute(
-                    "SELECT 1 FROM q WHERE side='out' AND peer=? AND kind='roster' AND status='queued'",
-                    (peer,),
-                ).fetchone():
-                    p.insert(
-                        peer, "out", {"kind": "roster", "id": secrets.token_hex(16)}
-                    )
+                synchronization.request(p, peer)
         return {"decision": decision}
 
 

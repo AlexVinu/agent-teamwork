@@ -13,6 +13,7 @@ from unittest.mock import patch
 from codex_pair import account, quarantine, settings, synchronization
 from codex_pair import governance as gov
 from codex_pair.link import Link
+from codex_pair.local import LocalLink
 from codex_pair.membership import join_notice, sign, validate
 from codex_pair.store import Project
 from fake_vault import use_test_vault
@@ -276,6 +277,7 @@ class Governance(unittest.IsolatedAsyncioTestCase):
             directions={a.code: ["in.task", "out.answer"]},
         )
         task = a.read(a.send("task", "private", to="beta")[0]["id"])
+        synchronization.record(b, a.code, a.doc, "current")
         b.receive(a.code, task)
         link = Link(b, 1)
         self.assertTrue(b.claim_task(task, epoch=link.epoch))
@@ -414,6 +416,7 @@ class Governance(unittest.IsolatedAsyncioTestCase):
         before = b.doc
         permit(c, b)
         request = c.send("task", "do not resume", to="beta")[0]["id"]
+        synchronization.record(b, c.code, c.doc, "current")
         b.receive(c.code, c.read(request))
         removed = accept(a, settings.member(a, c.code, None))
         self.assertNotIn(c.code, removed["members"])
@@ -480,3 +483,161 @@ class Governance(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(b.allowed(c.code))
             self.assertIn(a.code, output.getvalue())
+
+    async def test_unconfirmed_settings_pause_delivery_model_and_old_results(self):
+        from codex_pair import changes
+
+        a, b, _ = self.begin("managed")
+        permit(a, b)
+        b.configure(
+            ["task", "answer"],
+            [],
+            ["alpha"],
+            daily=1,
+            directions={a.code: ["in.task", "out.answer"]},
+        )
+        key = a.send("task", "review this", to="beta")[0]["id"]
+        task = a.read(key)
+        self.assertIsNone(a.prepare_delivery(b.code, key))
+        with self.assertRaisesRegex(ValueError, "совпадение"):
+            b.receive(a.code, task, expected=a.doc)
+        for me, peer in ((a, b), (b, a)):
+            synchronization.record(me, peer.code, peer.doc, "current")
+        self.assertEqual(json.loads(a.prepare_delivery(b.code, key)), task)
+        b.receive(a.code, task)
+        link = Link(b, auto=1)
+        self.assertTrue(link.permitted(task))
+        with b.db:
+            b.db.execute("DELETE FROM q WHERE kind='roster'")
+        synchronization.reconnect(b)
+        self.assertFalse(b.confirmed(a.code))
+        self.assertEqual(b.current_tasks()[a.code], "Скрыто")
+        with self.assertRaisesRegex(ValueError, "совпадение"):
+            b.delegation_trail(key)
+        self.assertEqual(
+            b.db.execute(
+                "SELECT peer FROM q WHERE kind='roster' AND status='queued'"
+            ).fetchall(),
+            [(a.code,)],
+        )
+        with self.assertRaisesRegex(ValueError, "совпадение"):
+            b.visible(task)
+        self.assertFalse(link.permitted(task))
+        self.assertFalse(b.claim_task(task, epoch=link.epoch))
+        self.assertEqual(b.auto_usage()["used"], 0)
+        synchronization.record(b, a.code, a.doc, "current")
+        self.assertTrue(b.claim_task(task, epoch=link.epoch))
+        with b.db:
+            b.db.execute(
+                "UPDATE roster_sync SET digest=? WHERE peer=?", ("0" * 64, a.code)
+            )
+        self.assertNotIn(a.code, b.sync_status())
+        self.assertFalse(link.permitted(task))
+        with self.assertRaisesRegex(ValueError, "совпадение"):
+            b.auto_answer(task, "stale", epoch=link.epoch)
+        synchronization.record(b, a.code, a.doc, "current")
+        response = b.auto_answer(task, "ok", epoch=link.epoch)[0]["id"]
+        a.receive(b.code, b.read(response))
+        self.assertEqual(a.visible(a.read(response))["text"], "ok")
+        with a.db:
+            a.db.execute(
+                "INSERT INTO edits VALUES(?,?,?,'pending','')",
+                (key, "check.py", "base"),
+            )
+        next_revision = accept(a, revise(a, b.code, status="updated"))
+        with self.assertRaisesRegex(ValueError, "совпадение"):
+            a.visible(a.read(response))
+        with self.assertRaisesRegex(ValueError, "совпадение"):
+            await a.wait(key, 0)
+        with patch.object(changes, "commit", return_value=("branch", "fake")) as commit:
+            self.assertIsNone(changes.integrate(a))
+            commit.assert_not_called()
+            self.assertEqual(
+                a.db.execute("SELECT state FROM edits WHERE id=?", (key,)).fetchone(),
+                ("pending",),
+            )
+            b.adopt(next_revision, a.code)
+            synchronization.record(a, b.code, b.doc, "current")
+            self.assertEqual(changes.integrate(a), "committed")
+            commit.assert_called_once()
+
+    async def test_local_settings_acknowledged_on_each_route_and_withdrawal(self):
+        from types import SimpleNamespace
+
+        a, b, _ = self.begin("equal")
+        permit(a, b)
+        permit(b, a)
+        hub = SimpleNamespace(links={}, known=set())
+        first, second = LocalLink(a, 0, hub), LocalLink(b, 0, hub)
+        for link in (first, second):
+            await link.start()
+            self.addCleanup(link.lock.close)
+        key = a.send("task", "deliver once", to="beta")[0]["id"]
+        await first.deliver(b.code, key)
+        self.assertTrue(a.confirmed(b.code))
+        self.assertTrue(b.confirmed(a.code))
+        self.assertEqual(b.visible(b.read(key))["text"], "deliver once")
+        accept(a, revise(a, a.code, status="away"))
+        self.assertFalse(a.confirmed(b.code))
+        query = settings.activity(a, "sync")
+        settings.act(a, "sync", query)
+        item = a.db.execute(
+            "SELECT id FROM q WHERE kind='roster' AND peer=? AND status='queued'",
+            (b.code,),
+        ).fetchone()[0]
+        await first.deliver(b.code, item)
+        self.assertEqual(a.doc, b.doc)
+        self.assertTrue(a.confirmed(b.code))
+        self.assertTrue(b.confirmed(a.code))
+        settings.pause(b)
+        later = a.send("task", "keep queued", to="beta")[0]["id"]
+        with self.assertRaises(ValueError):
+            await first.deliver(b.code, later)
+        with self.assertRaises(ValueError):
+            b.read(later)
+
+    async def test_two_offline_heads_detect_both_branches_before_iroh_delivery(self):
+        a, b, c = self.begin("managed")
+        for p in (a, b, c):
+            permit(p, *[peer for peer in (a, b, c) if peer != p])
+        draft = accept(a, settings.rules(a, "managed", [a.code, b.code]))
+        approved = accept(c, accept(b, draft))
+        accept(a, approved)
+        accept(b, approved)
+        red = accept(a, revise(a, c.code, status="first"))
+        blue = accept(b, revise(b, c.code, status="second"))
+        self.assertEqual(red["revision"], blue["revision"])
+        item = a.send("task", "only after resolution", to="beta")[0]["id"]
+        routes = addresses([a, b, c])
+        async with asyncio.timeout(30), AsyncExitStack() as stack:
+            active = [
+                await stack.enter_async_context(listening(p, routes[p.code], routes))
+                for p in (a, b, c)
+            ]
+            with self.assertRaises(ValueError):
+                await active[0].deliver(b.code, item)
+            for p, other, variant in ((a, b, blue), (b, a, red)):
+                self.assertTrue(p.paused())
+                self.assertTrue(p.conflict(other.code))
+                self.assertEqual(
+                    p.get("settings_variants")[gov.fingerprint(variant)]["members"],
+                    variant["members"],
+                )
+            self.assertEqual(
+                a.db.execute("SELECT status FROM q WHERE id=?", (item,)).fetchone(),
+                ("queued",),
+            )
+            with self.assertRaises(ValueError):
+                b.read(item)
+            proposal = accept(a, settings.resolve(a))
+            final = accept(c, accept(b, proposal))
+            accept(a, final)
+            accept(b, final)
+            self.assertFalse(a.confirmed(b.code))
+            self.assertIsNone(a.prepare_delivery(b.code, item))
+            await active[0].deliver(b.code, item)
+            self.assertEqual(b.visible(b.read(item))["text"], "only after resolution")
+            await active[2].deliver(a.code, None)
+            for p in (a, b, c):
+                self.assertEqual(p.doc, final)
+                self.assertFalse(p.paused())

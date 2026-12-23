@@ -310,12 +310,14 @@ def integrate(p):
         p.db.execute("BEGIN IMMEDIATE")
         if p.paused():
             return
-        row = p.db.execute(
-            """SELECT e.id,e.path,e.base FROM edits e JOIN q ON q.parent=e.id AND q.side='in' WHERE e.state='pending' AND q.peer NOT IN (SELECT peer FROM quarantine) LIMIT 1"""
-        ).fetchone()
+        rows = p.db.execute(
+            "SELECT e.id,e.path,e.base,q.peer FROM edits e JOIN q ON q.parent=e.id AND q.side='in' "
+            "WHERE e.state='pending' AND q.peer NOT IN (SELECT peer FROM quarantine) ORDER BY e.rowid"
+        )
+        row = next((r for r in rows if p.confirmed(r[3])), None)
         if not row:
             return
-        key, path, base = row
+        key, path, base, _ = row
         state, detail = "blocked", "Проверьте ответ и эталон"
         try:
             branch, sha = commit(p, key, path, base)
