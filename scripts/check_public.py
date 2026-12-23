@@ -109,6 +109,7 @@ EXPECTED = {
     "scripts/install.py",
     "scripts/bundle.py",
     "scripts/Guest.command",
+    "scripts/guest_chat.py",
     "scripts/package.py",
     "scripts/windows.iss",
     "scripts/bench_queue.py",

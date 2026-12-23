@@ -1,6 +1,7 @@
 """Two disposable participants, real iroh loopback, no provider account."""
 
 import asyncio
+import sys
 import unittest
 from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock, patch
@@ -413,3 +414,107 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(code.validate(1, invalid))
         for stage in (False, True, 3, -1):
             self.assertEqual(code.sanitize(stage, example), code.INVALID)
+
+    def chat_script(self):
+        from pathlib import Path
+
+        with patch.object(
+            sys,
+            "path",
+            [str(Path(__file__).resolve().parents[1] / "scripts"), *sys.path],
+        ):
+            import guest_chat
+
+            return guest_chat
+
+    async def test_open_chat_six_answers_no_cli_or_provider_login(self):
+        chat = self.chat_script()
+        agent = chat.OpenChat(self.guest.root.parent)
+        self.guest = await self.enterAsyncContext(
+            trial.temporary_project(host=False, agent=agent)
+        )
+        self.solve = agent.solve = AsyncMock(wraps=agent.solve)
+        lines = []
+        answers = [answer for _, answer in trial.CASES] + [
+            '{"order":"sorted(spans)","stop":"min(end,limit)","left":"max(start,right)","right":"stop"}',
+            '{"condition":"xs[mid] <= x","xs":[0],"x":0,"expected":0}',
+            '{"condition":"xs[mid] < x","xs":[1,1],"x":1,"expected":0}',
+        ]
+
+        async def answer():
+            token = next(
+                line for line in reversed(lines) if line.startswith("TASK ")
+            ).split()[1]
+            return f"ANSWER {token} " + answers.pop(0)
+
+        with (
+            patch.object(chat, "read_line", answer),
+            patch.object(chat, "log", lines.append),
+            patch.object(
+                account, "solve", side_effect=AssertionError("unexpected CLI")
+            ),
+            patch.object(
+                account, "codex_login", side_effect=AssertionError("no login")
+            ),
+            patch.object(
+                trial.codex_profile, "preflight", side_effect=AssertionError("no CLI")
+            ),
+        ):
+            events = "\n".join(await self.exercise(3, series=True, reply="yes 3"))
+        self.assertFalse(answers)
+        self.assertIn("sum.txt · 12 + 19", lines)
+        self.assertIn("3255/3255", events)
+        self.assertIn("15444/15444", events)
+        self.assertIn("correct · xs[mid] <= x · xs=[1, 1]", events)
+
+    async def test_open_chat_requires_owner_dialog_and_excludes_unexpected_prompts(
+        self,
+    ):
+        chat = self.chat_script()
+        with (
+            patch.object(chat.sys, "platform", "darwin"),
+            patch.object(chat.sys.stdin, "isatty", return_value=True),
+            patch.object(chat.sys.stdout, "isatty", return_value=True),
+            patch.object(chat, "log") as log,
+            patch.object(chat, "consent", AsyncMock(side_effect=[None, 0, None, 1, 3])),
+            patch.object(trial, "endpoint", new_callable=AsyncMock) as bind,
+        ):
+            await chat.guest(self.host.code)
+            bind.assert_not_awaited()
+            for expected in ("no", "no", "yes 1", "yes 3"):
+                self.assertEqual(await chat.code_decision(), expected)
+            agent = chat.OpenChat(self.guest.root.parent)
+            before = log.call_count
+            for item in (
+                {"text": "unexpected"},
+                {"text": trial.CASES[0][0], "file": {"name": "private"}},
+            ):
+                with self.assertRaises(ValueError):
+                    await agent.solve(item)
+            self.assertEqual(log.call_count, before)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac terminal")
+    async def test_open_chat_real_terminal_ignores_outdated_answer(self):
+        import os
+        import pty
+
+        chat = self.chat_script()
+        agent = chat.OpenChat(self.guest.root.parent)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        with (
+            os.fdopen(slave, "rb") as terminal,
+            patch.object(chat.sys, "stdin", terminal),
+        ):
+
+            def log(msg):
+                if msg.startswith("TASK "):
+                    token = msg.split()[1]
+                    os.write(master, b"ANSWER stale +\n")
+                    os.write(master, f"ANSWER {token} 3\n".encode())
+
+            with patch.object(chat, "log", log):
+                value = await asyncio.wait_for(
+                    agent.solve({"text": trial.CASES[2][0]}), 3
+                )
+            self.assertEqual(value, "3")
