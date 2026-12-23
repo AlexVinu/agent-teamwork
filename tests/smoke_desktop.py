@@ -87,6 +87,16 @@ def exercise(window):
             dialog = window.grab_current()
             assert isinstance(dialog, tk.Toplevel) and dialog.title() == "Чаты приложений"
             dialog.destroy()
+            desktop.activity.show(window,[{"event":"model_allowed","attachment":1,"id":"b"*32,
+                                          "kind":"task","side":"in","timestamp":123}],lambda op: None)
+            dialog = window.grab_current()
+            assert dialog.title()=="Журнал действий"
+            events=next(w for w in widgets(dialog) if w.winfo_class()=="Treeview")
+            assert len(events.get_children()) == 1
+            query=next(w for w in widgets(dialog) if w.winfo_class()=="TEntry")
+            query.insert(0,"no-such-event")
+            assert not events.get_children()
+            dialog.destroy()
             buttons["Карточка"].invoke()
             assert any(
                 isinstance(w, tk.Toplevel) and "beta" in w.title()

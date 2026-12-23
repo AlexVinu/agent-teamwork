@@ -34,6 +34,26 @@ class PanelTests(unittest.TestCase):
         path.mkdir(exist_ok=True)
         return asyncio.run(self.panel.call(dict(op=op, root=str(path), **kwargs)))
 
+    def test_native_log_only_shows_safe_event_metadata(self):
+        from codex_pair.activity import rows
+
+        self.call("open", mode="owner", name="alice")
+        b = self.call("open","work",mode="member")
+        self.call("invite", name="bob", key=b["public_id"], role="worker", manager=None, areas=[])
+        (self.root/"demo/note.txt").write_text("private data")
+        self.call("policy", types=["message"],files=["note.txt"],auto=[],accept=False,peers=["bob"])
+        item, = self.call("send", args={"text":"private body","to":"bob","file":"note.txt"})["result"]
+        data = self.call("audit")
+        display = list(rows(data,files=True))
+        self.assertEqual(len(display),1)
+        self.assertEqual(display[0][-1],item["id"])
+        self.assertEqual(list(rows(data,search=item["id"])),display)
+        self.assertIn("В очереди",display[0])
+        modified = dict(data[0], event="private", id="private", timestamp=-10**50)
+        self.assertNotIn("private", str(list(rows([modified]))))
+        for marker in ("alice","bob","private","note.txt",b["public_id"]):
+            self.assertNotIn(marker,json.dumps(data))
+
     def test_manual_stop_does_not_change_permissions(self):
         from codex_pair.desktop import auto_label
 
@@ -623,7 +643,7 @@ class DesktopTests(unittest.TestCase):
         row = {"id": "1", "peer": "Ann", "side": "in", "status": "received", "text": "a\nb"}
         state = {"chat": [row], "history": [dict(row, id="2", text="private")]}
         self.assertEqual(list(messages(state, "chat")), [
-            ("1", ("← Ann", "message", "received", "a b"))
+            ("1", ("← Ann", "Сообщение", "Получено", "a b"))
         ])
 
     def test_text_only_explicit_peers(self):

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import (
     __version__,
+    activity,
     appearance,
     codex_profile,
     consent,
@@ -83,8 +84,8 @@ def messages(state, key):
             item["id"],
             (
                 direction + " " + item["peer"],
-                item.get("kind", "message"),
-                reason or item["status"],
+                activity.kind(item.get("kind", "message")),
+                reason or activity.title(item["status"]),
                 " ".join(item["text"].splitlines()),
             ),
         )
@@ -262,6 +263,10 @@ def launch():
                     messagebox.showerror(
                         tr("Группы заданий"), tr(safe_error(error)), parent=parent
                     )
+                return
+            if op == "audit":
+                notice.set(tr("Журнал действий"))
+                activity.show(window, result, request)
                 return
             if op == "forget":
                 state = None
@@ -548,7 +553,14 @@ def launch():
                 continue
             if key == "edits":
                 rows = (
-                    (item["id"], (item["path"], item["state"], item["sha"] or "—"))
+                    (
+                        item["id"],
+                        (
+                            item["path"],
+                            activity.title(item["state"]),
+                            item["sha"] or "—",
+                        ),
+                    )
                     for item in state[key]
                 )
             else:
@@ -1475,6 +1487,9 @@ def launch():
             )
         elif key == "history":
             button(controls, tr("Личное сообщение"), lambda: compose("direct"))
+            project_actions.append(
+                button(controls, tr("Журнал…"), lambda: request("audit"))
+            )
             project_actions.append(
                 button(
                     controls,

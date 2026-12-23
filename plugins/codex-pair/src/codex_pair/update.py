@@ -100,6 +100,8 @@ def verify(package, key, current):
             "src/codex_pair/controls.py",
             "src/codex_pair/dashboard.py",
             "src/codex_pair/planning.py",
+            "src/codex_pair/activity.py",
+            "src/codex_pair/submission.py",
             "src/codex_pair/__init__.py",
         }
         <= files.keys(),

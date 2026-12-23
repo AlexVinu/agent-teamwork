@@ -217,6 +217,8 @@ class Panel:
                 result = review.assemble(p,d["ids"],confirmed=d["confirmed"])
             elif op == "release":
                 changes.release(p, d["id"], expected=d.get("expected"))
+            elif op == "audit":
+                return p.audit(1000)
             elif op == "stop_auto":
                 p.stop_auto()
             elif op == "start":

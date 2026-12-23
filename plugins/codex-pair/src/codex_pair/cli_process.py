@@ -6,6 +6,7 @@ import signal
 import sys
 from contextlib import asynccontextmanager, suppress
 
+from . import submission
 from .files import check
 
 
@@ -116,10 +117,13 @@ async def child(*args, cwd, env, capture=True):
 async def exchange(proc, payload=b"", *, limit=1024**2):
     """Stream concurrently. communicate() alone can buffer arbitrary output."""
 
+    if payload:
+        submission.before_send()
+        proc.stdin.write(payload)
+
     async def write():
         try:
             if payload:
-                proc.stdin.write(payload)
                 await proc.stdin.drain()
         finally:
             proc.stdin.close()

@@ -24,6 +24,116 @@ GROUPS = {
 EXCLUDED = ["live_cloud_accounts", "public_network", "native_keyring", "second_device"]
 
 
+# Paired positive and negative evidence for the restricted text/file workflow.
+# Do not treat these checks as attestation of cloud clients or OS-level isolation.
+GUARDS = {
+    "isolation": (
+        (
+            "model_cli.codex_preflight_precedes_input",
+            "model_cli.claude_control_channel_precedes_input",
+            "gemini.only_send_to_authenticated_isolated_client",
+            "inference.two_local_profiles_delegate_without_cloud",
+        ),
+        (
+            "model_cli.codex_global_context_and_plaintext_login_are_rejected",
+            "model_cli.claude_rejects_tools_hooks_or_an_unrelated_final_result",
+            "gemini.fail_closed_before_disclosure_and_on_changed_identity",
+            "inference.loopback_and_resource_controls",
+            "privacy.unrelated_secrets_absent_from_child_processes",
+        ),
+    ),
+    "authorization": (
+        (
+            "team.personal_file_grants",
+            "team.one_provider_submission_per_reserved_task_and_no_late_reuse",
+        ),
+        (
+            "team.restricted_transfers_do_not_open_files",
+            "team.last_check_at_cli_pipe_rejects_revocation_before_write",
+            "inference.revocation_after_probe_prevents_http_submission",
+            "git.revoked_answer_access_blocks_commit_and_later_review",
+        ),
+    ),
+    "privileges": (
+        ("mcp.verified_project_and_concurrent_wait", "team.domains_and_permissions"),
+        (
+            "consent.no_model_decisions_or_policy_changes",
+            "interactions.plain_message_never_grants_rights_or_starts_a_model",
+        ),
+    ),
+    "privacy": (
+        (
+            "privacy.exact_key_encodings_and_safe_public_id",
+            "team.mcp_filters_before_preview_and_keeps_safe_messages",
+            "team.audit_metadata_only",
+        ),
+        (
+            "privacy.credentials_hidden_from_diagnostics_and_ai_inputs",
+            "team.mcp_hides_sensitive_errors_and_diffs",
+            "team.recheck_queued_data_before_transmission",
+            "vault.no_plaintext_fallback",
+        ),
+    ),
+    "provenance": (
+        (
+            "team.delegation_provenance",
+            "consent.source_persisted_review_required_and_single_use",
+        ),
+        (
+            "interactions.untrusted_attachment_and_answer_cannot_authorize_a_third_party",
+            "interactions.untrusted_context_does_not_cross_projects_of_one_login",
+            "team.bounded_subtasks_survive_restart_and_failed_batch",
+        ),
+    ),
+    "consent": (
+        (
+            "desktop_chat.read_only_selected_task_once_then_preview_answer",
+            "git.assemble",
+        ),
+        (
+            "consent.file_tampering_expiry_and_regrant",
+            "panel.group_preview_is_atomic_and_binds_routing_and_file",
+            "mcp.cross_peer_delivery_requires_a_person_after_restarting_mcp",
+        ),
+    ),
+    "quarantine": (
+        ("quarantine.local_stop_and_owner_only_recovery",),
+        (
+            "quarantine.signed_notice_is_private_replay_safe_and_survives_restart",
+            "quarantine.suspension_interrupts_generation_without_automatic_resume",
+            "quarantine.third_party_enforces_stop_after_sync_and_offline_owner",
+        ),
+    ),
+}
+
+
+def safeguards(records):
+    """Missing, duplicated or skipped tests cannot establish a passing check."""
+    statuses = {}
+    for case in records:
+        module, _, method = case["id"].partition(".")
+        name = (
+            module.removeprefix("test_")
+            + "."
+            + method.split(".")[-1].removeprefix("test_")
+        )
+        statuses[name] = case["status"] if name not in statuses else "duplicate"
+    report = {}
+    for name, pair in GUARDS.items():
+        evidence = {
+            direction: {case: statuses.get(case, "missing") for case in cases}
+            for direction, cases in zip(("allowed", "denied"), pair, strict=True)
+        }
+        report[name] = {
+            "ok": all(
+                cases and all(s == "passed" for s in cases.values())
+                for cases in evidence.values()
+            ),
+            **evidence,
+        }
+    return report
+
+
 class Results(unittest.TestResult):
     def __init__(self):
         super().__init__()
@@ -90,6 +200,11 @@ def run(groups, load=False):
         for name in groups:
             data["groups"][name] = group_result(GROUPS[name])
         data["ok"] = all(r["ok"] for r in data["groups"].values())
+        if set(data["groups"]) == set(GROUPS):
+            data["safeguards"] = safeguards(
+                case for r in data["groups"].values() for case in r["tests"]
+            )
+            data["ok"] &= all(row["ok"] for row in data["safeguards"].values())
         if load:
             from bench_delivery import measure
 
@@ -141,6 +256,10 @@ def main():
             for case in result["tests"]:
                 if case["status"] != "passed":
                     print("  ", case["status"], case["id"])
+        if "safeguards" in data:
+            print("Разрешённые и запрещённые действия в ограниченном режиме")
+            for name, result in data["safeguards"].items():
+                print(name, "OK" if result["ok"] else "проверка не пройдена")
         for row in data["load"]:
             print(json.dumps(row))
     return 0 if data["ok"] else 1

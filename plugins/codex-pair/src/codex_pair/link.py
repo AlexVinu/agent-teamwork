@@ -9,7 +9,7 @@ from contextlib import nullcontext
 
 import iroh
 
-from . import account, gemini, maintenance, quarantine, synchronization
+from . import account, gemini, maintenance, quarantine, submission, synchronization
 from .agents import DESKTOP_CLIENTS
 from .files import MAX_WIRE, check
 from .inference import LowMemory
@@ -446,7 +446,19 @@ class Link:
     async def generate(self, item):
         solve = self.p.agent.solve if self.p.agent else account.solve
         check(self.permitted(item) and self.p.running_task(item), "Доступ изменился")
-        job = asyncio.create_task(solve(item))
+
+        def before_send():
+            maintenance.ready()
+            with self.p.transaction():
+                check(self.permitted(item) and self.p.running_task(item), "Разрешение отозвано")
+                self.p.visible(item)
+                self.p.db.execute(
+                    "INSERT INTO audit(ts,event,item,side,kind,attachment) "
+                    "VALUES(strftime('%s','now'),'model_allowed',?,'in','task',?)",
+                    (item["id"], int("file" in item)),
+                )
+
+        job = asyncio.create_task(submission.run(before_send, solve, item))
         next_login = time.monotonic() + 15
         try:
             while not job.done():

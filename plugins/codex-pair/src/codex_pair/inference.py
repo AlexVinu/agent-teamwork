@@ -9,6 +9,7 @@ import threading
 from contextlib import suppress
 from dataclasses import dataclass
 
+from . import submission
 from .account import prompt_for
 from .files import check
 from .native import worker_lock
@@ -109,6 +110,7 @@ class Model:
                     "messages": [{"role": "user", "content": prompt}],
                 }
             )
+            submission.before_send()
             conn.request(
                 "POST",
                 "/v1/chat/completions",

@@ -1,6 +1,6 @@
 """Edit task groups on the desktop. Final routing always runs inside Project."""
 
-from . import consent, controls
+from . import activity, consent, controls
 from .files import check
 from .language import tr
 from .membership import LABEL, eligible
@@ -429,7 +429,7 @@ def results(window, group, request):
             values=(
                 i + 1,
                 part["to"],
-                tr(reason or part["status"]),
+                tr(reason) if reason else activity.title(part["status"]),
                 ", ".join(map(str, part.get("after", []))),
                 part.get("review_of", "—"),
             ),

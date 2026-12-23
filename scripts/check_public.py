@@ -26,6 +26,8 @@ EXPECTED = {
     "tests/test_consent.py",
     "tests/network_acceptance.py",
     PLUGIN + "src/codex_pair/cli_process.py",
+    PLUGIN + "src/codex_pair/submission.py",
+    PLUGIN + "src/codex_pair/activity.py",
     PLUGIN + "src/codex_pair/gemini.py",
     "tests/test_gemini.py",
     PLUGIN + "src/codex_pair/reassignment.py",

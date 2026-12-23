@@ -14,7 +14,9 @@ from fake_vault import use_test_vault
 class Inference(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         use_test_vault(self)
-        self.enterContext(patch("codex_pair.inference.available_mib", return_value=4096))
+        self.enterContext(
+            patch("codex_pair.inference.available_mib", return_value=4096)
+        )
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
@@ -33,7 +35,11 @@ class Inference(unittest.IsolatedAsyncioTestCase):
 
     async def handle(self, reader, writer):
         try:
-            head = (await reader.readuntil(b"\r\n\r\n")).decode()
+            try:
+                head = (await reader.readuntil(b"\r\n\r\n")).decode()
+            except asyncio.IncompleteReadError as exc:
+                self.assertEqual(exc.partial, b"")
+                return
             if head.startswith("GET /v1/models "):
                 data = {"data": [{"id": "qwen-test"}, {"id": "other"}]}
             elif head.startswith("POST /v1/chat/completions "):
@@ -106,6 +112,35 @@ class Inference(unittest.IsolatedAsyncioTestCase):
         self.message = {"content": "sk-" + "a" * 40}
         with self.assertRaisesRegex(ValueError, "секрет"):
             await model.solve({"text": "test"}, self.base)
+
+    async def test_revocation_after_probe_prevents_http_submission(self):
+        from codex_pair import submission
+
+        model = Model(**self.settings)
+        owner_loop = asyncio.get_running_loop()
+        checks = []
+
+        def verify():
+            self.assertIs(asyncio.get_running_loop(), owner_loop)
+            checks.append(True)
+            raise ValueError("revoked")
+
+        async def solve(item):
+            return await model.solve(item, self.base)
+
+        with self.assertRaisesRegex(ValueError, "revoked"):
+            await submission.run(verify, solve, {"text": "do not send"})
+        self.assertEqual(checks, [True])
+        self.assertEqual(self.posts, [])
+        checks.clear()
+        self.assertEqual(
+            await submission.run(
+                lambda: checks.append(True), solve, {"text": "allowed"}
+            ),
+            "5",
+        )
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(checks, [True])
 
     async def test_hub_closes_from_another_event_loop(self):
         from codex_pair.local import LocalHub

@@ -940,6 +940,60 @@ class Team(unittest.IsolatedAsyncioTestCase):
             marker.unlink()
             self.assertFalse(b.claim_task(task))
 
+    async def test_last_check_at_cli_pipe_rejects_revocation_before_write(self):
+        from unittest.mock import Mock
+
+        from codex_pair import cli_process
+
+        a, b = self.a, self.b
+        b.configure(["task","answer"], [], ["alpha"], daily=1)
+        task = a.read(a.send("task","do not send",to="beta")[0]["id"])
+        b.receive(a.code, task)
+        proc = Mock()
+        link = Link(b,1)
+
+        async def client(item):
+            b.stop_auto()
+            return await cli_process.exchange(proc,item["text"].encode())
+
+        with patch.object(account,"solve",client):
+            await asyncio.wait_for(link.worker(),3)
+        proc.stdin.write.assert_not_called()
+        self.assertNotIn("model_allowed", [row["event"] for row in b.audit()])
+        self.assertFalse(b.policy_state()["outbox"])
+
+    async def test_one_provider_submission_per_reserved_task_and_no_late_reuse(self):
+        from codex_pair import submission
+
+        a, b = self.a, self.b
+        b.configure(["task","answer"], [], ["alpha"], daily=1)
+        task = a.read(a.send("task","simple case",to="beta")[0]["id"])
+        b.receive(a.code,task)
+        link = Link(b,1)
+        deferred = asyncio.Event()
+        helpers = []
+
+        async def later():
+            await deferred.wait()
+            submission.before_send()
+
+        async def client(_):
+            helpers.append(asyncio.create_task(later()))
+            submission.before_send()
+            with self.assertRaises(ValueError):
+                submission.before_send()
+            return "OK"
+
+        with patch.object(account,"solve",client):
+            await asyncio.wait_for(link.worker(),3)
+        deferred.set()
+        with self.assertRaises(ValueError):
+            await helpers[0]
+        events = [row for row in b.audit() if row["event"]=="model_allowed"]
+        self.assertEqual([row["id"] for row in events], [task["id"]])
+        self.assertNotIn(task["text"],json.dumps(events))
+        self.assertEqual(len(b.policy_state()["outbox"]),1)
+
     async def test_stop_auto_interrupts_only_this_launch_from_another_process(self):
         a, b = self.a, self.b
         b.configure(["task", "answer", "message"], [], ["alpha"], daily=3)

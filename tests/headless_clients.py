@@ -168,6 +168,10 @@ async def worker(home, provider):
                         send(here)
                         assert await read() == "end"
                         assert len(processes) == p.auto_usage()["used"] == phase
+                        assert (
+                            sum(r["event"] == "model_allowed" for r in p.audit())
+                            == phase
+                        )
                         assert all(proc.returncode == 0 for proc in processes)
                         assert len({proc.pid for proc in processes}) == phase
                         assert link.model_error is None
