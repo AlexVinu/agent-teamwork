@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .account import child_env
 from .files import check, read_file
+from .governance import own_resources
 from .store import secret_check
 
 PREFIX = "[teamwork-edit-v1] "
@@ -38,7 +39,7 @@ def git(p, *args, data=None, index=None):
 
 
 def current(p):
-    check(p.doc.get("owner") == p.code, "Эталон задаёт владелец")
+    check(own_resources(p.doc,p.code), "Эталон задаёт владелец")
     check(
         Path(git(p, "rev-parse", "--show-toplevel").decode().strip()).resolve()
         == p.root,
@@ -78,7 +79,7 @@ def remote(p):
 
 
 def reference_plan(p, mode, files, repo=None):
-    check(p.doc.get("owner") == p.code, "Только владелец")
+    check(own_resources(p.doc,p.code), "Только владелец")
     check(mode in ("off", "commit", "pr"), "Режим Git")
     cfg = {"mode": mode, "files": list(dict.fromkeys(files)) if mode != "off" else []}
     if mode != "off":
@@ -143,7 +144,7 @@ def snapshot(p, cfg, name):
 
 def reservations(p):
     """Expose active assignments only for editable paths in the current project."""
-    if p.doc.get("owner") != p.code:
+    if not own_resources(p.doc,p.code):
         return {}
     allowed = set(p.get("git", {}).get("files", []))
     if not allowed:
@@ -164,7 +165,7 @@ def assign(p, file, text, to=None, area=None, *, confirmed=None):
         cfg = p.get("git", {})
         check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")
         check(file in cfg["files"], "Нет разрешения на изменение файла")
-        check(p.doc.get("owner") == p.code, "Только владелец")
+        check(own_resources(p.doc,p.code), "Только владелец")
         busy = reservations(p).get(file)
         if busy:
             raise ValueError(f"Файл уже занят · {busy['agent']} · задача {busy['id']}")
@@ -367,7 +368,7 @@ def publication(p, key, confirmed=None):
 
 
 def release(p, key, *, expected=None):
-    check(p.code == p.doc.get("owner"), "Только владелец")
+    check(own_resources(p.doc,p.code), "Только владелец")
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
         if expected is not None:

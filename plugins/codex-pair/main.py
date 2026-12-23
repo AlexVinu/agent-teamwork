@@ -20,6 +20,7 @@ from codex_pair import (
     review,
     transfer,
 )
+from codex_pair import settings as team_settings
 from codex_pair.agents import DESKTOP_CLIENTS, PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, join_notice, private_file
@@ -52,7 +53,10 @@ def parse():
     trial.add_argument("--guest", metavar="HOST_PUBLIC_ID")
     trial.add_argument("--minutes", type=int, default=30)
     trial.add_argument("--attempts", type=int, choices=range(4), default=0)
-    sub.add_parser("init").add_argument("--owner", metavar="NAME")
+    init = sub.add_parser("init")
+    init.add_argument("--owner", "--name", metavar="NAME")
+    init.add_argument("--management", choices=("managed","equal"))
+    team_settings.arguments(sub)
     add = sub.add_parser("invite")
     add.add_argument("name")
     add.add_argument("key")
@@ -83,6 +87,10 @@ def parse():
     policy.add_argument("--fallback", action="append", default=[])
     policy.add_argument("--peer", action="append")
     policy.add_argument("--accept-files", action="store_true")
+    grants=policy.add_mutually_exclusive_group()
+    grants.add_argument("--grant", nargs=2, action="append",metavar=("NAME","DIRECTION"),
+                        help="Разрешить указанное направление. Например, --grant ben in.task --grant ben out.answer. Остальные направления будут закрыты.")
+    grants.add_argument("--close-directions", action="store_true",help="Закрыть обмен со всеми контактами")
     run = sub.add_parser("run")
     mode = run.add_mutually_exclusive_group(required=True)
     mode.add_argument("--internet", action="store_true")
@@ -201,7 +209,8 @@ async def execute(args):
     p = Project(root, agent=agent)
     try:
         if op == "init":
-            await p.create(args["owner"])
+            check(not args.get("management") or args["owner"], "Укажите имя участника")
+            await p.create(args["owner"],model=args.get("management"))
             print(p.code)
             return
         if op == "cancel-move":
@@ -238,6 +247,8 @@ async def execute(args):
             print("Проект отключён локально, архив сохранён")
             return
         await p.verify()
+        if op == "settings":
+            return await team_settings.cli(p, **args)
         if op == "stop-auto":
             p.stop_auto()
             print("Автоответы отключены до нового запуска связи")
@@ -303,6 +314,41 @@ async def execute(args):
                   "Вступление требует подтверждения пользователя")
             p.adopt(doc, args["owner_key"])
         elif op == "policy":
+            if args.get("grant") or args.get("close_directions"):
+                from codex_pair import controls
+                from codex_pair.tools import status
+
+                state = dict(status(p), policy_state=p.policy_state())
+                fields = {
+                    "types": args["types"],
+                    "files": args["file"],
+                    "auto": args["auto_from"],
+                    "accept": args["accept_files"],
+                    "peers": args["peer"],
+                    "fallback": args["fallback"],
+                    "daily": args["daily"],
+                    "per_sender": args["per_sender"],
+                    "repeats": args["repeats"],
+                    "shares": args["share"],
+                    "accept_from": args["accept_from"],
+                    "directions": {},
+                }
+                for name, direction in args.get("grant") or ():
+                    fields["directions"].setdefault(p.resolve(name), []).append(
+                        direction
+                    )
+                confirmed = controls.validate_form(state, fields)
+                print(controls.policy_diff(state, fields))
+                check(
+                    sys.stdin.isatty()
+                    and sys.stdout.isatty()
+                    and input("Применить права? [yes/N] ").strip() == "yes",
+                    "Отменено",
+                )
+                await p.verify()
+                confirmed["accept_files"] = confirmed.pop("accept")
+                p.configure(**confirmed)
+                return
             p.configure(
                 args["types"],
                 args["file"],

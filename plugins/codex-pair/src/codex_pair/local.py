@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-from . import maintenance, quarantine
+from . import governance, maintenance, quarantine, synchronization
 from .files import check
 from .link import Link
 from .native import status_io
@@ -60,8 +60,22 @@ class LocalLink(Link):
         return peer not in self.hub.known
 
     def synchronize(self):
-        """Install updates only from this project's active owner in this hub."""
+        """Reconcile verified settings of active local members of this project."""
         current = self.p.doc
+        if governance.modern(current):
+            for peer,link in tuple(self.hub.links.items()):
+                if peer == self.p.code or peer not in current["members"] or self.p.isolated(peer):
+                    continue
+                other = link.p.doc
+                if other.get("owner")!=current["owner"] or other["revision"]<current["revision"]:
+                    continue
+                if self.p.code in other.get("suspended",[]):
+                    if peer in governance.heads(other):
+                        quarantine.accept(self.p,peer,quarantine.notice(link.p,self.p.code))
+                    raise ValueError(quarantine.PAUSED)
+                if other!=current:
+                    current=synchronization.reconcile(self.p,peer,other)
+            return current
         owner = self.hub.links.get(current["owner"])
         if owner is None or owner is self:
             return current
@@ -207,9 +221,10 @@ class LocalHub:
 
     async def _notify_quarantine(self, doc, notice):
         owner = doc["owner"]
+        actor = notice["owner"] if notice else governance.author(doc)
         delivered = []
         for key, link in tuple(self.links.items()):
-            if key == owner or key not in doc["members"]:
+            if key == actor or key not in doc["members"]:
                 continue
             p = link.p
             try:
@@ -218,7 +233,7 @@ class LocalHub:
                 if key in doc.get("suspended", []):
                     if not notice or key != notice["recipient"]:
                         continue
-                    quarantine.accept(p, owner, notice)
+                    quarantine.accept(p, actor, notice)
                     link.contacts.clear()
                 else:
                     p.adopt(doc, owner)

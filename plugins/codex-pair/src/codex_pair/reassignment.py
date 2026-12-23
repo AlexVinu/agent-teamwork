@@ -4,6 +4,7 @@ import json
 
 from . import maintenance
 from .files import check
+from .governance import own_resources
 from .language import tr
 from .membership import encode
 
@@ -25,7 +26,7 @@ def pinned(p, task):
 def plan(p, task, to):
     maintenance.ready()
     p.ensure_active()
-    check(p.code == p.doc.get("owner"), "Только владелец")
+    check(own_resources(p.doc,p.code), "Только владелец")
     row = p.db.execute(
         """SELECT q.peer,q.status,q.data,f.original FROM q
         LEFT JOIN fallback f ON f.task=q.id

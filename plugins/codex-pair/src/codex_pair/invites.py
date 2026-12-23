@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .files import check
+from .governance import modern
 from .membership import encode
 
 PREFIX = "teamwork://invite/"
@@ -66,7 +67,7 @@ def issue(p, minutes):
     check(type(minutes) is int and 1 <= minutes <= 1440, "Срок от 1 до 1440 минут")
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
-        check(p.doc.get("owner") == p.code, "Только владелец")
+        check(not modern(p.doc) and p.doc.get("owner") == p.code, "Только владелец")
         token = secrets.token_hex(24)
         expires = int(time.time()) + minutes * 60
         p.save(

@@ -36,6 +36,10 @@ def sign(key, members, revision, *, suspended=None):
 
 
 def validate(doc, owner):
+    if isinstance(doc,dict) and "proof" in doc:
+        from . import governance
+        governance.inspect(doc,owner)
+        return doc["members"]
     check(
         CODE.fullmatch(owner) and doc["owner"] == owner, "Не совпадает ключ владельца"
     )
@@ -53,12 +57,14 @@ def validate(doc, owner):
         )
     except Exception as e:
         raise ValueError("Неверная подпись состава") from e
-    team = doc["members"]
-    check(isinstance(team, dict) and owner in team, "Нет владельца")
-    suspended = doc.get("suspended", [])
+    return verify_members(doc["members"],[owner],doc.get("suspended", []))
+
+
+def verify_members(team, leaders, suspended, *, modern=False):
+    check(isinstance(team,dict) and team and set(leaders) <= team.keys(), "Нет владельца")
     check(
         isinstance(suspended, list)
-        and all(isinstance(k, str) and k != owner and k in team for k in suspended)
+        and all(isinstance(k, str) and k not in leaders and k in team for k in suspended)
         and suspended == sorted(set(suspended)),
         "Неверный список карантина",
     )
@@ -79,7 +85,8 @@ def validate(doc, owner):
             "Нужно уникальное имя a-z, 0-9, _ или -",
         )
         names.add(m["name"])
-        roles.verify(m, key == owner)
+        check(not modern or "routing" in m, "Нужны явные разрешения назначения")
+        roles.verify(m, not modern and key in leaders)
         check(
             isinstance(m["areas"], list)
             and all(isinstance(a, str) and LABEL.fullmatch(a) for a in m["areas"]),
@@ -93,7 +100,7 @@ def validate(doc, owner):
         manager = m["manager"]
         while manager is not None:
             check(
-                key != owner
+                (modern or key not in leaders)
                 and isinstance(manager, str)
                 and manager in team
                 and manager not in seen
@@ -113,6 +120,9 @@ def join_notice(doc, owner, participant):
         raise ValueError("Неверное приглашение") from exc
     check(participant in team, "Вы не приглашены")
     member = team[participant]
+    if "proof" in doc:
+        from . import settings
+        return settings.describe(doc)+"\n\n"+roles.describe(member)
     from . import language
 
     if language.LANGUAGE == "en":

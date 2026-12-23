@@ -12,6 +12,7 @@ from pathlib import Path
 from . import (
     changes,
     consent,
+    governance,
     invites,
     maintenance,
     member_editor,
@@ -200,7 +201,7 @@ class Panel:
                     args["parent"] = args.pop("id")
                 if op == "preview_dispatch":
                     if d["action"] == "edit":
-                        check(p.doc["owner"] == p.code, "Только владелец")
+                        check(governance.own_resources(p.doc,p.code), "Только владелец")
                         args["text"] = changes.PREFIX + args["text"]
                     return p.dispatch_plan(p.prepare_packets(kind, **args))
                 check(isinstance(d.get("confirmed"), dict), "Подтвердите отправку")
@@ -446,7 +447,7 @@ class Workspace:
             "Сначала откройте одну папку в обоих профилях",
         )
         current = await owner.call({"op": "status", "root": root})
-        check(current["public_id"] == current["invite"].get("owner"), "Только владелец")
+        check(not governance.modern(current["invite"]) and current["public_id"] == current["invite"].get("owner"), "Только владелец")
         check(d.get("revision", current["revision"]) == current["revision"], "Состав команды изменился")
         check(d.get("consent_owner") == current["public_id"],
               "Подтвердите полномочия главы для второго профиля")

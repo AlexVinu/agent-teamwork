@@ -4,6 +4,7 @@ import time
 
 import iroh
 
+from . import governance
 from .files import check
 from .membership import encode
 
@@ -16,7 +17,7 @@ INVALID = "Неверное уведомление о карантине"
 def notice(p, peer):
     doc = p.doc
     check(
-        p.code == doc["owner"] and peer in doc.get("suspended", []),
+        p.code in governance.heads(doc) and peer in doc.get("suspended", []),
         INVALID,
     )
     body = {
@@ -37,7 +38,7 @@ def accept(p, peer, packet):
         check(
             set(packet) == {"purpose", "owner", "recipient", "revision", "signature"}
             and packet["purpose"] == "hold"
-            and peer == current["owner"] == packet["owner"]
+            and peer in governance.heads(current) and peer == packet["owner"]
             and p.code == packet["recipient"] != peer
             and type(version) is int
             and version >= current["revision"]

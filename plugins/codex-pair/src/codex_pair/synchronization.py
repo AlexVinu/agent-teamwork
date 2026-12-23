@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from . import quarantine
+from . import governance, quarantine
 from .files import CODE, MAX_WIRE, check
 from .membership import encode, validate
 
@@ -19,14 +19,30 @@ def digest(doc):
 
 def eligible(p, peer, purpose, *, sender):
     current = p.doc
-    check(not p.paused() or (not sender and purpose == "roster" and peer == current["owner"]),
-          quarantine.PAUSED)
+    check(
+        not p.paused()
+        or (
+            not sender
+            and purpose == "roster"
+            and not p.get("withdrawn")
+            and (
+                peer in governance.heads(current)
+                or governance.modern(current)
+                and not p.get(quarantine.HOLD)
+            )
+        ),
+        quarantine.PAUSED,
+    )
     check(
         peer in current["members"] and peer != p.code and not p.isolated(peer),
         "Участник недоступен",
     )
     if purpose == "roster":
-        check((p.code if sender else peer) == current["owner"], "Только владелец")
+        check(
+            governance.modern(current)
+            or (p.code if sender else peer) == current["owner"],
+            "Только владелец",
+        )
     else:
         contacts = p.policy.get("peers")
         check(
@@ -51,6 +67,19 @@ def record(p, peer, doc, state):
                 state == "conflict" and current["revision"] <= doc["revision"],
                 "Устаревший состав",
             )
+        if (
+            state == "conflict"
+            and governance.modern(current)
+            and governance.modern(doc)
+        ):
+            forks = p.get("settings_forks", {})
+            key = governance.fingerprint(doc)
+            if key not in forks:
+                check(len(forks) < 16, governance.CONFLICT)
+                forks[key] = doc["revision"]
+                p.stop_auto()
+                p.save("settings_forks", forks)
+                p.db.execute("DELETE FROM approvals")
         row = (doc["revision"], fingerprint, state)
         if (
             p.db.execute(
@@ -67,7 +96,7 @@ def record(p, peer, doc, state):
 
 
 def reconcile(p, peer, offered):
-    """Only signatures by our pinned owner can change state, even via a relay peer."""
+    """Check the pinned project and all required signatures, even via a relay peer."""
     current = p.doc
     owner = current["owner"]
     try:
@@ -84,9 +113,20 @@ def reconcile(p, peer, offered):
     if offered == current:
         return current
     check(offered["revision"] >= current["revision"], "Устаревший состав")
-    if offered["revision"] == current["revision"] or p.code == owner:
+    if offered["revision"] == current["revision"] or (
+        p.code == owner and not governance.modern(offered)
+    ):
         record(p, peer, offered, "conflict")
-        raise ValueError("Конфликт подписанных версий. Нужна новая версия от владельца")
+        raise ValueError(
+            governance.CONFLICT
+            if governance.modern(current)
+            else "Конфликт подписанных версий. Нужна новая версия от владельца"
+        )
+    try:
+        governance.linked(current, offered)
+    except ValueError:
+        record(p, peer, offered, "conflict")
+        raise
     p.adopt(offered, owner)
     return p.doc
 
@@ -166,7 +206,10 @@ async def incoming(link, conn, peer):
     )
     current = eligible(p, peer, purpose, sender=False)
     if p.paused():
-        check(hello["revision"] > p.get(quarantine.HOLD), quarantine.PAUSED)
+        check(
+            hello["revision"] > (p.get(quarantine.HOLD) or current["revision"]),
+            quarantine.PAUSED,
+        )
     if hello["revision"] > current["revision"]:
         await write(stream, NEED)
         stream = await conn.accept_bi()

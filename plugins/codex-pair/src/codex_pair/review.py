@@ -7,11 +7,12 @@ from pathlib import Path
 
 from .changes import current, edit_result, git, snapshot
 from .files import MSG_ID, check
+from .governance import own_resources
 from .privacy import secret_check
 
 
 def verified(p, key, cfg):
-    check(p.code == p.doc.get("owner"), "Только владелец")
+    check(own_resources(p.doc,p.code), "Только владелец")
     check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID")
     row = p.db.execute(
         """

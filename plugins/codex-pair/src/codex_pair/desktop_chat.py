@@ -16,7 +16,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import changes, consent, maintenance
+from . import changes, consent, governance, maintenance
 from .agents import DESKTOP_CLIENTS
 from .files import check
 from .mcp_server import endpoint
@@ -38,7 +38,7 @@ CLIENTS = {"claude-desktop": "Claude Desktop", "gemini-desktop": "Gemini"}
 def preview(p, *, to=None, task=None):
     """The preview is kept in the native process. The client never sees the roster."""
     check(p.provider in DESKTOP_CLIENTS and p.agent and not p.paused(), CLOSED)
-    check(p.code in p.team and p.code != p.doc["owner"], CLOSED)
+    check(p.code in p.team and p.code not in governance.heads(p.doc), CLOSED)
     check(bool(task) != bool(to), "Выберите одно задание или одного участника.")
     plan = {
         "client": CLIENTS[p.provider],

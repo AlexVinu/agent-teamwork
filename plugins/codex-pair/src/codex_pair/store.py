@@ -13,7 +13,16 @@ from pathlib import Path
 
 import iroh
 
-from . import account, maintenance, permissions, quarantine, reassignment, roles, vault
+from . import (
+    account,
+    governance,
+    maintenance,
+    permissions,
+    quarantine,
+    reassignment,
+    roles,
+    vault,
+)
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import check_database, private, status_io, worker_lock
@@ -76,7 +85,7 @@ class Project:
     def ensure_active(self):
         check(not self.get("moved"), "Профиль перенесён. Для отмены используйте возврат профиля")
 
-    async def create(self, name=None, backup=None, password=None, *, approved=None):
+    async def create(self, name=None, backup=None, password=None, *, approved=None, model=None):
         check(
             self.root.is_dir()
             and self.root != Path.home().resolve()
@@ -116,7 +125,9 @@ class Project:
                 "account": await self.identity(key.to_bytes()),
             }
             doc = None
-            if name:
+            if name and model is not None:
+                doc = governance.start(key,name,model)
+            elif name:
                 doc = sign(
                     key,
                     {
@@ -303,6 +314,8 @@ class Project:
             check(self.code in team, "Профиль отсутствует в составе")
             if self._verified_roster is not None:
                 previous = json.loads(self._verified_roster)
+                if doc != previous:
+                    governance.linked(previous,doc)
                 check(doc == previous or doc["revision"] > previous["revision"],
                       "Конфликт версий состава")
             self._owner = doc["owner"]
@@ -445,7 +458,7 @@ class Project:
                 "UPDATE q SET status='cancelled' WHERE side='out' AND status IN ('queued','waiting') AND kind!='roster'"
             )
 
-    def adopt(self, doc, owner, *, invitation=None, imported=None, restored=False):
+    def adopt(self, doc, owner, *, invitation=None, imported=None, restored=False, publish=False):
         team = validate(doc, owner)
         check(self.code in team, "Вы не приглашены")
         with self.transaction():
@@ -458,9 +471,15 @@ class Project:
             if prev == doc:
                 return
             check(doc["revision"] > prev.get("revision", 0), "Устаревший состав")
-            roles.transition(prev.get("members",{}), team)
+            governance.linked(prev, doc)
+            check(not governance.unresolved(self,doc),governance.CONFLICT)
+            if governance.modern(doc):
+                self.save("settings_forks",{})
+                self.save("pending_settings",None)
+            if not governance.modern(doc):
+                roles.transition(prev.get("members",{}), team)
             for identity, member in team.items():
-                roles.verify(member, identity == owner, key=self.key)
+                roles.verify(member, identity == owner and not governance.modern(doc), key=self.key)
             check("suspended" not in prev or "suspended" in doc, "Отсутствует состояние карантина")
             self.save("roster", doc)
             self.db.execute("DELETE FROM roster_sync WHERE revision<?", (doc["revision"],))
@@ -479,17 +498,31 @@ class Project:
                                         [(key,) for key in imported["quarantine"]])
                     self.db.execute("INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'import')")
             quarantine.adopt(self, doc)
+            retained = set(team) - governance.removed_since(prev,doc) if prev else set(team)
+            if self.code not in retained:
+                # The local identity was removed, then re-invited while offline.
+                retained.clear()
+                self.save("accept_files",False)
+                policy={"types":[], "auto":[], "peers":[], "files":[], "directions":{}}
+                self.save("git",{"mode":"off"})
+                self.db.execute("UPDATE edits SET state='cancelled' WHERE state='pending'")
+            if governance.modern(doc) and "directions" not in policy:
+                # The roster cannot authorize traffic with newly joined peers.
+                policy["directions"] = {
+                    k:list(permissions.CODES) for k in prev.get("members",{})
+                    if k != self.code and k in retained
+                }
             if "directions" in policy:
                 mask = permissions.validate(policy["directions"], (set(team) | set(prev.get("members", {}))) - {self.code})
-                policy["directions"] = {key: row for key, row in mask.items() if key in team}
-            policy["fallback"] = [k for k in policy.get("fallback", []) if k in team]
+                policy["directions"] = {key: row for key, row in mask.items() if key in retained}
+            policy["fallback"] = [k for k in policy.get("fallback", []) if k in retained]
             for path, recipients in policy.get("file_peers", {}).items():
-                policy["file_peers"][path] = [k for k in recipients if k in team]
+                policy["file_peers"][path] = [k for k in recipients if k in retained]
             if policy.get("accept_from") is not None:
-                policy["accept_from"] = [k for k in policy["accept_from"] if k in team]
-            policy["auto"] = [k for k in policy["auto"] if k in team]
+                policy["accept_from"] = [k for k in policy["accept_from"] if k in retained]
+            policy["auto"] = [k for k in policy["auto"] if k in retained]
             if policy.get("peers") is not None:
-                policy["peers"] = [k for k in policy["peers"] if k in team]
+                policy["peers"] = [k for k in policy["peers"] if k in retained]
             self.db.execute(
                 "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'roster')"
             )
@@ -497,19 +530,21 @@ class Project:
             for (key,) in self.db.execute(
                 "SELECT DISTINCT peer FROM q WHERE status IN ('queued','waiting','received','running','delivered')"
             ).fetchall():
-                if key not in team:
+                if key not in retained:
                     self.db.execute(
                         "UPDATE q SET status='revoked' WHERE peer=? AND status IN ('queued','waiting','received','running','delivered')",
                         (key,),
                     )
             self.db.execute("UPDATE q SET status='interrupted' WHERE side='in' AND status='running'")
-            if self.code == owner and not restored:
+            if governance.modern(doc):
+                self.db.execute("DELETE FROM q WHERE kind='roster'")
+            if (self.code == governance.author(doc) or publish and governance.modern(doc)) and not restored:
                 self.db.execute("DELETE FROM q WHERE kind='roster'")
                 check(
                     len(encode(doc)) + 256 <= MAX_WIRE, "Состав превышает размер пакета"
                 )
                 for target in team:
-                    if target != owner:
+                    if target != self.code and (target not in doc.get("suspended",[]) or self.code in governance.heads(doc)):
                         self.insert(
                             target,
                             "out",
@@ -518,7 +553,7 @@ class Project:
 
     def edit(self, key, member):
         doc = self.doc
-        check(doc.get("owner") == self.code, "Только владелец меняет состав")
+        check(not governance.modern(doc) and doc.get("owner") == self.code, "Только владелец меняет состав")
         members = doc["members"]
         if member is None:
             del members[key]
@@ -528,14 +563,14 @@ class Project:
 
     def signed_roster(self, members, previous):
         doc = self.doc
-        check(self.code == doc.get("owner") and doc["revision"] == previous,
+        check(not governance.modern(doc) and self.code == doc.get("owner") and doc["revision"] == previous,
               "Проверьте состав команды")
         blocked = {k for (k,) in self.db.execute("SELECT peer FROM quarantine") if k in members}
         return sign(self.key, members, previous + 1,
                     suspended=blocked if blocked or "suspended" in doc else None)
 
     def paused(self):
-        return bool(self.get(quarantine.HOLD))
+        return bool(self.get(quarantine.HOLD) or self.get("withdrawn") or self.get("settings_forks"))
 
     def isolated(self, peer):
         return self.db.execute("SELECT 1 FROM quarantine WHERE peer=?", (peer,)).fetchone() is not None
@@ -549,7 +584,7 @@ class Project:
         with lock, self.db:
             self.db.execute("BEGIN IMMEDIATE")
             doc = self.doc
-            check(doc.get("owner") == self.code, "Только владелец")
+            check(not governance.modern(doc) and doc.get("owner") == self.code, "Только владелец")
             check(revision == doc["revision"] and peer in self.team and peer != self.code,
                   "Проверьте состав команды")
             check(type(enabled) is bool and self.isolated(peer) != enabled,
@@ -720,10 +755,10 @@ class Project:
         check(peer in self.team and not self.isolated(peer), "Обмен запрещён")
         if d["kind"] == "roster":
             check(
-                peer == self.doc["owner"] and MSG_ID.fullmatch(d["id"]),
+                (peer == self.doc["owner"] or governance.modern(d["roster"])) and MSG_ID.fullmatch(d["id"]),
                 "Только владелец",
             )
-            self.adopt(d["roster"], peer)
+            self.adopt(d["roster"], self.doc["owner"])
             return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")

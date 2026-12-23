@@ -93,6 +93,8 @@ def verify(package, key, current):
             "src/codex_pair/vault.py",
             "src/codex_pair/privacy.py",
             "src/codex_pair/roles.py",
+            "src/codex_pair/governance.py",
+            "src/codex_pair/settings.py",
             "src/codex_pair/member_editor.py",
             "src/codex_pair/presets.py",
             "src/codex_pair/maintenance.py",
