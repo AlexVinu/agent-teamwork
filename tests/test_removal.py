@@ -40,6 +40,15 @@ class Removal(unittest.IsolatedAsyncioTestCase):
     def remove(self, plan):
         api["remove"](self.base, plan, self.cli, Mock())
 
+    def test_removal_summary_matches_keep_choice_in_both_languages(self):
+        preserve = api["plan"](self.base)
+        purge = api["plan"](self.base, True)
+        self.assertIn("сохранятся",api["describe"](preserve))
+        self.assertIn("will be kept",api["describe"](preserve,english=True))
+        self.assertIn("удалены",api["describe"](purge))
+        self.assertIn("deletes local profiles",api["describe"](purge,english=True))
+        self.assertIn("Project source directories",api["describe"](purge,english=True))
+
     def test_keep_by_default(self):
         self.remove(api["plan"](self.base))
         self.assertTrue(self.project.config.is_file())

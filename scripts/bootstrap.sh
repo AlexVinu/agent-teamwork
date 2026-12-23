@@ -14,10 +14,14 @@ case "$(uname -s)-$(uname -m)" in
 esac
 usable() {
   "$1" -IB -c 'import ensurepip,sqlite3,ssl,sys,venv
+if sys.argv[2] in ("wizard", "graphical"):
+    import tkinter
+    tkinter.Tcl()
 assert sys.implementation.name=="cpython" and (3,int(sys.argv[1]))<=sys.version_info[:2]<=(3,14)
 assert getattr(sys,"_is_gil_enabled",lambda:True)() and sys.maxsize>2**32
-assert ensurepip.version()' "$minimum" >/dev/null 2>&1
+assert ensurepip.version()' "$minimum" "$mode" >/dev/null 2>&1
 }
+mode="$*"
 dest="$base/cpython-3.13.18-$target"
 if usable "$dest/bin/python3"; then
   exec "$dest/bin/python3" -IB "$here/install.py" "$@"

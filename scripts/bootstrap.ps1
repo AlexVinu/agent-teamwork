@@ -1,4 +1,4 @@
-param([ValidateSet('runtime','wizard','remove')][string]$Mode = 'wizard')
+param([ValidateSet('runtime','wizard','graphical','remove')][string]$Mode = 'wizard')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $base = Join-Path $env:USERPROFILE '.local\share\codex-teamwork'
@@ -6,6 +6,9 @@ $dest = Join-Path $base 'cpython-3.13.18-x86_64-pc-windows-msvc'
 $python = Join-Path $dest 'python.exe'
 $installer = Join-Path $PSScriptRoot 'install.py'
 $probe = 'import sys,sqlite3,venv,ssl,ensurepip; assert (3,13)<=sys.version_info[:2]<=(3,14) and sys.maxsize>2**32 and sys._is_gil_enabled() and ensurepip.version()'
+if ($Mode -in @('wizard','graphical')) {
+    $probe += '; import tkinter; tkinter.Tcl()'
+}
 if (-not (Test-Path -LiteralPath $python)) {
     if ($env:TEAMWORK_PRIVATE_PYTHON -ne '1') {
         foreach ($cli in @('py.exe','python.exe')) {

@@ -58,8 +58,6 @@ EXPECTED = {
     "Install.cmd",
     "Teamwork.cmd",
     "pair.cmd",
-    "scripts/wizard.py",
-    "scripts/setup.html",
     "scripts/intel.py",
     PLUGIN + "src/codex_pair/native.py",
     ".gitignore",

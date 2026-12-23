@@ -2,11 +2,7 @@ import json
 import runpy
 import subprocess
 import tempfile
-import threading
-import time
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -14,67 +10,58 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Install(unittest.TestCase):
-    def test_wizard(self):
-        wizard = runpy.run_path(str(ROOT / "scripts/wizard.py"))
-        opened = threading.Event()
-        install = Mock()
-        with (
-            patch(
-                "webbrowser.open", side_effect=lambda url: opened.set() or True
-            ) as browser,
-            patch("subprocess.run") as run,
-        ):
-            worker = threading.Thread(
-                target=wizard["launch"],
-                args=(
-                    install,
-                    lambda: None,
-                    lambda: {"codex": True},
-                    "python",
-                    Path("main.py"),
-                    False,
+    def test_setup_commands_are_native(self):
+        app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
+        main = app["main"]
+        for mode, bundled in (("wizard", True), ("wizard", False), ("graphical", True)):
+            gui = Mock()
+            with (
+                self.subTest(mode=mode, bundled=bundled),
+                patch.dict(
+                    main.__globals__,
+                    {"preflight": Mock(), "bundled": bundled, "intel": True},
                 ),
-                daemon=True,
+                patch("sys.argv", ["install", mode]),
+                patch("os.umask"),
+                patch("runpy.run_path", return_value={"launch": gui}) as load,
+                patch("webbrowser.open", side_effect=AssertionError),
+                patch("socket.socket.bind", side_effect=AssertionError),
+            ):
+                main()
+            self.assertEqual(Path(load.call_args.args[0]).name, "graphical.py")
+            gui.assert_called_once()
+            self.assertEqual(
+                gui.call_args.kwargs, {"bundled": bundled, "intel": not bundled}
             )
-            worker.start()
-            self.assertTrue(opened.wait(5))
-            origin, token = browser.call_args.args[0].split("/#")
+            self.assertTrue(gui.call_args.args[0].keywords["graphical"])
+            self.assertIs(gui.call_args.args[3], app["removal_plan"])
 
-            def post(path, auth=token, site=origin):
-                req = urllib.request.Request(
-                    origin + path,
-                    b'{"clients":["codex"],"shortcut":true}',
-                    headers={"Origin": site, "Authorization": auth},
-                )
-                with urllib.request.urlopen(req, timeout=3) as reply:
-                    return json.load(reply)["phase"]
-
-            with urllib.request.urlopen(origin, timeout=3) as response:
-                html = response.read()
-                self.assertIn(b"Agent Teamwork", html)
-                self.assertNotIn(token.encode(), html)
-            for args in [
-                ("/start", "bad"),
-                ("/start", token, "https://example.org"),
-                ("/open",),
-            ]:
-                with self.assertRaises(urllib.error.HTTPError) as caught:
-                    post(*args)
-                self.assertIn(caught.exception.code, (403, 409))
-                caught.exception.close()
-            self.assertEqual(post("/scan"), "ready")
-            install.assert_not_called()
-            post("/start")
-            for _ in range(20):
-                if post("/status") == "done":
-                    break
-                time.sleep(0.05)
-            self.assertEqual(post("/open"), "opening")
-            worker.join(5)
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(install.call_args.args[0], ["codex"])
-            self.assertTrue(install.call_args.kwargs["create_shortcut"])
-            self.assertEqual(run.call_args.args[0][-1], "desktop")
+    def test_native_source_interpreters_and_shortcut_upgrade(self):
+        gui = runpy.run_path(str(ROOT / "scripts/graphical.py"))
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+        ):
+            home = Path(tmp)
+            base = home / ".local/share/codex-teamwork"
+            (base / "venv").mkdir(parents=True)
+            self.assertEqual(
+                gui["interpreter"](base, "Windows"), base / "venv/Scripts/pythonw.exe"
+            )
+            self.assertEqual(
+                gui["interpreter"](base, "Linux"), base / "venv/bin/python"
+            )
+            gui["shortcut"](base, "Darwin")
+            launcher = home / "Applications/Agent Teamwork.app/Contents/MacOS/Teamwork"
+            self.assertIn("exec ./pair desktop", launcher.read_text())
+            (base / "runtime").mkdir()
+            gui["shortcut"](base, "Darwin")
+            self.assertEqual(
+                gui["interpreter"](base, "Windows"), base / "runtime/pythonw.exe"
+            )
+            with patch("platform.system", return_value="Darwin"):
+                gui["remove_shortcuts"](base)
+            self.assertFalse(launcher.exists())
 
     def test_discovery_without_path(self):
         from codex_pair.discovery import find_client

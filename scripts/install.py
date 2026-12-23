@@ -217,14 +217,15 @@ def restore_bundle(progress):
             raise
 
 
-def install_packages(progress, tools=False):
+def install_packages(progress, tools=False, *, graphical=False):
     env_dir = base / "venv"
     if env_dir.is_symlink() or getattr(env_dir, "is_junction", lambda: False)():
         raise ValueError("Каталог venv не может быть ссылкой")
     if env_dir.exists():
         try:
+            probe = ["-c", "import pip, tkinter; tkinter.Tcl()"] if graphical else ["-m","pip","--version"]
             subprocess.run(
-                [python, "-IB", "-m", "pip", "--version"],
+                [python, "-IB", *probe],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
             )
         except (OSError, subprocess.CalledProcessError):
@@ -343,7 +344,10 @@ def install_locked(paths, progress, create_shortcut, registered, tools, graphica
     if bundled:
         restore_bundle(progress)
     else:
-        install_packages(progress, tools)
+        install_packages(progress, tools, graphical=graphical)
+        if graphical:
+            subprocess.run([python, "-IB","-c","import tkinter; tkinter.Tcl()"],
+                           creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),check=True,timeout=20)
     progress("Установка панели")
     # Replace managed modules as a unit so obsolete Python files cannot shadow
     # their replacements. Keep the existing per-client launcher configuration.
@@ -391,12 +395,12 @@ def install_locked(paths, progress, create_shortcut, registered, tools, graphica
     progress("Готово. Перезапустите выбранные клиенты.")
 
 
-def removal_plan(purge):
+def removal_plan(purge, *, english=False):
     from functools import partial
 
     api = runpy.run_path(str(root / "scripts/removal.py"))
     preview = api["plan"](base, purge)
-    return preview, api["describe"](preview), partial(api["remove"], base, find_client=find_client)
+    return preview, api["describe"](preview,english=english), partial(api["remove"], base, find_client=find_client)
 
 
 def main():
@@ -406,29 +410,18 @@ def main():
                 stream.reconfigure(encoding="utf-8")
     os.umask(0o077)
     args = sys.argv[1:] or ["codex"]
-    if args == ["graphical"]:
-        if not bundled:
-            raise ValueError("Для графической установки нужен полный комплект")
+    if args in (["graphical"], ["wizard"]):
         from functools import partial
+        preflight()
         gui = runpy.run_path(str(root / "scripts/graphical.py"))
-        gui["launch"](partial(install, graphical=True), scan, base, removal_plan)
+        gui["launch"](partial(install, graphical=True), scan, base, removal_plan,
+                      bundled=bundled, intel=intel and not bundled)
     elif args in (["remove"], ["remove", "--purge"]):
         preview, summary, execute = removal_plan("--purge" in args)
         print(summary)
         if not sys.stdin.isatty() or input("Для подтверждения введите REMOVE: ") != "REMOVE":
             raise ValueError("Удаление отменено")
         execute(preview)
-    elif args == ["wizard"]:
-        wizard = runpy.run_path(str(root / "scripts/wizard.py"))
-        wizard["launch"](
-            install,
-            preflight,
-            scan,
-            python,
-            plugin / "main.py",
-            intel and not bundled,
-            bundled,
-        )
     else:
         tools = "--install-tools" in args
         args = [arg for arg in args if arg != "--install-tools"]

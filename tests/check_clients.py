@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -41,6 +42,13 @@ class Diagnostics:
             "hook_response",
         }
         labels = [event.get("type"), event.get("subtype")]
+        if (
+            labels[0] == "system"
+            and isinstance(labels[1], str)
+            and re.fullmatch("[a-z_]{1,40}", labels[1])
+        ):
+            # Only the SDK's short system event name. Never log the payload.
+            allowed.add(labels[1])
         print(
             "Claude startup",
             [name if name in allowed else "other" for name in labels],

@@ -142,7 +142,19 @@ def plan(base, purge=False):
     }
 
 
-def describe(preview):
+def describe(preview, *, english=False):
+    if english:
+        clients = ", ".join(preview["clients"]) or "none"
+        data = (
+            "This deletes local profiles, system credentials, settings, history and queues. "
+            "Recovery requires an encrypted backup."
+            if preview["purge"]
+            else "Profiles, system credentials, history and queues will be kept."
+        )
+        return (
+            f"Remove Agent Teamwork and its private Python installation? Clients to disconnect · {clients}\n\n"
+            + data + "\nProject source directories will be preserved."
+        )
     clients = ", ".join(preview["clients"]) or "нет"
     data = (
         "Будут удалены локальные профили, их системные ключи, настройки, история и очередь. "

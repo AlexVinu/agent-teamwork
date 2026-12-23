@@ -141,6 +141,13 @@ def exercise(window):
             return
         start = next(w for w in controls if w.cget("text") == "Установить")
         if not completed:
+            languages = next(w for w in widgets(window) if w.winfo_class() == "TCombobox")
+            languages.current(1)
+            languages.event_generate("<<ComboboxSelected>>")
+            assert window.title()=="Agent Teamwork · Setup" and start.cget("text")=="Install"
+            languages.current(0)
+            languages.event_generate("<<ComboboxSelected>>")
+            assert start.cget("text")=="Установить"
             # Keep CI isolated from the real user menu.
             next(
                 w
@@ -184,6 +191,10 @@ with (
 ):
     graphical.launch(
         install, lambda: {"codex": False, "claude": True, "gemini": False}, Path(home)
+    )
+    graphical.launch(
+        install, lambda: {"codex": False, "claude": True, "gemini": False}, Path(home),
+        bundled=False, intel=True,
     )
     with patch.object(desktop.Workspace, "call", demo), patch.object(Path, "home", return_value=Path(home)):
         desktop.launch()
