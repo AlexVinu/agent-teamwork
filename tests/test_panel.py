@@ -437,6 +437,14 @@ class PanelTests(unittest.TestCase):
                 self.assertFalse(request("stop", agent=other)["running"])
                 self.assertTrue(request("status", agent=first)["running"])
                 request("start", agent=other, count=0, network="local")
+                key = waiting["public_id"]
+                paused = request("quarantine", agent=first, key=key, enabled=True,
+                                 revision=result["revision"])
+                self.assertEqual(paused["roster_delivery"][key], "delivered")
+                self.assertTrue(request("status", agent=other)["paused"])
+                request("quarantine", agent=first, key=key, enabled=False,
+                        revision=paused["revision"])
+                self.assertFalse(request("status", agent=other)["paused"])
                 self.assertTrue(request("stop_all")["stopped"])
                 for key in (first, other):
                     self.assertFalse(request("status", agent=key)["running"])
@@ -507,6 +515,13 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("Ретранслятор", card(state, "b"))
         state["isolated"]=["b"]
         self.assertNotIn("yes.txt", card(state,"b"))
+        state["roster_delivery"] = {"b": "queued"}
+        self.assertIn("пока не подтверждена", card(state,"b"))
+        state["roster_delivery"]["b"] = "delivered"
+        self.assertIn("Остановка подтверждена", card(state,"b"))
+        state["paused"] = True
+        self.assertIn("приостановил", card(state,"b"))
+        state["paused"] = False
         self.assertEqual(next(iter(directory(state,"Карантин")))[1][2], "worker")
 
     def test_hierarchy_search_keeps_orphaned_matches(self):

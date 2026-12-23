@@ -15,6 +15,8 @@ EXPECTED = {
     "tests/codex_loopback.py",
     "tests/provider_loopback.py",
     "tests/test_interactions.py",
+    PLUGIN + "src/codex_pair/quarantine.py",
+    "tests/test_quarantine.py",
     "tests/test_model_cli.py",
     "tests/check_clients.py",
     PLUGIN + "src/codex_pair/consent.py",

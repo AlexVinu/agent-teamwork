@@ -93,6 +93,9 @@ def device_key(base):
             db.execute(
                 "CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY,salt BLOB,key_ref TEXT)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS mcp_context(agent TEXT PRIMARY KEY, origin TEXT NOT NULL)"
+            )
             if "key_ref" not in {
                 row[1] for row in db.execute("PRAGMA table_info(device)")
             }:

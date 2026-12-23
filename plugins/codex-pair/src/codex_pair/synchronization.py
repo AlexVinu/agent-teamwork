@@ -3,12 +3,14 @@
 import hashlib
 import json
 
+from . import quarantine
 from .files import CODE, MAX_WIRE, check
 from .membership import encode, validate
 
 NEED = b"roster?"
 ROSTER = b"roster:"
 READY = b"ready:"
+HELD = b"held:"
 
 
 def digest(doc):
@@ -17,6 +19,8 @@ def digest(doc):
 
 def eligible(p, peer, purpose, *, sender):
     current = p.doc
+    check(not p.paused() or (not sender and purpose == "roster" and peer == current["owner"]),
+          quarantine.PAUSED)
     check(
         peer in current["members"] and peer != p.code and not p.isolated(peer),
         "Участник недоступен",
@@ -139,6 +143,14 @@ async def incoming(link, conn, peer):
     p = link.p
     stream = await conn.accept_bi()
     hello = decode(await stream.recv().read_to_end(512))
+    if hello.get("purpose") == "hold":
+        check(link.network_peer(peer), "Маршрут изменился")
+        quarantine.accept(p, peer, hello)
+        sender = stream.send()
+        await sender.write_all(HELD + digest(hello).encode())
+        await sender.finish()
+        await sender.stopped()
+        return "hold", None
     check(
         set(hello) == {"revision", "purpose", "digest"}
         and type(hello["revision"]) is int
@@ -153,6 +165,8 @@ async def incoming(link, conn, peer):
         "Нет доступа",
     )
     current = eligible(p, peer, purpose, sender=False)
+    if p.paused():
+        check(hello["revision"] > p.get(quarantine.HOLD), quarantine.PAUSED)
     if hello["revision"] > current["revision"]:
         await write(stream, NEED)
         stream = await conn.accept_bi()

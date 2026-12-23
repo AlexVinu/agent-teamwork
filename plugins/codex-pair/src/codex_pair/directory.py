@@ -5,6 +5,8 @@ from .language import tr
 
 def contact(state, key):
     peers = state["policy"].get("peers")
+    if state.get("paused"):
+        return tr("Карантин")
     if key == state["public_id"]:
         return tr("Мой профиль")
     if key in state["isolated"]:
@@ -71,7 +73,16 @@ def card(state, key):
             + " · "
             + tr("Конфликт состава" if sync["state"] == "conflict" else "Согласовано")
         )
-    if key == state["public_id"]:
+    delivery = state.get("roster_delivery", {}).get(key)
+    if key in state["isolated"] and delivery:
+        lines.append(
+            tr("Остановка подтверждена")
+            if delivery == "delivered"
+            else tr("Остановка пока не подтверждена")
+        )
+    if state.get("paused"):
+        lines.append(tr("Владелец приостановил обмен и выполнение задач"))
+    elif key == state["public_id"]:
         lines.append(tr("Для просмотра разрешений выберите другого участника."))
     elif (
         key in state["isolated"]

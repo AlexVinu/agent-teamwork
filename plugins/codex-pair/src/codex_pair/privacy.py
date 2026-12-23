@@ -15,30 +15,52 @@ CREDENTIAL = re.compile(
     r"|\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}"
     r"|\b(?:hf_|npm_|glpat-|pypi-|(?:sk|rk)_(?:live|test)_)[a-zA-Z0-9_-]{16,}"
     r"|\b[0-9]{6,12}:[a-zA-Z0-9_-]{32,}"
-    r"|(?i:\b(?:bearer|basic)\s+[^\s'\"]{8,}|[a-z][a-z0-9+.-]{0,20}://[^/\s:@]+:[^/\s@]+@"
+    r"|(?<![a-fA-F0-9])[a-fA-F0-9]{48}(?![a-fA-F0-9])"
+    r"|(?i:\b(?:bearer|basic)[\s+]+[^\s'\"]{8,}|[a-z][a-z0-9+.-]{0,20}://[^/\s:@]+:[^/\s@]+@"
     r"|teamwork://(?:invite|request)/|https?://(?:127\.0\.0\.1|localhost):\d+/#[-\w]{16,}"
     r"|(?<![a-z0-9])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret"
     r"|private[_-]?key|secret|password|passwd|authorization|auth[_-]?token|token)"
     r"""[\s"']{0,8}[:=]\s*["']?[^\s"'<>{},]{8,})"""
 )
-ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff"))
+ESCAPE = re.compile(r'\\(?:[uU]([a-fA-F0-9]{4})|x([a-fA-F0-9]{2})|([\\/"\x27]))')
+
+
+def _decode(match):
+    return match[3] or chr(int(match[1] or match[2], 16))
+
+
+def _forms(body):
+    """Scan raw and decoded forms. Never change the bytes sent to a recipient."""
+    current = body
+    for _ in range(4):
+        if not current.isascii():
+            current = "".join(
+                char
+                for char in unicodedata.normalize("NFKC", current)
+                if unicodedata.category(char) != "Cf"
+            )
+        yield current
+        if "%" not in current and "\\" not in current:
+            return
+        text = unquote(current) if "%" in current else current
+        text = ESCAPE.sub(_decode, text)
+        if current == text:
+            return
+        current = text
 
 
 def secret_check(body, *, key=None):
     check(isinstance(body, str), "Нужен текст")
-    text = unicodedata.normalize("NFKC", body).translate(ZERO_WIDTH)
-    if "%" in text:
-        text = unquote(text)
-    text = text.replace('\\"', '"')
-    check(not CREDENTIAL.search(text), "Возможный секрет")
-    if key is not None:
-        raw = key.to_bytes()
-        check(
-            raw.hex() not in text.lower()
-            and base64.b64encode(raw).decode().rstrip("=") not in text
-            and base64.urlsafe_b64encode(raw).decode().rstrip("=") not in text,
-            "Возможный секрет",
-        )
+    raw = key.to_bytes() if key is not None else None
+    for text in _forms(body):
+        check(not CREDENTIAL.search(text), "Возможный секрет")
+        if raw is not None:
+            check(
+                raw.hex() not in text.lower()
+                and base64.b64encode(raw).decode().rstrip("=") not in text
+                and base64.urlsafe_b64encode(raw).decode().rstrip("=") not in text,
+                "Возможный секрет",
+            )
 
 
 def safe_error(error):

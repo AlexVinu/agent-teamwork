@@ -166,6 +166,40 @@ def command(provider, port):
     return [executable]
 
 
+def public_inventory(plugin):
+    """Only recognize documented, bundled Claude Code components."""
+    known = {
+        "cc-plugin-" + name
+        for name in (
+            "sec-default",
+            "diff",
+            "plan",
+            "agents-md",
+            "plugin-authoring",
+            "telemetry",
+            "you-should-know",
+            "easel",
+        )
+    }
+    if not isinstance(plugin, dict) or plugin.get("name") not in known:
+        return "other"
+    name = plugin["name"]
+    path = plugin.get("path")
+    forms = (
+        "builtin",
+        "<builtin>",
+        "builtin:" + name,
+        "builtin://" + name,
+        name + "@builtin",
+        "",
+    )
+    return {
+        "name": name,
+        "path": path if path in forms else "absent" if path is None else "other",
+        "builtin": plugin.get("builtin") is True or plugin.get("source") == "builtin",
+    }
+
+
 async def claude(home, server, prompt, *, legacy=False):
     env = account.child_env()
     env.pop("CODEX_HOME", None)
@@ -202,8 +236,7 @@ async def claude(home, server, prompt, *, legacy=False):
             }
         )
         output = await cli_process.exchange(proc, payload)
-        # Report only the names of protocol fields and their sizes, never
-        # identifiers, user settings, prompt contents or response text.
+        # Report only field counts and known public built-in components.
         for event in model_cli.events(output):
             if event.get("type") == "system" and event.get("subtype") == "init":
                 print(
@@ -216,6 +249,11 @@ async def claude(home, server, prompt, *, legacy=False):
                         else "other"
                         for field in ("tools", "mcp_servers", "plugins", "skills")
                     },
+                    flush=True,
+                )
+                print(
+                    "Built-in inventory",
+                    [public_inventory(p) for p in event.get("plugins", [])],
                     flush=True,
                 )
         return model_cli.claude_result(output)

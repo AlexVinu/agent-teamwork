@@ -46,6 +46,7 @@ def digest(root, path):
 
 def export_plan(p, path):
     check(p.doc and p.code in p.team, "Сначала войдите в команду")
+    check(not p.paused(), "Владелец приостановил обмен и выполнение задач")
     check(not any(p.conflict(key) for key in p.team),"Сначала согласуйте состав команды")
     path = Path(path)
     target = path.resolve()

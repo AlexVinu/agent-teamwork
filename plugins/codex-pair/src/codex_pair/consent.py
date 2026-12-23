@@ -3,6 +3,7 @@
 import hashlib
 import json
 import secrets
+import sqlite3
 import time
 import unicodedata
 
@@ -10,11 +11,37 @@ from . import maintenance
 from .files import check
 from .language import tr
 from .membership import encode
+from .native import check_database
 from .tools import action
 
 WRITES = frozenset({"send", "delegate", "edit", "answer", "distribute"})
 EXPOSURE = "mcp-exposure-v1"
 TTL = 30 * 60
+
+
+def other_project(p, *, remember=False):
+    """Keep one opaque origin per local account, without sharing project data."""
+    if p.agent is None:
+        return False
+    path = p.agent.base / "agents.sqlite"
+    check_database(path)
+    origin = hashlib.sha256(p.code.encode()).hexdigest()
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=5)
+    try:
+        with db:
+            if remember:
+                # Once more than one project was observed, require consent in both.
+                db.execute(
+                    "INSERT INTO mcp_context VALUES(?,?) ON CONFLICT(agent) DO UPDATE "
+                    "SET origin='' WHERE mcp_context.origin != excluded.origin",
+                    (p.agent.id, origin),
+                )
+            entry = db.execute(
+                "SELECT origin FROM mcp_context WHERE agent=?", (p.agent.id,)
+            ).fetchone()
+            return entry is not None and entry[0] != origin
+    finally:
+        db.close()
 
 
 def remember(p, op, result):
@@ -54,6 +81,7 @@ def remember(p, op, result):
                 "trail": packet.get("trail", []),
             }
         if recent:
+            other_project(p, remember=True)
             p.save(
                 EXPOSURE,
                 {
@@ -63,11 +91,15 @@ def remember(p, op, result):
             )
 
 
-def requires_review(p, op, args):
+def requires_review(p, op, args, *, cross_project=False):
     if op not in WRITES:
         return False
     jobs = args["jobs"] if op == "distribute" else [args]
-    if op == "edit" or any(job.get("file") or job.get("source") for job in jobs):
+    if (
+        cross_project
+        or op == "edit"
+        or any(job.get("file") or job.get("source") for job in jobs)
+    ):
         return True
     exposure = p.get(EXPOSURE)
     if not exposure:
@@ -187,9 +219,12 @@ async def submit(p, op, args):
     """The MCP caller may request a decision. It cannot grant consent."""
     check(op in WRITES, "Неизвестный запрос")
     with p.transaction():
-        if not requires_review(p, op, args):
+        cross_project = other_project(p)
+        if not requires_review(p, op, args, cross_project=cross_project):
             return await action(p, op, args)
         origins = p.get(EXPOSURE, {"items": [], "overflow": False})
+        if cross_project:
+            origins["other_project"] = True
         plan, _ = await _dispatch(p, op, args, origins, preview=True)
         requests = pending(p)
         now = int(time.time())
@@ -259,6 +294,8 @@ def summary(plan):
     title = tr(
         "Запрос от модели. Проверьте получателей и каждое вложение. Содержимое недоверенное."
     )
+    if plan.get("origins", {}).get("other_project"):
+        title += "\n" + tr("Этот аккаунт также читал данные из другого проекта.")
     body = json.dumps(plan, ensure_ascii=False, indent=2)
     # Escape invisible formatting and direction overrides in user-supplied data.
     return (

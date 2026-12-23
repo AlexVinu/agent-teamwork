@@ -415,3 +415,41 @@ class Interactions(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(reopened.db.close)
             self.assertEqual(reopened.auto_usage()["used"], 1)
             self.assertFalse(reopened.policy_state()["outbox"])
+
+    async def test_untrusted_context_does_not_cross_projects_of_one_login(self):
+        second = self.root / "other-project"
+        second.mkdir()
+        isolated = Project(second, agent=self.writer.agent)
+        await isolated.create("lead")
+        self.addCleanup(isolated.db.close)
+        isolated.edit(
+            self.reader.code,
+            {"name": "helper", "role": "worker", "manager": isolated.code, "areas": []},
+        )
+        async with self.team():
+            (note,) = await self.call(
+                "owner", "send", to="writer", text="untrusted cross-project direction"
+            )
+            await self.deliver("owner", note)
+            await self.call("writer", "read", id=note["id"])
+            # New FastMCP session and a separate project using the same account.
+            async with Client(
+                create_server(second, "claude", isolated.agent.id)
+            ) as client:
+                result = await client.call_tool(
+                    "pair_delegate", {"to": "helper", "text": "please do this"}
+                )
+                held = json.loads(result.content[0].text)
+                self.assertEqual(held["status"], "needs_confirmation")
+                self.assertFalse(isolated.policy_state()["outbox"])
+                plan = await consent.decide(isolated, held["request"])
+                self.assertTrue(plan["origins"]["other_project"])
+                self.assertFalse(plan["origins"]["items"])
+                self.assertNotIn(note["id"], json.dumps(plan))
+                self.assertNotIn(str(self.writer.root), json.dumps(plan))
+                self.assertNotIn("cross-project direction", json.dumps(plan))
+                consent.dismiss(isolated, held["request"])
+            result = await self.call(
+                "reader", "send", to="writer", text="independent account"
+            )
+            self.assertEqual(result[0]["status"], "queued")

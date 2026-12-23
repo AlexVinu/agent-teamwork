@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-from . import maintenance
+from . import maintenance, quarantine
 from .files import check
 from .link import Link
 from .native import status_io
@@ -65,7 +65,9 @@ class LocalLink(Link):
         owner = self.hub.links.get(current["owner"])
         if owner is None or owner is self:
             return current
-        check(not owner.p.isolated(self.p.code), "Карантин")
+        if owner.p.isolated(self.p.code):
+            quarantine.accept(self.p, owner.p.code, quarantine.notice(owner.p, self.p.code))
+            raise ValueError(quarantine.PAUSED)
         latest = owner.p.doc
         if current != latest:
             self.p.adopt(latest, owner.p.code)
@@ -94,6 +96,12 @@ class LocalLink(Link):
             self.hub.links.get(peer) is dest and dest.p.code == peer, "Агент отключился"
         )
         sender = self.p.code
+        if self.p.isolated(peer):
+            check(self.pending_hold(peer, item), "Карантин")
+            quarantine.accept(dest.p, sender, quarantine.notice(self.p,peer))
+            dest.contacts.clear()
+            self.p.finish_delivery(peer,item,accepted=True)
+            return
         # An absent owner cannot resolve a fork. Keep the packet queued.
         current = self.synchronize()
         check(current == dest.synchronize(), "Сначала синхронизируйте состав")
@@ -190,6 +198,37 @@ class LocalHub:
     def running(self, key):
         task = self.tasks.get(key)
         return bool(task and not task.done())
+
+    def notify_quarantine(self, doc, notice):
+        """Stop other active profiles in this panel without waiting for a reconnect."""
+        if not self.loop:
+            return []
+        return asyncio.run_coroutine_threadsafe(self._notify_quarantine(doc, notice), self.loop).result()
+
+    async def _notify_quarantine(self, doc, notice):
+        owner = doc["owner"]
+        delivered = []
+        for key, link in tuple(self.links.items()):
+            if key == owner or key not in doc["members"]:
+                continue
+            p = link.p
+            try:
+                if p.doc.get("owner") != owner:
+                    continue
+                if key in doc.get("suspended", []):
+                    if not notice or key != notice["recipient"]:
+                        continue
+                    quarantine.accept(p, owner, notice)
+                    link.contacts.clear()
+                else:
+                    p.adopt(doc, owner)
+                    for peer in doc.get("suspended", []):
+                        link.contacts.pop(peer, None)
+                delivered.append(key)
+            except (ValueError, sqlite3.Error):
+                # The durable outbox still holds the update for this peer.
+                continue
+        return delivered
 
     async def _stop(self, key):
         task = self.tasks.pop(key, None)

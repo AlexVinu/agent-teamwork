@@ -22,12 +22,14 @@ def encode(doc):
     ).encode()
 
 
-def sign(key, members, revision):
+def sign(key, members, revision, *, suspended=None):
     body = {
         "owner": key.public().to_bytes().hex(),
         "members": members,
         "revision": revision,
     }
+    if suspended is not None:
+        body["suspended"] = sorted(suspended)
     return dict(**body, signature=key.sign(DOMAIN + encode(body)).to_bytes().hex())
 
 
@@ -38,7 +40,7 @@ def validate(doc, owner):
     body = dict(doc)
     signature = body.pop("signature")
     check(
-        set(body) == {"owner", "members", "revision"}
+        set(body) - {"suspended"} == {"owner", "members", "revision"}
         and type(doc["revision"]) is int
         and doc["revision"] > 0,
         "Неверный формат состава",
@@ -51,6 +53,13 @@ def validate(doc, owner):
         raise ValueError("Неверная подпись состава") from e
     team = doc["members"]
     check(owner in team, "Нет владельца")
+    suspended = doc.get("suspended", [])
+    check(
+        isinstance(suspended, list)
+        and all(isinstance(k,str) and k != owner and k in team for k in suspended)
+        and suspended == sorted(set(suspended)),
+        "Неверный список карантина",
+    )
     names = set()
     for key, m in team.items():
         check(

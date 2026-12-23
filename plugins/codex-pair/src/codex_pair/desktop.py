@@ -452,7 +452,7 @@ def launch():
         running = bool(state and state["running"])
         external = bool(state and state["worker"] and not running)
         connection.set(
-            route_label(state)
+            tr("Карантин") if state and state.get("paused") else route_label(state)
             if running
             else tr("Внешний процесс")
             if external
@@ -1092,7 +1092,7 @@ def launch():
             else tr("Возобновить обмен, включая старую очередь")
         )
         if messagebox.askyesno(
-            tr("Локальный карантин"),
+            tr("Карантин в проекте"),
             (
                 str(state["project"])
                 + "\n"
@@ -1102,9 +1102,10 @@ def launch():
                 + "\n"
                 + str(action)
                 + tr(
-                    "?\nСвязь панели для всего проекта на этом профиле остановится. Запустите её заново вручную."
+                    "?\nСвязь этого профиля остановится. Запустите её заново, чтобы передать решение участникам. На другом устройстве оно вступит в силу после получения."
                 )
             ),
+            default=messagebox.NO,
         ):
             request("quarantine", key=key, enabled=enabled, revision=state["revision"])
 

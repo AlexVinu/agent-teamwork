@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import iroh
-from codex_pair import account, changes
+from codex_pair import account, changes, invites
 from codex_pair.files import safe_name
 from codex_pair.privacy import safe_error, secret_check
 from codex_pair.store import Project
@@ -80,6 +80,13 @@ class Privacy(unittest.IsolatedAsyncioTestCase):
             "teamwork://invite/" + marker,
             "http://127.0.0.1:7777/#" + marker,
             "Basic " + marker,
+            "Bearer+" + marker,
+            "Bearer%2520" + marker,
+            r"\u0073k-" + marker,
+            r"sk\x2d" + marker,
+            r"teamwork:\/\/request\/" + marker,
+            "%2573k-%E2%81%A0" + marker,
+            "s\u202ek-" + marker,
         ):
             with self.assertRaises(ValueError):
                 secret_check(data)
@@ -90,12 +97,29 @@ class Privacy(unittest.IsolatedAsyncioTestCase):
                 self.p.send("task", data, to="peer")
         self.assertEqual(self.p.history(), [])
 
+    def test_detached_invitation_tokens_are_not_messages_or_diagnostics(self):
+        invitation = invites.issue(self.p, 1)
+        token = invitation.split("/")[-2]
+        self.assertEqual(len(token), 48)
+        for value in (token, token.upper(), json.dumps({"payload": token})):
+            with self.assertRaises(ValueError):
+                self.p.send("message", value, to="peer")
+            with self.assertRaises(ValueError):
+                account.prompt_for({"text": value})
+            self.assertNotIn(token.lower(), safe_error(ValueError(value)).lower())
+        self.assertFalse(self.p.history())
+        self.assertEqual(invites.link(self.p), invitation)
+        for value in (self.other, self.p.code, token[:32], "a" * 40, "b" * 64):
+            secret_check(value)
+
     async def test_exact_key_encodings_and_safe_public_id(self):
         raw = self.p.key.to_bytes()
         for value in (
             raw.hex().upper(),
             base64.b64encode(raw).decode(),
             base64.urlsafe_b64encode(raw).decode(),
+            r"\u" + f"{ord(raw.hex()[0]):04x}" + raw.hex()[1:],
+            raw.hex()[:24] + "\u2066" + raw.hex()[24:],
         ):
             with self.assertRaises(ValueError):
                 self.p.send("message", value, to="peer")

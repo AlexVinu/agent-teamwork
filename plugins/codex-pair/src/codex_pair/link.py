@@ -9,7 +9,7 @@ from contextlib import nullcontext
 
 import iroh
 
-from . import account, gemini, maintenance, synchronization
+from . import account, gemini, maintenance, quarantine, synchronization
 from .files import MAX_WIRE, check
 from .inference import LowMemory
 from .native import check_database, status_io, worker_lock
@@ -70,6 +70,7 @@ class Link:
             await self.p.verify()
 
     async def check_generation(self):
+        check(not self.left or not self.p.paused(), quarantine.PAUSED)
         if self.left and self.epoch is None:
             self.epoch = self.p.grant_epoch()
         if self.epoch is not None:
@@ -141,6 +142,9 @@ class Link:
                 check(self.network_peer(peer) and not self.p.isolated(peer), "Нет доступа")
                 await self.verify()
                 purpose, agreement = await synchronization.incoming(self, conn, peer)
+                if purpose == "hold":
+                    self.contacts.clear()
+                    return
                 stream = await conn.accept_bi()
                 raw = await stream.recv().read_to_end(MAX_WIRE)
                 if not self.network_peer(peer) or (raw == PING and not self.can_probe(peer)):
@@ -296,6 +300,9 @@ class Link:
             await asyncio.sleep(60)
 
     async def deliver(self, peer, item):
+        check(not self.p.paused(), quarantine.PAUSED)
+        if self.p.isolated(peer):
+            check(self.pending_hold(peer, item), "Карантин")
         if self.reconnecting:
             raise OSError("Восстановление связи")
         addresses = [] if self.network == "internet" else [address(self.routes[peer])]
@@ -331,6 +338,14 @@ class Link:
                                         (item,peer)).fetchone()
                 if not row:
                     return
+                if self.p.isolated(peer):
+                    check(row[0] == "roster" and self.network_peer(peer), "Карантин")
+                    packet = quarantine.notice(self.p, peer)
+                    ack = await synchronization.exchange(conn, synchronization.encode(packet))
+                    check(ack == synchronization.HELD + synchronization.digest(packet).encode(),
+                          "Ошибка подтверждения карантина")
+                    self.p.finish_delivery(peer, item, accepted=True)
+                    return
                 purpose = "roster" if row[0] == "roster" else "data"
                 agreement = await synchronization.outgoing(self, conn, peer, purpose)
                 await self.verify()
@@ -350,6 +365,12 @@ class Link:
                 self.p.finish_delivery(peer, item, accepted=ack == item.encode())
             finally:
                 conn.close(0, b"done")
+
+    def pending_hold(self, peer, item):
+        return self.p.db.execute(
+            "SELECT 1 FROM q WHERE id=? AND peer=? AND side='out' AND status='queued' AND kind='roster'",
+            (item,peer),
+        ).fetchone() is not None
 
     async def outgoing(self):
         backoff = {}
@@ -379,8 +400,12 @@ class Link:
         async with asyncio.TaskGroup() as group:
             while True:
                 pending = {k: t for k, t in pending.items() if not t.done()}
+                if self.p.paused():
+                    self.contacts.clear()
+                    await asyncio.sleep(.5)
+                    continue
                 rows = self.p.db.execute("""SELECT peer,id FROM q WHERE side='out' AND status='queued'
-                    AND peer NOT IN (SELECT peer FROM quarantine)
+                    AND (kind='roster' OR peer NOT IN (SELECT peer FROM quarantine))
                     ORDER BY kind='roster' DESC,rowid""")
                 for peer, key in rows:
                     if len(pending) >= 8:

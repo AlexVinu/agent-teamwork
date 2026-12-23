@@ -39,6 +39,8 @@ def status(p):
         "revision": p.doc.get("revision"),
         "policy": p.policy,
         "auto_usage": p.auto_usage(),
+        "paused": p.paused(),
+        "isolated": [key for key in p.team if p.isolated(key)],
         "accept_files": p.get("accept_files", False),
         "worker": p.worker_status(),
     }

@@ -75,7 +75,9 @@ class Team(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             other.send("message", "test", to="beta")
         self.assertEqual(other.send("message", "test", to="*")[0]["to"], "gamma")
-        a.quarantine(b.code, False, revision)
+        with self.assertRaises(ValueError):
+            a.quarantine(b.code, False, revision)
+        a.quarantine(b.code, False, a.doc["revision"])
         self.assertTrue(other.claim_task(task))
         self.assertIsNotNone(other.prepare_delivery(b.code, sent))
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import iroh
 
-from . import account, maintenance, reassignment, vault
+from . import account, maintenance, quarantine, reassignment, vault
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import check_database, private, status_io, worker_lock
@@ -142,6 +142,7 @@ class Project:
 
     def backup(self, password):
         check(self.doc, "Сначала войдите в команду")
+        check(not self.paused(), quarantine.PAUSED)
         payload = {
             "provider": self.provider, "account": self.profile["account"],
             "secret": self.key.to_bytes().hex(),
@@ -432,8 +433,7 @@ class Project:
     def adopt(self, doc, owner, *, invitation=None, imported=None, restored=False):
         team = validate(doc, owner)
         check(self.code in team, "Вы не приглашены")
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             prev = self.doc
             if invitation is not None:
                 from .invites import ACTIVE, link
@@ -443,6 +443,7 @@ class Project:
             if prev == doc:
                 return
             check(doc["revision"] > prev.get("revision", 0), "Устаревший состав")
+            check("suspended" not in prev or "suspended" in doc, "Отсутствует состояние карантина")
             self.save("roster", doc)
             self.db.execute("DELETE FROM roster_sync WHERE revision<?", (doc["revision"],))
             self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
@@ -459,6 +460,7 @@ class Project:
                     self.db.executemany("INSERT INTO quarantine VALUES(?)",
                                         [(key,) for key in imported["quarantine"]])
                     self.db.execute("INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'import')")
+            quarantine.adopt(self, doc)
             policy["fallback"] = [k for k in policy.get("fallback", []) if k in team]
             for path, recipients in policy.get("file_peers", {}).items():
                 policy["file_peers"][path] = [k for k in recipients if k in team]
@@ -501,7 +503,18 @@ class Project:
             del members[key]
         else:
             members[key] = member
-        self.adopt(sign(self.key, members, doc["revision"] + 1), self.code)
+        self.adopt(self.signed_roster(members, doc["revision"]), self.code)
+
+    def signed_roster(self, members, previous):
+        doc = self.doc
+        check(self.code == doc.get("owner") and doc["revision"] == previous,
+              "Проверьте состав команды")
+        blocked = {k for (k,) in self.db.execute("SELECT peer FROM quarantine") if k in members}
+        return sign(self.key, members, previous + 1,
+                    suspended=blocked if blocked or "suspended" in doc else None)
+
+    def paused(self):
+        return bool(self.get(quarantine.HOLD))
 
     def isolated(self, peer):
         return self.db.execute("SELECT 1 FROM quarantine WHERE peer=?", (peer,)).fetchone() is not None
@@ -520,10 +533,12 @@ class Project:
                   "Проверьте состав команды")
             check(type(enabled) is bool and self.isolated(peer) != enabled,
                   "Обновите состояние карантина")
+            blocked = {k for (k,) in self.db.execute("SELECT peer FROM quarantine") if k in self.team}
             if enabled:
-                self.db.execute("INSERT INTO quarantine VALUES(?)", (peer,))
+                blocked.add(peer)
             else:
-                self.db.execute("DELETE FROM quarantine WHERE peer=?", (peer,))
+                blocked.remove(peer)
+            self.adopt(sign(self.key, doc["members"], revision + 1, suspended=blocked), self.code)
             self.db.execute("INSERT INTO audit(ts,event,item) VALUES(?,?,?)",
                             (int(time.time()), "quarantine" if enabled else "resume",
                              hashlib.sha256(peer.encode()).hexdigest()[:16]))
@@ -540,7 +555,8 @@ class Project:
 
     def allowed(self, key):
         peers = self.policy.get("peers")
-        return not self.isolated(key) and not self.conflict(key) and (peers is None or key in peers)
+        return (not self.paused() and not self.isolated(key) and not self.conflict(key)
+                and (peers is None or key in peers))
 
     def authorize(self, sender, target, d):
         team = self.team
@@ -719,6 +735,7 @@ class Project:
         return info
 
     def choose(self, area, pool=None):
+        check(not self.paused(), quarantine.PAUSED)
         team = self.team
         peers = self.policy.get("peers")
         permitted = None if peers is None else set(peers)
@@ -868,7 +885,7 @@ class Project:
                 "SELECT data FROM q WHERE id=? AND status='queued' AND peer=? AND side='out'",
                 (item, peer),
             ).fetchone()
-            if not row or self.isolated(peer) or self.conflict(peer):
+            if not row or self.paused() or self.isolated(peer) or self.conflict(peer):
                 return None
             check(expected is None or self.doc == expected, "Состав изменился до отправки")
             data = json.loads(row[0])
@@ -889,7 +906,7 @@ class Project:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             pool = set(self.policy.get("fallback", [])).intersection(contacts) - {peer}
-            if not pool or self.isolated(peer):
+            if not pool or self.paused() or self.isolated(peer):
                 return 0
             rows = self.db.execute(
                 """

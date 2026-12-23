@@ -281,6 +281,8 @@ def publish(p, branch, sha, cfg):
 def integrate(p):
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
+        if p.paused():
+            return
         row = p.db.execute(
             """SELECT e.id,e.path,e.base,q.data FROM edits e JOIN q ON q.parent=e.id AND q.side='in' WHERE e.state='pending' AND q.peer NOT IN (SELECT peer FROM quarantine) LIMIT 1"""
         ).fetchone()

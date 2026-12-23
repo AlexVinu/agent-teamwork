@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
-from . import changes, consent, invites, maintenance, reassignment, review
+from . import changes, consent, invites, maintenance, quarantine, reassignment, review
 from .agents import PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
@@ -145,6 +145,16 @@ class Panel:
                 check(p.doc.get("owner") == p.code, "Только владелец")
                 self.stop(root)
                 p.quarantine(d["key"], d["enabled"], d["revision"])
+                if self.hub:
+                    with p.transaction():
+                        doc = p.doc
+                        notice = quarantine.notice(p,d["key"]) if d["enabled"] else None
+                        queued = dict(p.db.execute(
+                            "SELECT peer,id FROM q WHERE kind='roster' AND side='out' AND status='queued'"
+                        ))
+                    for target in self.hub.notify_quarantine(doc, notice):
+                        if target in queued:
+                            p.finish_delivery(target, queued[target], accepted=True)
             elif op == "preview_join":
                 doc = json.loads(d["invite"])
                 warning = join_notice(doc, d["owner"], p.code)
@@ -307,9 +317,11 @@ class Panel:
                 **status(p),
                 "folders": self.folders(),
                 "policy_state": p.policy_state(),
+                "roster_delivery": dict(p.db.execute(
+                    "SELECT peer,status FROM q WHERE kind='roster' AND side='out'"
+                )),
                 "approvals": consent.pending(p),
                 "running": self.running(root),
-                "isolated": [key for key in p.team if p.isolated(key)],
                 "history": p.history(),
                 "current_tasks": p.current_tasks(),
                 "active_tasks": {

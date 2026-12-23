@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .files import check
-from .membership import encode, sign
+from .membership import encode
 
 PREFIX = "teamwork://invite/"
 REPLY = "teamwork://request/"
@@ -140,7 +140,7 @@ def approve(p, invitation, reply, key, name, revision):
         raise ValueError("Заявка не подходит к приглашению") from exc
     members = p.team
     members[key] = {"role": "worker", "manager": p.code, "name": name, "areas": []}
-    p.adopt(sign(p.key, members, revision + 1), p.code, invitation=invitation)
+    p.adopt(p.signed_roster(members, revision), p.code, invitation=invitation)
 
 
 def qr_png(value):
