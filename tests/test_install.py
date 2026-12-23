@@ -1,4 +1,5 @@
 import json
+import os
 import runpy
 import subprocess
 import tempfile
@@ -184,6 +185,50 @@ class Install(unittest.TestCase):
             manifest.write_text('[package]\nname = "iroh-ffi"\nversion = "0.1.0"\n')
             with self.assertRaises(ValueError):
                 app["install_iroh_metadata"](root, root)
+
+    def test_guest_kit_excludes_installer_documents_and_local_data(self):
+        pack = runpy.run_path(str(ROOT / "scripts/bundle.py"))["stage_guest"]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            required = [
+                "plugins/codex-pair/main.py",
+                "plugins/codex-pair/src/codex_pair/device_check.py",
+                "scripts/Guest.command",
+                "LICENSE",
+                "requirements.txt",
+                "runtime/executable",
+            ]
+            for name in [
+                *required,
+                "profile.json",
+                "scripts/install.py",
+                "ROADMAP.md",
+                "plugins/codex-pair/.mcp.json",
+                "plugins/codex-pair/src/codex_pair/data.sqlite",
+                "plugins/codex-pair/skills/pair/SKILL.md",
+            ]:
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+            destination = Path(tmp) / "target"
+            pack(source, destination)
+            self.assertEqual(
+                {
+                    f.relative_to(destination).as_posix()
+                    for f in destination.rglob("*")
+                    if f.is_file()
+                },
+                {name.removeprefix("scripts/") for name in required},
+            )
+            self.assertEqual(
+                (destination / "Guest.command").read_text(), "scripts/Guest.command"
+            )
+            if os.name != "nt":
+                launcher = source / "scripts/Guest.command"
+                launcher.unlink()
+                launcher.symlink_to(source / "profile.json")
+                with self.assertRaises(ValueError):
+                    pack(source, Path(tmp) / "second")
 
     def test_offline_macos_requires_self_contained_native_libraries(self):
         check = runpy.run_path(str(ROOT / "scripts/bundle.py"))["check_macos_load_paths"]

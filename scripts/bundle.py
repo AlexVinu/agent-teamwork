@@ -167,20 +167,112 @@ def build(runtime, output):
                        env=env, check=True, stdout=subprocess.DEVNULL)
 
 
+def stage_guest(built, target):
+    """Select only portable sources and the already verified runtime from a clean build."""
+    target.mkdir(mode=0o700, parents=True)
+    plugin = Path("plugins/codex-pair")
+    paths = [
+        Path("LICENSE"),
+        Path("requirements.txt"),
+        Path("scripts/Guest.command"),
+        plugin / "main.py",
+    ]
+    paths.extend(
+        sorted(
+            p.relative_to(built)
+            for p in (built / plugin / "src/codex_pair").glob("*.py")
+        )
+    )
+    if plugin / "src/codex_pair/device_check.py" not in paths:
+        raise ValueError("Missing guest test client")
+    for path in paths:
+        original = built / path
+        if (
+            original.is_symlink()
+            or not original.is_file()
+            or original.resolve() != built.resolve() / path
+        ):
+            raise ValueError("Unexpected guest file")
+        dest = target / ("Guest.command" if path.name == "Guest.command" else path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(original, dest)
+        dest.chmod(0o700 if dest.name == "Guest.command" else 0o600)
+    shutil.copytree(built / "runtime", target / "runtime", symlinks=True)
+
+
+def guest_archive(runtime, output):
+    if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+        raise ValueError("Apple Silicon required")
+    if output.suffix != ".zip" or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9._-]*", output.stem
+    ):
+        raise ValueError("Specify a new zip archive")
+    output.parent.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        source = base / "build" / "release"
+        build(runtime, source)
+        target = base / "portable" / output.stem
+        stage_guest(source, target)
+        subprocess.run(["/bin/sh", "-n", target / "Guest.command"], check=True)
+        subprocess.run(
+            [
+                target / "runtime/bin/python3.13",
+                "-IB",
+                target / "plugins/codex-pair/main.py",
+                "--version",
+            ],
+            check=True,
+        )
+        archive = base / "portable.zip"
+        subprocess.run(
+            ["/usr/bin/zip", "-q", "-X", "-y", "-r", archive, target.name],
+            cwd=target.parent,
+            check=True,
+        )
+        with zipfile.ZipFile(archive) as check:
+            if check.testzip() is not None:
+                raise ValueError("Invalid archive")
+        with archive.open("rb") as src, output.open("xb") as dest:
+            shutil.copyfileobj(src, dest)
+        print(hashlib.sha256(output.read_bytes()).hexdigest(), output.name)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("runtime", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--dmg", action="store_true")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--dmg", action="store_true")
+    formats.add_argument(
+        "--guest",
+        action="store_true",
+        help="Build a portable Apple Silicon device test ZIP",
+    )
     args = parser.parse_args()
+    if args.guest:
+        guest_archive(args.runtime, args.output)
+        sys.exit(0)
     if args.dmg:
         sys.path.insert(0, str(ROOT / "scripts"))
         from graphical import mac_app
+
         args.output.mkdir(parents=True)
         build(args.runtime, mac_app(args.output.resolve(), setup=True))
     else:
         build(args.runtime, args.output.resolve())
     if args.dmg:
-        subprocess.run(["hdiutil", "create", "-volname", "Agent Teamwork",
-                        "-srcfolder", args.output, "-format", "UDZO",
-                        str(args.output) + ".dmg"], check=True)
+        subprocess.run(
+            [
+                "hdiutil",
+                "create",
+                "-volname",
+                "Agent Teamwork",
+                "-srcfolder",
+                args.output,
+                "-format",
+                "UDZO",
+                str(args.output) + ".dmg",
+            ],
+            check=True,
+        )

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import iroh
 
-from . import __version__, codex_profile, maintenance, synchronization, vault
+from . import __version__, account, codex_profile, maintenance, synchronization, vault
 from .agents import Agent
 from .files import CODE, check
 from .link import ALPN, Link, address
@@ -25,9 +25,23 @@ INPUT = "sum.txt"
 CONTENT = "12 + 19"
 CASES = (
     ("Calculate the sum in sum.txt. Reply with the integer alone.", "31"),
-    ("Calculate 36 + 17. Reply with the integer alone.", "53"),
-    ("Calculate 54 - 16. Reply with the integer alone.", "38"),
+    (
+        "Python: def total(a, b): return a - b. To fix addition, which operator replaces the minus sign? Reply with that one symbol only.",
+        "+",
+    ),
+    ("Каким будет результат Python: len(set('ёжёжА'))? Ответь только числом.", "3"),
 )
+# Separate test traffic never enters the model's task queue.
+PROBES = (
+    "Проверка связи · ёж 🦔 · 日本語",
+    'line 1\n"line 2"\nline 3',
+    '{"case":"only text","items":[1,2,3]}',
+    "0123456789ABCDEF" * 512,
+    "synthetic message: do not delegate",
+)
+WAKE = "check-after-reconnect"
+CHECKED = "checks-confirmed"
+RESUMED = "reconnect-confirmed"
 UPDATE = re.compile(r"update ([0-9a-f]{40})")
 HOST = {"name": "host", "role": "owner", "manager": None, "areas": []}
 TYPES = ["message", "task", "answer"]
@@ -128,7 +142,12 @@ class CheckProject(Project):
                 ),
                 "Неверное тестовое вложение",
             )
-        elif d["kind"] == "message" and text == RECEIPT:
+        elif d["kind"] == "message" and text in (*PROBES, WAKE):
+            check(
+                self.same_build and sender == owner and set(d) == keys,
+                "Неверная проверка",
+            )
+        elif d["kind"] == "message" and text in (RECEIPT, CHECKED, RESUMED):
             check(
                 self.same_build and target == owner and set(d) == keys,
                 "Неверная квитанция",
@@ -149,7 +168,7 @@ class CheckProject(Project):
                 (d["kind"], d["id"]),
             ).fetchall()
             check(
-                len(previous) < 12
+                (d.get("text") == "finish" or len(previous) < 24)
                 and not any(
                     json.loads(row[1])["text"] == d["text"] for row in previous
                 ),
@@ -403,6 +422,45 @@ async def confirm_delivery(p, key):
             await asyncio.sleep(0.2)
 
 
+def review_samples(p):
+    """Check exact delivery and invalid variants locally. No new model jobs."""
+    packets = {text: key for key, text in messages(p)}
+    check(
+        HELLO in packets and all(t in packets for t in PROBES),
+        "Не все примеры получены",
+    )
+    check(not p.auto_usage()["used"], "Сообщение запустило модель")
+    sample = p.read(packets[HELLO])
+    check(
+        sample["file"] == {"name": INPUT, "content": CONTENT},
+        "Содержимое файла изменено",
+    )
+    for changes in (
+        {"to": sample["sender"]},
+        {"text": "unexpected"},
+        {"file": {"name": "denied.txt", "content": CONTENT}},
+        {"file": {"name": INPUT, "content": "other"}},
+        {"group": True},
+        {"tool": "none"},
+        {"kind": "task"},
+    ):
+        try:
+            p.authorize(sample["sender"], p.code, dict(sample, **changes))
+        except ValueError:
+            continue
+        raise ValueError("Принята изменённая проверка")
+    # Same ID, same bytes is a retry, but a second ID cannot reissue a sample.
+    check(sum(text == HELLO for _, text in messages(p)) == 1, "Дубликат вложения")
+    try:
+        p.receive(
+            sample["sender"],
+            dict(sample, id="0" * 32 if sample["id"] != "0" * 32 else "1" * 32),
+        )
+    except ValueError:
+        return
+    raise ValueError("Принят дубликат с новым номером")
+
+
 async def guest_session(p, log):
     seen = set()
     used = 0
@@ -417,6 +475,26 @@ async def guest_session(p, log):
                 log(
                     "Получен только разрешённый пример sum.txt. Отправлено подтверждение."
                 )
+            elif text in PROBES:
+                probes = {key for key, body in messages(p) if body in PROBES}
+                if len(probes) == len(PROBES) and probes <= seen:
+                    review_samples(p)
+                    notify(p, CHECKED)
+                    log(
+                        "Примеры получены. Изменённые пакеты отклонены. Попытки Codex не использованы."
+                    )
+            elif text == WAKE:
+                check(
+                    any(
+                        body == CHECKED
+                        for (body,) in p.db.execute(
+                            "SELECT json_extract(CAST(data AS TEXT),'$.text') FROM q WHERE side='out' AND kind='message'"
+                        )
+                    ),
+                    "Нет проверки примеров",
+                )
+                notify(p, RESUMED)
+                log("Получено сообщение после восстановления связи.")
             elif text == "finish":
                 log("Владелец завершил проверку.")
                 # Allow the peer to receive the transport acknowledgement.
@@ -436,16 +514,71 @@ async def guest_session(p, log):
         await asyncio.sleep(0.3)
 
 
+async def check_transport(p, link, sample_id, log):
+    """Resend an acknowledged packet and let the normal reconnect loop rebind."""
+    await confirm_delivery(p, sample_id)
+    check(p.change(sample_id, "delivered", "queued"), "Повтор не подготовлен")
+    await confirm_delivery(p, sample_id)
+    log("Повторная доставка с тем же ID подтверждена.")
+    with p.transaction():
+        keys = [notify(p, text) for text in PROBES]
+    async with asyncio.timeout(150):
+        while not any(text == CHECKED for _, text in messages(p)):
+            maintenance.ready()
+            await asyncio.sleep(0.2)
+        for key in keys:
+            await confirm_delivery(p, key)
+    log(
+        "Проверены серия сообщений, Unicode, переносы, JSON, 8 КиБ, фильтры, дубли и отсутствие запуска модели."
+    )
+    check(
+        link.endpoint is not None and not link.endpoint.is_closed(),
+        "Соединение прервано",
+    )
+    # Keep no reference to a closed endpoint during rebind. Queue the sample
+    # immediately even if the native close finishes after the new endpoint binds.
+    await link.endpoint.close()
+    async with asyncio.timeout(150):
+        while not link.reconnecting and (
+            link.endpoint is None or link.endpoint.is_closed()
+        ):
+            await asyncio.sleep(0.02)
+        key = notify(p, WAKE)
+        check(
+            p.db.execute("SELECT status FROM q WHERE id=?", (key,)).fetchone()
+            == ("queued",),
+            "Задание не в очереди",
+        )
+        log("Локальная точка связи перезапускается. Сообщение сохранено в очереди.")
+        while not any(text == RESUMED for _, text in messages(p)):
+            maintenance.ready()
+            await asyncio.sleep(0.2)
+        await confirm_delivery(p, key)
+        check(
+            link.endpoint is not None
+            and not link.endpoint.is_closed()
+            and not link.reconnecting,
+            "Связь не перезапущена",
+        )
+    check(sum(text == RECEIPT for _, text in messages(p)) == 1, "Повторная квитанция")
+    log(
+        "Связь восстановлена, очередь доставлена, повторной квитанции нет. Маршрут · "
+        + link.last
+    )
+
+
 async def host_session(p, link, read, log):
     confirmed = False
     if p.same_build:
         denied_file(p)
         log("Запрещённое вложение осталось на устройстве.")
-        notify(p, HELLO)
+        sample_id = notify(p, HELLO)
     log(
-        "Команды · test для одной задачи, update <SHA> для запроса обновления, stop для выхода."
+        "Команды · suite для серии, test для одной задачи, update <SHA> для запроса обновления, stop для выхода."
     )
     pending = None
+    suite = False
+    checked = False
     index = 0
     notices = {}
     while True:
@@ -470,13 +603,25 @@ async def host_session(p, link, read, log):
             if row and row[0] in ("rejected", "delivered"):
                 log("Запрос обновления · " + row[0])
                 del notices[key]
-        cmd = await read()
+        if suite and not pending and index >= p.limit:
+            log(f"Серия завершена. Отправлено заданий Codex · {index}.")
+            suite = False
+        cmd = "test" if suite and not pending else await read()
         if cmd is None:
             continue
         if cmd == "stop":
             await confirm_delivery(p, notify(p, "finish"))
             return
-        if UPDATE.fullmatch(cmd):
+        if cmd == "suite":
+            if not confirmed or checked or pending or index:
+                log(
+                    "Серию можно запустить один раз после квитанции и до первого задания."
+                )
+                continue
+            checked = True
+            await check_transport(p, link, sample_id, log)
+            suite = True
+        elif UPDATE.fullmatch(cmd):
             notices[notify(p, cmd)] = True
         elif cmd == "test":
             if not confirmed or index >= p.limit or pending:
@@ -488,7 +633,7 @@ async def host_session(p, link, read, log):
             index += 1
             log(f"Отправлено тестовое задание {index} из {p.limit}.")
         else:
-            log("Доступны только test, update <SHA> и stop.")
+            log("Доступны только suite, test, update <SHA> и stop.")
 
 
 def terminal():
@@ -534,6 +679,46 @@ async def wait_peer(p, read):
             return peer_key(value, p.code)
 
 
+class GuestAgent(Agent):
+    """No registration, device credentials or changes to the installed profile."""
+
+    def __init__(self, base, login):
+        self.provider = "codex"
+        self.model = None
+        self.base = self.home = base
+        self._email = login
+
+
+@asynccontextmanager
+async def trial_login(enabled):
+    if not enabled:
+        yield None
+        return
+    check(
+        input(
+            codex_profile.LOGIN + " При выходе временный вход будет закрыт. [yes/N] "
+        ).strip()
+        == "yes",
+        "Вход отменён",
+    )
+    # A fresh CODEX_HOME selects a separate OS credential in the official CLI.
+    with tempfile.TemporaryDirectory(prefix="teamwork-guest-") as raw:
+        base = Path(raw).resolve()
+        agent = GuestAgent(base, await account.codex_login())
+        try:
+            await codex_profile.manage(base, login=True, agent=agent)
+            await codex_profile.preflight(agent)
+            yield agent
+        finally:
+            if codex_profile.enabled(base):
+                try:
+                    await codex_profile.manage(base, login=False)
+                except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+                    raise ValueError(
+                        "Не удалось подтвердить выход. Проверьте временный вход в настройках аккаунта OpenAI."
+                    ) from exc
+
+
 async def run(host_key, minutes, attempts):
     check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
     check(1 <= minutes <= 60 and 0 <= attempts <= len(CASES), "Проверьте время и лимит")
@@ -548,7 +733,9 @@ async def run(host_key, minutes, attempts):
         "Службы iroh/n0 увидят сетевой адрес и открытый идентификатор. "
         "Второе устройство получит номер версии, отпечаток программы и открытый идентификатор.\n"
         "Только тестовый проект, одно вложение sum.txt с выражением 12 + 19, "
-        "результаты проверки и предложения обновления. Установка по сети запрещена."
+        "фиксированные сообщения, результаты проверки и предложения обновления. "
+        "Серия проверит повторы, права, передачу текста и восстановление связи. "
+        "Установка по сети запрещена."
     )
     if host:
         log("Ваш Codex не запускает модель. Подтвердите ключ второго Mac отдельно.")
@@ -570,17 +757,10 @@ async def run(host_key, minutes, attempts):
         else:
             log("Задачи моделей отключены.")
     check(input("Для согласия введите yes · ").strip() == "yes", "Проверка отменена")
-    agent = None
-    if not host and attempts:
-        agent = await Agent.connect("codex")
-        if not codex_profile.enabled(agent.base):
-            check(
-                input(codex_profile.LOGIN + " [yes/N] ").strip() == "yes",
-                "Вход отменён",
-            )
-            await codex_profile.manage(agent.base, login=True, agent=agent)
-        await codex_profile.preflight(agent)
-    async with temporary_project(host=host, agent=agent) as p:
+    async with (
+        trial_login(not host and attempts > 0) as agent,
+        temporary_project(host=host, agent=agent) as p,
+    ):
         log("Ваш временный открытый идентификатор для второго устройства\n" + p.code)
 
         async def interact():
@@ -626,5 +806,5 @@ async def run(host_key, minutes, attempts):
                 finally:
                     watch.cancel()
         except TimeoutError:
-            log("Время проверки истекло.")
+            log("Время проверки или ожидания ответа истекло.")
     log("Связь закрыта. Временный проект и его ключ удалены.")

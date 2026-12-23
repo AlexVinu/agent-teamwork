@@ -165,14 +165,14 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["parts"][0]["text"], "incorrect")
         self.assertNotIn("private", str(b.history()))
 
-    async def exercise(self, attempts):
+    async def exercise(self, attempts, *, series=False):
         a, b = self.host, self.guest
         first, second = address(), address()
         while first == second:
             second = address()
         a_ep = await trial.endpoint(a, first)
         b_ep = await trial.endpoint(b, second)
-        async with asyncio.timeout(25), AsyncExitStack() as stack:
+        async with asyncio.timeout(55 if series else 25), AsyncExitStack() as stack:
 
             async def close(ep):
                 if not ep.is_closed():
@@ -197,11 +197,19 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
 
             def log(msg):
                 events.append(msg)
+                if msg.startswith("Локальная точка"):
+                    # An internet rebind gets a new UDP port. The loopback
+                    # fixture supplies a new route explicitly, without n0.
+                    moved = address()
+                    left.options["bind_addr"] = moved
+                    right.routes[a.code] = moved
                 if "файл подтверждён" in msg:
-                    commands.put_nowait("test")
-                    if not attempts:
+                    commands.put_nowait("suite" if series else "test")
+                    if not attempts and not series:
                         commands.put_nowait("update " + "a" * 40)
-                if msg.startswith("Тест 1"):
+                if (msg.startswith("Тест 1") and not series) or msg.startswith(
+                    "Серия завершена"
+                ):
                     commands.put_nowait("update " + "a" * 40)
                 if "Запрос обновления · delivered" in msg:
                     commands.put_nowait("stop")
@@ -234,3 +242,72 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
         events = await self.exercise(1)
         self.assertIn("Тест 1 · unavailable", "\n".join(events))
         self.assertNotIn("private diagnostic", str(events) + str(self.host.history()))
+
+    async def test_complete_series_with_zero_attempts(self):
+        events = "\n".join(await self.exercise(0, series=True))
+        self.assertIn("Связь восстановлена", events)
+        self.assertIn("Серия завершена", events)
+        self.assertNotIn("Отправлено тестовое задание", events)
+        self.assertEqual(self.guest.auto_usage()["used"], 0)
+
+    async def test_complete_series_with_three_distinct_tasks(self):
+        self.solve.side_effect = [answer for _, answer in trial.CASES]
+        events = "\n".join(await self.exercise(3, series=True))
+        self.assertIn("Повторная доставка", events)
+        self.assertIn("Связь восстановлена", events)
+        for i in range(1, 4):
+            self.assertEqual(events.count(f"Тест {i} · correct"), 1)
+        self.assertEqual(
+            [call.args[0]["text"] for call in self.solve.await_args_list],
+            [text for text, _ in trial.CASES],
+        )
+        self.assertEqual(
+            sum(body == trial.HELLO for _, body in trial.messages(self.guest)), 1
+        )
+        self.assertEqual(
+            sum(body == trial.RECEIPT for _, body in trial.messages(self.host)), 1
+        )
+
+    async def test_guest_login_scoped_to_disposable_home_and_closed_on_failure(self):
+        started = []
+
+        async def change(base, *, login, agent=None):
+            started.append((base, login))
+            marker = base / "codex-auto" / "login"
+            if login:
+                self.assertEqual(agent.home, base)
+                marker.parent.mkdir()
+                marker.touch()
+            else:
+                marker.unlink()
+
+        with (
+            patch("builtins.input", return_value="yes"),
+            patch.object(
+                account, "codex_login", AsyncMock(return_value="local-fixture")
+            ),
+            patch.object(trial.codex_profile, "manage", change),
+            patch.object(trial.codex_profile, "preflight", AsyncMock()),
+        ):
+            previous = self.vault.items.copy()
+            async with trial.trial_login(False) as agent:
+                self.assertIsNone(agent)
+            self.assertFalse(started)
+            with self.assertRaises(RuntimeError):
+                async with trial.trial_login(True) as agent:
+                    self.assertTrue(trial.codex_profile.enabled(agent.base))
+                    self.assertFalse((agent.base / "agents.sqlite").exists())
+                    raise RuntimeError("interrupted")
+            self.assertEqual(started, [(agent.base, True), (agent.base, False)])
+            self.assertFalse(agent.base.exists())
+            self.assertEqual(previous, self.vault.items)
+
+    async def test_guest_refusal_never_touches_existing_login(self):
+        with (
+            patch("builtins.input", return_value="no"),
+            patch.object(trial.codex_profile, "manage", AsyncMock()) as manage,
+            self.assertRaises(ValueError),
+        ):
+            async with trial.trial_login(True):
+                self.fail("no consent")
+        manage.assert_not_awaited()
