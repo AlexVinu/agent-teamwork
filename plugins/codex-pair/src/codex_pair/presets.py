@@ -2,6 +2,7 @@
 
 import json
 
+from .privacy import safe_error
 from .store import Project, check, secret_check
 
 
@@ -150,7 +151,7 @@ def editor(window, history, save):
                 inputs["instructions"].get("1.0", "end-1c"),
             )
         except ValueError as exc:
-            messagebox.showerror("Проверьте пресет", str(exc), parent=dialog)
+            messagebox.showerror("Проверьте пресет", safe_error(exc), parent=dialog)
             return
         if copy_only:
             dialog.clipboard_clear()
@@ -162,7 +163,7 @@ def editor(window, history, save):
         try:
             draft = parse_preset(dialog.clipboard_get())
         except (ValueError, tk.TclError) as exc:
-            messagebox.showerror("Импорт пресета", str(exc), parent=dialog)
+            messagebox.showerror("Импорт пресета", safe_error(exc), parent=dialog)
             return
         if messagebox.askyesno(
             "Импорт пресета",

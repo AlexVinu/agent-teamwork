@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from .account import prompt_for
 from .files import check
 from .native import worker_lock
+from .privacy import secret_check
 
 LIMIT = 1024 * 1024
 
@@ -30,6 +31,7 @@ class Model:
             and 0 < len(self.model) <= 160,
             "Укажите имя локальной модели",
         )
+        secret_check(self.model)
         for value, low, high in (
             (self.port, 1024, 65535),
             (self.timeout, 1, 600),

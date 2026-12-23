@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import hmac
 import json
-import re
 import secrets
 import sqlite3
 import time
@@ -16,26 +15,14 @@ from . import account, vault
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import private, status_io, worker_lock
+from .privacy import secret_check
 
 
-def secret_check(body):
-    check(
-        not re.search(
-            r"-----BEGIN [ A-Z]*PRIVATE KEY-----|\bsk-[a-zA-Z0-9_-]{20,}|\bgh[pousr]_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}"
-            r"|(?i:\bbearer\s+[^\s'\"]{12,}|https?://[^/\s:@]+:[^/\s@]+@)"
-            r"|\b(?:xox[baprs]-[\w-]{16,}|AIza[\w-]{35}|AKIA[A-Z0-9]{16})"
-            r"|\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}",
-            body,
-        ),
-        "Возможный секрет",
-    )
-
-
-def check_payload(packet):
-    secret_check(packet["text"])
+def check_payload(packet, key=None):
+    secret_check(packet["text"], key=key)
     if "file" in packet:
-        secret_check(packet["file"]["name"])
-        secret_check(packet["file"]["content"])
+        secret_check(packet["file"]["name"], key=key)
+        secret_check(packet["file"]["content"], key=key)
 
 
 class Project:
@@ -623,11 +610,11 @@ class Project:
         trail = job.get("trail", [])
         check(isinstance(trail,list) and len(trail) < 2, "Достигнут предел делегирования")
         self.authorize(row[1], self.code, job)
-        check_payload(job)
+        check_payload(job, self.key)
         return [*trail, row[1]]
 
     def enqueue(self, kind, text, to=None, area=None, file=None, parent=None, source=None):
-        secret_check(text)
+        secret_check(text, key=self.key)
         team = self.team
         trail = None
         if source is not None:
@@ -655,7 +642,7 @@ class Project:
         # Check the whole recipient set before opening any attachment.
         packets = []
         if file:
-            secret_check(file)
+            secret_check(file, key=self.key)
         for key in targets:
             d = {
                 "id": secrets.token_hex(16),
@@ -679,7 +666,7 @@ class Project:
             packets.append((key, d))
         if file:
             content = read_file(self.root, file)
-            secret_check(content)
+            secret_check(content, key=self.key)
         result = []
         for key, d in packets:
             if file:
@@ -712,7 +699,7 @@ class Project:
             try:
                 self.authorize(self.code, peer, data)
                 # Recheck packets persisted before an upgrade or a filter change.
-                check_payload(data)
+                check_payload(data, self.key)
             except ValueError:
                 self.db.execute("UPDATE q SET status='cancelled' WHERE id=?", (item,))
                 return None
@@ -895,7 +882,7 @@ class Project:
         for part in parts:
             if part["answer"]:
                 reply = self.read(part["answer"])
-                part["text"] = reply["text"][:limit]
+                part.update(self.preview(reply, limit))
                 part["truncated"] = len(reply["text"]) > limit
                 part["attachment"] = "file" in reply
         return {
@@ -906,6 +893,18 @@ class Project:
             "failed": failed,
             "parts": parts,
         }
+
+    def visible(self, packet):
+        self.authorize(packet["sender"], packet["to"], packet)
+        check_payload(packet, self.key)
+        return packet
+
+    def preview(self, packet, limit):
+        try:
+            self.visible(packet)
+        except (ValueError, KeyError, TypeError):
+            return {"text": "[Содержимое скрыто]", "redacted": True}
+        return {"text": packet["text"][:limit]}
 
     def read(self, key):
         row = self.db.execute(
@@ -942,7 +941,7 @@ class Project:
             item = json.loads(data)
             try:
                 self.authorize(item["sender"], item["to"], item)
-                check_payload(item)
+                check_payload(item, self.key)
             except ValueError:
                 titles[peer] = "Скрыто"
             else:
@@ -954,7 +953,7 @@ class Project:
         check(kind in ("task", "message"), "Неизвестный раздел")
         team = self.team
         query = """
-            SELECT id,peer,side,status,substr(json_extract(CAST(data AS TEXT),'$.text'),1,500)
+            SELECT id,peer,side,status,data
             FROM q WHERE kind=?
         """
         if kind == "message":
@@ -965,9 +964,9 @@ class Project:
                 "peer": team.get(peer, {}).get("name", "Бывший участник"),
                 "side": side,
                 "status": status,
-                "text": text,
+                **self.preview(json.loads(data), 500),
             }
-            for item, peer, side, status, text in self.db.execute(
+            for item, peer, side, status, data in self.db.execute(
                 query + " ORDER BY rowid DESC LIMIT 100", (kind,)
             )
         ]
@@ -980,7 +979,7 @@ class Project:
                 "side": s,
                 "kind": k,
                 "status": t,
-                "text": json.loads(d)["text"][:250],
+                **self.preview(json.loads(d), 250),
                 "reassigned": bool(original and original != peer),
             }
             for i, peer, s, k, t, d, original in self.db.execute(
@@ -1016,7 +1015,7 @@ class Project:
             except ValueError:
                 return False
             try:
-                check_payload(item)
+                check_payload(item, self.key)
             except ValueError:
                 # A peer may run a different client. Never submit the suspect
                 # packet to the provider or charge an automatic attempt.

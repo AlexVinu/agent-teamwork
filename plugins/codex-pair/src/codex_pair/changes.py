@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .account import child_env
 from .files import check, read_file
 from .store import secret_check
 
@@ -15,13 +16,16 @@ PREFIX = "[teamwork-edit-v1] "
 
 
 def git(p, *args, data=None, index=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = child_env()
+    env.pop("CODEX_HOME", None)
+    if args[0] in ("push", "ls-remote") and "SSH_AUTH_SOCK" in os.environ:
+        env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     if index:
         env["GIT_INDEX_FILE"] = str(index)
     proc = subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", *args],
+        ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull, *args],
         cwd=p.root,
         check=False,
         input=data,
@@ -180,7 +184,7 @@ def commit(p, key, path, base, answer):
         and len(content.encode()) <= 64000,
         "Некорректный результат",
     )
-    secret_check(content)
+    secret_check(content, key=p.key)
     check(before != content.encode(), "Нет изменений")
     if path.endswith(".py"):
         compile(content, path, "exec")
@@ -250,6 +254,7 @@ def publish(p, branch, sha, cfg):
         ],
         cwd=p.root,
         check=False,
+        env={k: v for k, v in child_env().items() if k != "CODEX_HOME"},
         capture_output=True,
         timeout=60,
     )
@@ -300,7 +305,7 @@ def publication(p, key, confirmed=None):
         check(remote(p) == cfg["repo"], "Изменён origin")
         diff = git(p, "diff", "--no-color", "--no-ext-diff", "--no-textconv",
                    cfg["base"], sha, "--", path).decode()
-        secret_check(diff)
+        secret_check(diff, key=p.key)
         branch = "teamwork/" + key
         preview = {"repository":cfg["repo"],"target":cfg["branch"],"base":cfg["base"],
                    "branch":branch,"commit":sha,"path":path,"revision":p.doc["revision"],

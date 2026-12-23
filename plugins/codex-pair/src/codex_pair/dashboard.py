@@ -17,6 +17,7 @@ from . import changes, invites, maintenance, review
 from .agents import PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
+from .privacy import safe_error
 from .store import Project, check
 from .tools import action, status
 
@@ -470,7 +471,7 @@ def server(panel, token):
             except Exception as exc:  # noqa: BLE001
                 self.respond(
                     json.dumps(
-                        {"error": str(exc)[:240] or "Проверьте данные"}
+                        {"error": safe_error(exc)}
                     ).encode(),
                     code=400,
                 )

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .changes import current, git, snapshot
 from .files import MSG_ID, check
+from .privacy import secret_check
 
 
 def verified(p, key, cfg):
@@ -75,6 +76,7 @@ def inspect_edit(p, key):
             "--",
             path,
         )
+        secret_check(diff.decode(), key=p.key)
         return {"path": path, "base": cfg["base"], "commit": sha, "diff": diff.decode()}
 
 

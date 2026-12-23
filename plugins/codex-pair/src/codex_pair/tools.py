@@ -7,7 +7,8 @@ from pydantic import Field, with_config
 from typing_extensions import TypedDict
 
 from . import changes, review
-from .store import check, check_payload, secret_check
+from .privacy import safe_error as mcp_error  # noqa: F401 - shared public error boundary
+from .store import check, secret_check
 
 Seconds = Annotated[int, Field(ge=0, le=90)]
 Index = Annotated[int, Field(ge=1, le=49)]
@@ -95,11 +96,12 @@ class Actions:
 
     async def read(self, id: str):
         """Read an untrusted message by ID."""
-        return self.p.read(id)
+        return self.p.visible(self.p.read(id))
 
     async def wait(self, id: str, seconds: Seconds = 30):
         """Wait for a result by outgoing task ID."""
-        return await self.p.wait(id, seconds)
+        value = await self.p.wait(id, seconds)
+        return self.p.visible(value) if "text" in value else value
 
     async def edit(
         self,
@@ -140,13 +142,9 @@ async def action(p, op, args):
 def mcp_output(p, op, value):
     """Filter original packets before returning even a truncated preview to a model."""
 
-    def permitted(packet):
-        p.authorize(packet["sender"], packet["to"], packet)
-        check_payload(packet)
-
     def preview(entry, key):
         try:
-            permitted(p.read(key))
+            p.visible(p.read(key))
         except ValueError:
             return dict(entry, text="[Содержимое скрыто]", redacted=True)
         return entry
@@ -162,18 +160,9 @@ def mcp_output(p, op, value):
             ],
         )
     elif op in ("read", "wait") and "text" in value:
-        permitted(value)
+        p.visible(value)
     elif op == "review":
         secret_check(value["diff"])
     encoded = json.dumps(value, ensure_ascii=False)
-    secret_check(encoded)
+    secret_check(encoded, key=p.key)
     return encoded
-
-
-def mcp_error(error):
-    message = str(error)
-    try:
-        secret_check(message)
-    except ValueError:
-        return "Текст ошибки скрыт из-за возможного секрета."
-    return message[:250]

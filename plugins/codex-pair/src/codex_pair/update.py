@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from . import __version__, maintenance
 from .files import check
+from .privacy import safe_error
 
 LIMIT = 8 * 1024 * 1024
 
@@ -231,6 +232,6 @@ def window():
                 parent=root,
             )
     except Exception as exc:  # noqa: BLE001 - separate graphical command
-        messagebox.showerror("Обновление не завершено", str(exc), parent=root)
+        messagebox.showerror("Обновление не завершено", safe_error(exc), parent=root)
     finally:
         root.destroy()

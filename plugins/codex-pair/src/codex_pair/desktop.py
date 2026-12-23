@@ -10,6 +10,7 @@ from pathlib import Path
 from . import __version__, invites, maintenance, presets
 from .dashboard import ENTRY, Workspace
 from .directory import card, hierarchy
+from .privacy import safe_error
 
 
 def route_label(state):
@@ -186,10 +187,10 @@ def launch():
             try:
                 history = future.result()
             except Exception as exc:  # noqa: BLE001 - handle worker errors on the Tk thread
-                notice.set(str(exc))
+                notice.set(safe_error(exc))
                 messagebox.showerror(
                     "Пресет",
-                    str(exc),
+                    safe_error(exc),
                     parent=dialog if dialog and dialog.winfo_exists() else window,
                 )
                 return
@@ -412,7 +413,7 @@ def launch():
             subprocess.Popen([sys.executable, "-IB", "-X", "utf8", ENTRY, "update-window"],
                              stdin=subprocess.DEVNULL)
         except OSError as exc:
-            messagebox.showerror("Обновление",str(exc),parent=window)
+            messagebox.showerror("Обновление",safe_error(exc),parent=window)
 
     ttk.Button(footer,text="Обновить плагин…",command=select_update).pack(side="right")
     ttk.Label(footer,text=__version__).pack(side="right",padx=10)
@@ -528,7 +529,7 @@ def launch():
                 raise ValueError("Приглашение больше 256 КиБ")
             invite = data.decode("utf-8-sig")
         except (ValueError, OSError) as exc:
-            notice.set(str(exc))
+            notice.set(safe_error(exc))
             return
         accept_invite(invite)
 

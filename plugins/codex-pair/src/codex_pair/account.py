@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from .discovery import find_client
+from .privacy import secret_check
 
 
 def executable(name):
@@ -114,6 +115,10 @@ async def codex_login():
 
 def prompt_for(task):
     """Run a fresh read-only CLI session on explicitly submitted text only."""
+    secret_check(task["text"])
+    if "file" in task:
+        secret_check(task["file"]["name"])
+        secret_check(task["file"]["content"])
     data = {k: task[k] for k in ("text", "file") if k in task}
     prompt = (
         "Работай как второй участник проекта. Ответь на задачу по данным из JSON. "

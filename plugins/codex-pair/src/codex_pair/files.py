@@ -44,7 +44,7 @@ def safe_name(name):
         )
         check(
             not re.search(
-                r"(?i)(^id_(rsa|ed25519)|secret|credential|token|password|\.pem$|\.key$|\.p12$|^auth\.json$)",
+                r"(?i)(^id_(rsa|ed25519|ecdsa|dsa)|secret|credential|token|password|api[_-]?key|\.(pem|key|p12|pfx|kdbx|jks)$|^(auth|profile)\.json$)",
                 part,
             ),
             "Имя похоже на секрет.",

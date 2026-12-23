@@ -15,6 +15,7 @@ from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, join_notice, private_file
 from codex_pair.native import worker_lock
+from codex_pair.privacy import safe_error
 from codex_pair.store import Project, check
 from codex_pair.tools import action
 
@@ -278,5 +279,5 @@ if __name__ == "__main__":
     except Exception as exc:  # noqa: BLE001 - command boundary
         while isinstance(exc, ExceptionGroup):
             exc = exc.exceptions[0]
-        print("Agent Teamwork:", str(exc) or type(exc).__name__, file=sys.stderr)
+        print("Agent Teamwork:", safe_error(exc), file=sys.stderr)
         sys.exit(1)
