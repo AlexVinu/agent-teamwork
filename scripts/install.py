@@ -171,7 +171,7 @@ def shortcut():
 
 PROBE = """
 import sqlite3, ssl, venv
-import iroh, segno, cffi, _cffi_backend, pycparser
+import iroh, segno, cffi, _cffi_backend, pycparser, caio
 import os, keyring
 os.environ.update(FASTMCP_ENV_FILE=os.devnull, FASTMCP_TELEMETRY_MODE="off")
 from fastmcp import FastMCP
@@ -253,12 +253,12 @@ def populate(progress, tools=False):
         "--only-binary=:all:", "--require-hashes", "-r", root / "requirements.txt",
     ]
     if intel:
-        # cryptography is compiled separately on Intel. The lock lists the
+        # Native modules are compiled separately on Intel. The lock lists the
         # complete dependency graph, including keyring and FastMCP extras.
         command.append("--no-deps")
     subprocess.run(command, check=True)
     if intel:
-        progress("Сборка cryptography и iroh для Intel. Это может занять несколько минут")
+        progress("Сборка caio, cryptography и iroh для Intel. Это может занять несколько минут")
         flags = ["--install-tools"] if tools else []
         subprocess.run([python, "-I", root / "scripts/intel.py", *flags], check=True)
     try:

@@ -15,7 +15,9 @@ PREFIX = "plugins/codex-pair/"
 
 def runtime_pins(lock):
     return [
-        line.split("--hash=", 1)[0].strip()
+        # These distributions are also installed from pinned sources on Intel.
+        line.split(";", 1)[0].strip() if line.startswith(("caio==", "cryptography=="))
+        else line.split("--hash=", 1)[0].strip()
         for line in lock.splitlines()
         if line.strip() and not line.startswith(("#", "maturin==", "setuptools=="))
     ]

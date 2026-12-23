@@ -109,7 +109,7 @@ class Removal(unittest.IsolatedAsyncioTestCase):
 
     def test_remove_preserves_modified_shortcut(self):
         gui = runpy.run_path(str(ROOT / "scripts/graphical.py"))
-        gui["shortcut"](self.base, "Linux")
+        gui["shortcut"](self.base.as_posix(), "Linux")
         launcher = self.home / ".local/share/applications/agent-teamwork-panel.desktop"
         launcher.write_text("custom")
         self.remove(api["plan"](self.base))

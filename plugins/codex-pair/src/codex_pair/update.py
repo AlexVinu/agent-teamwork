@@ -181,6 +181,14 @@ asyncio.run(check())
     )
 
 
+def console_python(executable, *, windows):
+    # The graphical Windows launcher runs pythonw, MCP requires standard streams.
+    path = Path(executable)
+    if windows and path.name.lower() == "pythonw.exe":
+        return path.with_name("python.exe")
+    return path
+
+
 def check_clients(base):
     """Check local launch descriptors without changing client settings or logging in."""
     plugin = base / "market/plugins/codex-pair"
@@ -211,7 +219,7 @@ def check_clients(base):
             set(servers) == {name}
             and executable.is_absolute()
             and executable.is_file()
-            and executable == Path(sys.executable)
+            and executable == console_python(sys.executable, windows=sys.platform == "win32")
             and isinstance(args, list)
             and len(args) >= 4
             and args[:-4] in ([], ["-IB", "-X", "utf8"])

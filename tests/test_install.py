@@ -154,6 +154,33 @@ class Install(unittest.TestCase):
         self.assertIn("--force-reinstall", repair)
         self.assertIn("import iroh", run.call_args_list[-1].args[0][-1])
 
+    def test_runtime_keeps_only_exact_upstream_build_paths(self):
+        import hashlib
+        import zipfile
+        app = runpy.run_path(str(ROOT / "scripts/bundle.py"), run_name="test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = root / "runtime/site"
+            site.mkdir(parents=True)
+            wheel = root / "example.whl"
+            sample = site / "inventory.json"
+            sample.write_bytes(b"synthetic build path")
+            with zipfile.ZipFile(wheel, "w") as archive:
+                archive.write(sample, sample.name)
+            pins = "--hash=sha256:" + hashlib.sha256(wheel.read_bytes()).hexdigest()
+            with self.assertRaises(ValueError):
+                app["pinned_build_paths"](root, "", b"synthetic")
+            upstream = app["pinned_build_paths"](root, pins, b"synthetic")
+            def verify():
+                app["verify_paths"](site.parent, site, upstream, b"synthetic")
+            verify()
+            sample.write_bytes(b"synthetic build path modified")
+            with self.assertRaises(ValueError):
+                verify()
+            sample.rename(site / "other.json").write_bytes(b"synthetic build path")
+            with self.assertRaises(ValueError):
+                verify()
+
     def test_bundle_recovery(self):
         app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
         restore = app["restore_bundle"]

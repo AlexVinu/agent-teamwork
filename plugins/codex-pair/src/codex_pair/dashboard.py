@@ -451,19 +451,29 @@ def server(panel, token):
             self.respond((UI / name).read_bytes(), mime)
 
         def do_POST(self):
+            # Drain a bounded request before closing. On Windows unread bytes
+            # reset the TCP stream and can hide the actual 403 response.
+            self.connection.settimeout(4)
+            try:
+                check(not self.headers.get("Transfer-Encoding")
+                      and len(self.headers.get_all("Content-Length", [])) == 1, "Размер запроса")
+                size = int(self.headers["Content-Length"])
+                check(0 < size <= 1024 * 1024, "Размер запроса")
+                raw = self.rfile.read(size)
+                check(len(raw) == size, "Неполный запрос")
+            except (OSError, ValueError):
+                return self.send_error(400)
             if (
                 not self.valid()
                 or self.path != "/api"
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or not secrets.compare_digest(
-                    self.headers.get("Authorization", ""), "Bearer " + token
+                    self.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()
                 )
             ):
                 return self.send_error(403)
             try:
-                size = int(self.headers["Content-Length"])
-                check(0 < size <= 1024 * 1024, "Размер запроса")
-                body = json.loads(self.rfile.read(size))
+                body = json.loads(raw)
                 with panel.lock:
                     maintenance.ready()
                     result = asyncio.run(panel.call(body))

@@ -56,6 +56,13 @@ class Update(unittest.TestCase):
         }
         self.package.write_bytes(BUILD(self.files, OLD, self.key))
 
+    def test_windowed_launcher_uses_only_sibling_console_interpreter(self):
+        exe = self.base / "python.exe"
+        gui = self.base / "pythonw.exe"
+        self.assertEqual(update.console_python(gui, windows=True), exe)
+        self.assertEqual(update.console_python(gui, windows=False), gui)
+        self.assertEqual(update.console_python(exe, windows=True), exe)
+
     def test_preflight(self):
         with self.assertRaises(ValueError):
             update.verify(self.package, self.public, __version__)
@@ -186,6 +193,8 @@ from codex_pair import maintenance
 maintenance.BASE = base
 maintenance.PLUGIN = plugin
 with maintenance.session("run"):
+    import os
+    (base / "child.pid").write_text(str(os.getpid()))
     try:
         asyncio.run(maintenance.watch())
     except maintenance.StopRequested:
@@ -193,13 +202,16 @@ with maintenance.session("run"):
 """
         with subprocess.Popen([sys.executable, "-IB", "-c", script, self.base]) as proc:
             try:
-                for _ in range(100):
-                    if (self.base / "maintenance" / f"run-{proc.pid}").is_dir():
+                # The Windows venv launcher spawns a separate interpreter.
+                pid_file = self.base / "child.pid"
+                for _ in range(200):
+                    if pid_file.exists() and pid_file.read_text().isdigit():
                         break
                     time.sleep(0.05)
+                child = int(pid_file.read_text())
                 with maintenance.gate(self.base):
                     self.assertEqual(
-                        maintenance.sessions(self.base), [f"run-{proc.pid}"]
+                        maintenance.sessions(self.base), [f"run-{child}"]
                     )
                     with maintenance.shutdown(self.base, 5):
                         self.assertEqual(proc.wait(timeout=3), 0)

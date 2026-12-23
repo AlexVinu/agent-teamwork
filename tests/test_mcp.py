@@ -53,6 +53,7 @@ class MCP(unittest.IsolatedAsyncioTestCase):
             cwd=str(self.root),
             env={"HOME": str(self.root), "USERPROFILE": str(self.root)},
             log_file=log,
+            keep_alive=False,
         )
         marker = "sk-" + "x" * 36
         async with asyncio.timeout(35), Client(transport) as client:

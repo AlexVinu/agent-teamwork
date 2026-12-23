@@ -4,14 +4,49 @@ import argparse
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
 EXE = Path("python.exe" if WINDOWS else "bin/python")
+
+
+def pinned_build_paths(wheels, pins, home):
+    """Recognize only unmodified, locked wheel members that predate packaging."""
+    upstream = set()
+    hashes = set(re.findall(r"--hash=sha256:([a-f0-9]{64})\b", pins))
+    for wheel in wheels.glob("*.whl"):
+        if wheel.is_symlink() or hashlib.sha256(wheel.read_bytes()).hexdigest() not in hashes:
+            raise ValueError("Unexpected wheel in the offline package")
+        with zipfile.ZipFile(wheel) as archive:
+            for entry in archive.infolist():
+                if entry.is_dir():
+                    continue
+                data = archive.read(entry)
+                if home in data:
+                    upstream.add((entry.filename, hashlib.sha256(data).digest()))
+    return upstream
+
+
+def verify_paths(embedded, site_dir, upstream, home):
+    for path in embedded.rglob("*"):
+        if path.is_symlink():
+            if not path.resolve().is_relative_to(embedded) or path.readlink().is_absolute():
+                raise ValueError(f"External link in runtime: {path.name}")
+        elif path.is_file():
+            data = path.read_bytes()
+            if home not in data:
+                continue
+            if path.is_relative_to(site_dir) and (
+                path.relative_to(site_dir).as_posix(), hashlib.sha256(data).digest()
+            ) in upstream:
+                continue
+            raise ValueError(f"Local home path in runtime: {path.name}")
 
 
 def build(runtime, output):
@@ -48,10 +83,14 @@ def build(runtime, output):
             line for line in (output / "requirements.txt").read_text().splitlines()
             if not line.startswith(("maturin==", "setuptools=="))
         ))
+        wheels = Path(scratch) / "wheels"
+        pip = [python, "-I", "-m", "pip", "--disable-pip-version-check"]
+        locked = ["--only-binary=:all:", "--require-hashes", "--no-deps", "-r", runtime_pins]
+        subprocess.run([*pip, "download", "--dest", wheels, *locked], check=True)
+        home = os.fsencode(Path.home()) + os.fsencode(os.sep)
+        upstream = pinned_build_paths(wheels, runtime_pins.read_text(), home)
         subprocess.run(
-            [python, "-I", "-m", "pip", "install", "--disable-pip-version-check",
-             "--target", site_dir, "--only-binary=:all:", "--require-hashes",
-             *(["--no-deps"] if intel else []), "-r", runtime_pins],
+            [*pip, "install", "--target", site_dir, "--no-index", "--find-links", wheels, *locked],
             check=True,
         )
     if intel:
@@ -69,7 +108,7 @@ def build(runtime, output):
                            env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)))
             for site in Path(tmp).glob("lib/python*/site-packages"):
                 target = embedded / site.relative_to(tmp)
-                for pattern in ("iroh*", "cryptography*"):
+                for pattern in ("iroh*", "cryptography*", "caio*"):
                     for package in site.glob(pattern):
                         if package.is_dir():
                             shutil.copytree(package, target / package.name)
@@ -89,19 +128,9 @@ def build(runtime, output):
             subprocess.run(["install_name_tool", "-id", "@rpath/" + path.name, path],
                            check=True)
             subprocess.run(["codesign", "--force", "-s", "-", path], check=True)
-    for path in embedded.rglob("*"):
-        if path.is_symlink():
-            if not path.resolve().is_relative_to(embedded) or path.readlink().is_absolute():
-                raise ValueError(f"External link in runtime: {path.name}")
-        elif path.is_file() and os.fsencode(Path.home()) + os.fsencode(os.sep) in path.read_bytes():
-            # Accept only byte-identical upstream wheel files with hosted runner paths.
-            if (WINDOWS or platform.system() == 'Darwin') and path.is_relative_to(site_dir):
-                name = path.relative_to(site_dir).as_posix()
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                pin = f"# upstream-{name} --hash=sha256:{digest}"
-                if pin in (ROOT / "requirements.txt").read_text().splitlines():
-                    continue
-            raise ValueError(f"Local home path in runtime: {path.name}")
+    verify_paths(embedded, site_dir, upstream, home)
+    if not intel:
+        subprocess.run([python, "-IB", "-m", "pip", "check"], check=True)
     subprocess.run([python, "-IB", "-c",
                     "import iroh, cryptography, sqlite3, segno; iroh.SecretKey.generate()"], check=True)
     # Exercise relocation and the installed launcher in a fresh temporary home.

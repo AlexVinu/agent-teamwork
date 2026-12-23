@@ -1,4 +1,4 @@
-"""Build the two missing Intel macOS libraries with locked Rust dependencies."""
+"""Build the missing Intel macOS libraries with locked Rust dependencies."""
 
 import hashlib
 import os
@@ -36,7 +36,7 @@ def missing_tools():
     packages = []
     rust = shutil.which("rustc")
     if rust and shutil.which("cargo"):
-        version = subprocess.run([rust, "--version"], capture_output=True, text=True)
+        version = subprocess.run([rust, "--version"], check=False, capture_output=True, text=True)
         match = re.match(r"rustc (\d+)\.(\d+)", version.stdout)
         if not match or tuple(map(int, match.groups())) < (1, 91):
             packages.append("rust")
@@ -49,7 +49,7 @@ def missing_tools():
 
 
 def prepare_tools(allowed):
-    if subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True).returncode:
+    if subprocess.run(["/usr/bin/xcode-select", "-p"], check=False, capture_output=True).returncode:
         if allowed:
             subprocess.run(["/usr/bin/xcode-select", "--install"], check=False)
         raise SystemExit("Установите инструменты Apple и повторите установку.")
@@ -80,8 +80,8 @@ def build():
     if marker.is_file() and marker.read_text() == signature:
         probe = subprocess.run([
             sys.executable, "-IB", "-c",
-            "import iroh; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; iroh.SecretKey.generate()",
-        ])
+            "import iroh, caio; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; iroh.SecretKey.generate()",
+        ], check=False)
         if probe.returncode == 0:
             return
     prepare_tools("--install-tools" in sys.argv[1:])
@@ -94,6 +94,25 @@ def build():
         env["OPENSSL_DIR"] = "/usr/local/opt/openssl@3"
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
+        source(
+            folder,
+            "caio",
+            "https://files.pythonhosted.org/packages/source/c/caio/caio-1.0.0.tar.gz",
+        )
+        subprocess.run(
+            [Path(sys.prefix) / "bin/maturin", "build", "--release", "--locked",
+             "--interpreter", sys.executable, "--out", folder / "wheels"],
+            cwd=folder / "caio-1.0.0",
+            check=True,
+            env=env,
+        )
+        (wheel,) = (folder / "wheels").glob("caio-1.0.0-*.whl")
+        subprocess.run(
+            [sys.executable, "-I", "-m", "pip", "install", "--no-deps", "--no-index",
+             "--force-reinstall", wheel],
+            check=True,
+            env=env,
+        )
         source(
             folder,
             "cryptography",
