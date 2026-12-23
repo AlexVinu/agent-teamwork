@@ -12,7 +12,7 @@ from .privacy import secret_check
 
 
 def verified(p, key, cfg):
-    check(own_resources(p.doc,p.code), "Только владелец")
+    check(own_resources(p.doc, p.code), "Только владелец")
     check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID")
     row = p.db.execute(
         """
@@ -182,8 +182,7 @@ def assemble(p, keys, *, confirmed=None):
         return {"branch": branch, "commit": sha, "base": base, "files": paths}
 
 
-def worktree(p, key, destination):
-    """Check out the verified commit locally without moving the owner's branch."""
+def worktree_plan(p, key, destination):
     target = destination.parent.resolve(strict=True) / destination.name
     check(
         target.name not in ("", ".", "..")
@@ -193,19 +192,43 @@ def worktree(p, key, destination):
         and not target.is_relative_to(p.state),
         "Нужен новый каталог вне проекта и профиля",
     )
-    with p.db:
-        p.db.execute("BEGIN IMMEDIATE")
-        _, _, _, sha = verified(p, key, p.get("git", {}))
-        git(p, "worktree", "add", "--detach", str(target), sha)
-    return {"directory": str(target), "commit": sha}
+    with p.transaction():
+        cfg = p.get("git", {})
+        path, _, _, sha = verified(p, key, cfg)
+        return {
+            "project": str(p.root),
+            "profile": p.code,
+            "epoch": p.grant_epoch(),
+            "revision": p.doc["revision"],
+            "directory": str(target),
+            "id": key,
+            "path": path,
+            "base": cfg["base"],
+            "source": cfg["branch"],
+            "commit": sha,
+        }
 
 
-def rollback(p, key):
-    """Propose an inverse change only if the merged file is still identical."""
+def worktree(p, key, destination, *, confirmed=None):
+    """Check out the verified commit locally without moving the owner's branch."""
+    with p.transaction():
+        plan = worktree_plan(p, key, destination)
+        check(
+            confirmed is None or plan == confirmed, "Изменились параметры рабочей копии"
+        )
+        git(p, "worktree", "add", "--detach", plan["directory"], plan["commit"])
+    return {"directory": plan["directory"], "commit": plan["commit"]}
 
+
+def rollback_plan(p, key, branch=None):
     check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID")
-    with p.db, tempfile.TemporaryDirectory() as folder:
-        p.db.execute("BEGIN IMMEDIATE")
+    if branch is None:
+        branch = "teamwork/undo-" + secrets.token_hex(8)
+    check(
+        isinstance(branch, str) and re.fullmatch(r"teamwork/undo-[a-f0-9]{16}", branch),
+        "Недопустимая ветка отката",
+    )
+    with p.transaction():
         cfg = p.get("git", {})
         head = current(p)
         check(
@@ -217,27 +240,73 @@ def rollback(p, key):
         ).fetchone()
         check(row, "Нет сохранённого результата")
         path, base, result = row
-        snapshot(p, {**cfg, **head}, path)
+        before, content = edit_result(p, key, path)
+        after, mode = snapshot(p, {**cfg, **head}, path)
+        check(
+            git(p, "rev-list", "--parents", "-n", "1", result).decode().split()
+            == [result, base]
+            and git(p, "show", base + ":" + path) == before
+            and after == content.encode()
+            and git(p, "ls-tree", "-z", base, "--", path).startswith(
+                mode.encode() + b" blob "
+            ),
+            "Файл не соответствует заданию",
+        )
         git(p, "merge-base", "--is-ancestor", result, head["base"])
         check(
             git(p, "ls-tree", "-z", result, "--", path)
             == git(p, "ls-tree", "-z", head["base"], "--", path),
             "Файл изменился после слияния",
         )
+        diff = git(
+            p,
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            head["base"],
+            base,
+            "--",
+            path,
+        ).decode()
+        secret_check(diff, key=p.key)
+        return {
+            "project": str(p.root),
+            "profile": p.code,
+            "revision": p.doc["revision"],
+            "epoch": p.grant_epoch(),
+            "id": key,
+            "path": path,
+            "base": head["base"],
+            "source": head["branch"],
+            "original": base,
+            "revert": result,
+            "branch": branch,
+            "diff": diff,
+        }
+
+
+def rollback(p, key, *, confirmed=None):
+    """Propose an inverse change only if the merged file is still identical."""
+    with p.transaction(), tempfile.TemporaryDirectory() as folder:
+        plan = rollback_plan(
+            p, key, None if confirmed is None else confirmed.get("branch")
+        )
+        check(confirmed is None or plan == confirmed, "Изменились параметры отката")
+        path, base, branch = plan["path"], plan["base"], plan["branch"]
         index = Path(folder) / "index"
-        git(p, "read-tree", head["base"], index=index)
-        original = git(p, "ls-tree", "-z", base, "--", path)
-        check(original.startswith((b"100644 blob ", b"100755 blob ")), "Нет исходника")
+        git(p, "read-tree", base, index=index)
+        original = git(p, "ls-tree", "-z", plan["original"], "--", path)
         git(p, "update-index", "-z", "--index-info", data=original, index=index)
         tree = git(p, "write-tree", index=index).decode().strip()
         sha = (
-            git(
-                p, "commit-tree", tree, "-p", head["base"], "-m", "Undo Teamwork " + key
-            )
+            git(p, "commit-tree", tree, "-p", base, "-m", "Undo Teamwork " + key)
             .decode()
             .strip()
         )
-        check(current(p) == head, "Ветка изменилась")
-        branch = "teamwork/undo-" + secrets.token_hex(8)
-        git(p, "update-ref", "refs/heads/" + branch, sha, "")
+        check(
+            current(p) == {"base": base, "branch": plan["source"]}, "Ветка изменилась"
+        )
+        commands = f"verify refs/heads/{plan['source']} {base}\ncreate refs/heads/{branch} {sha}\n"
+        git(p, "update-ref", "--stdin", data=commands.encode())
         return {"branch": branch, "commit": sha, "file": path}

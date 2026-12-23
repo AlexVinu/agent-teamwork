@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "plugins/codex-pair/"
 EXPECTED = {
     PLUGIN + "src/codex_pair/model_cli.py",
+    PLUGIN + "src/codex_pair/terminal.py",
     PLUGIN + "src/codex_pair/codex_profile.py",
     PLUGIN + "src/codex_pair/device_check.py",
     PLUGIN + "src/codex_pair/code_trial.py",

@@ -5,7 +5,6 @@ import asyncio
 import getpass
 import json
 import os
-import secrets
 import sys
 from pathlib import Path
 
@@ -17,14 +16,13 @@ from codex_pair import (
     consent,
     maintenance,
     reassignment,
-    review,
+    terminal,
     transfer,
 )
 from codex_pair import settings as team_settings
 from codex_pair.agents import DESKTOP_CLIENTS, PROVIDERS, Agent
 from codex_pair.link import Link
-from codex_pair.membership import encode, join_notice, private_file
-from codex_pair.native import worker_lock
+from codex_pair.membership import private_file
 from codex_pair.privacy import safe_error
 from codex_pair.store import Project, check
 from codex_pair.tools import action
@@ -60,7 +58,12 @@ def parse():
     add = sub.add_parser("invite")
     add.add_argument("name")
     add.add_argument("key")
-    add.add_argument("--role", choices=["worker", "lead", "observer"], default="lead")
+    add.add_argument("--role")
+    add.add_argument("--skill", action="append")
+    add.add_argument("--status")
+    add.add_argument("--instructions")
+    add.add_argument("--routing", nargs="*", choices=("assign", "work"),
+                     help="Назначать и/или выполнять задания. Для новой произвольной роли по умолчанию оба действия закрыты.")
     add.add_argument("--area", action="append", default=[])
     add.add_argument("--manager")
     sub.add_parser("remove").add_argument("name")
@@ -238,22 +241,16 @@ async def execute(args):
             await p.create(backup=blob,password=password,approved=approved)
             print(p.code)
             return
-        if op == "revoke":
-            check(p.config.is_file(), "Нет проекта")
-            with worker_lock(p.state):
-                p.state.rename(
-                    p.state.with_name(p.state.name + ".revoked-" + secrets.token_hex(4))
-                )
-            print("Проект отключён локально, архив сохранён")
-            return
         await p.verify()
+        if op == "revoke":
+            return await terminal.archive(p)
         if op == "settings":
             return await team_settings.cli(p, **args)
         if op == "stop-auto":
             p.stop_auto()
             print("Автоответы отключены до нового запуска связи")
-        elif op == "reference":
-            print(changes.configure(p, args["mode"], args["file"], args["repo"]))
+        elif op in ("reference", "worktree", "rollback", "assemble", "release"):
+            return await terminal.git_action(p, op, args)
         elif op == "audit":
             print(json.dumps(p.audit(args["limit"])))
         elif op == "requests":
@@ -270,16 +267,11 @@ async def execute(args):
             else:
                 consent.dismiss(p, key)
                 print("Запрос отклонён")
-        elif op == "worktree":
-            print(json.dumps(review.worktree(p, args["id"], args["destination"])))
-        elif op == "rollback":
-            print(json.dumps(review.rollback(p, args["id"])))
-        elif op == "assemble":
-            print(json.dumps(review.assemble(p, args["ids"]), ensure_ascii=False))
         elif op == "publish":
             preview = changes.publication(p, args["id"])
-            print(json.dumps(preview, ensure_ascii=False, indent=2))
-            check(sys.stdin.isatty() and input(
+            check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
+            print(consent.display(preview))
+            check(input(
                 "Отправить эту ветку на GitHub и создать черновик PR? Введите SHA коммита: "
             ).strip() == preview["commit"], "Публикация отменена")
             await p.verify()
@@ -292,76 +284,14 @@ async def execute(args):
             ).strip() == args["to"], "Переназначение отменено")
             await p.verify()
             print(json.dumps(reassignment.apply(p, args["id"], args["to"], preview)))
-        elif op == "release":
-            changes.release(p, args["id"])
-        elif op == "invite":
-            member = {
-                "name": args["name"],
-                "role": args["role"],
-                "areas": args["area"],
-                "manager": p.resolve(args["manager"]) if args["manager"] else None,
-            }
-            p.edit(args["key"], member)
-        elif op == "remove":
-            p.edit(p.resolve(args["name"]), None)
+        elif op in ("invite", "remove"):
+            return await terminal.member(p, op, args)
         elif op == "roster":
-            check(p.doc, "Нет состава")
-            private_file(args["output"], encode(p.doc))
+            return await team_settings.cli(p, "export", path=args["output"], current=True)
         elif op == "join":
-            doc = json.loads(args["input"].read_bytes())
-            print(join_notice(doc, args["owner_key"], p.code), file=sys.stderr)
-            check(sys.stdin.isatty() and input("Принять условия и вступить? [yes/N] ").strip() == "yes",
-                  "Вступление требует подтверждения пользователя")
-            p.adopt(doc, args["owner_key"])
+            return await terminal.join(p, args["input"], args["owner_key"])
         elif op == "policy":
-            if args.get("grant") or args.get("close_directions"):
-                from codex_pair import controls
-                from codex_pair.tools import status
-
-                state = dict(status(p), policy_state=p.policy_state())
-                fields = {
-                    "types": args["types"],
-                    "files": args["file"],
-                    "auto": args["auto_from"],
-                    "accept": args["accept_files"],
-                    "peers": args["peer"],
-                    "fallback": args["fallback"],
-                    "daily": args["daily"],
-                    "per_sender": args["per_sender"],
-                    "repeats": args["repeats"],
-                    "shares": args["share"],
-                    "accept_from": args["accept_from"],
-                    "directions": {},
-                }
-                for name, direction in args.get("grant") or ():
-                    fields["directions"].setdefault(p.resolve(name), []).append(
-                        direction
-                    )
-                confirmed = controls.validate_form(state, fields)
-                print(controls.policy_diff(state, fields))
-                check(
-                    sys.stdin.isatty()
-                    and sys.stdout.isatty()
-                    and input("Применить права? [yes/N] ").strip() == "yes",
-                    "Отменено",
-                )
-                await p.verify()
-                confirmed["accept_files"] = confirmed.pop("accept")
-                p.configure(**confirmed)
-                return
-            p.configure(
-                args["types"],
-                args["file"],
-                args["auto_from"],
-                args["accept_files"],
-                args["peer"],
-                args["fallback"],
-                daily=args["daily"],
-                per_sender=args["per_sender"],
-                repeats=args["repeats"],
-                shares=args["share"],
-                accept_from=args["accept_from"],
-            )
+            return await terminal.policy(p, args)
         elif op == "move":
             plan = transfer.export_plan(p,args["path"])
             print(transfer.summary(plan))

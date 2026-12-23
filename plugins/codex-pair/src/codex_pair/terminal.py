@@ -1,0 +1,213 @@
+"""Interactive review of local commands with visible side effects."""
+
+import secrets
+import sys
+
+from . import (
+    changes,
+    consent,
+    controls,
+    governance,
+    member_editor,
+    review,
+    roles,
+    settings,
+)
+from .files import check
+from .membership import join_notice, validate
+from .native import worker_lock
+from .tools import status
+
+
+async def approve(p, question, view):
+    check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
+    print(consent.escaped(view) if isinstance(view, str) else consent.display(view))
+    check(input(question + " [yes/N] ").strip() == "yes", "Отменено")
+    await p.verify()
+
+
+async def policy(p, args):
+    with p.transaction():
+        state = dict(status(p), policy_state=p.policy_state())
+        directions = state["policy"].get("directions")
+        if args["grant"] or args["close_directions"]:
+            directions = {}
+            for name, direction in args["grant"] or ():
+                directions.setdefault(p.resolve(name), []).append(direction)
+        fields = {
+            "types": args["types"],
+            "files": args["file"],
+            "auto": args["auto_from"],
+            "accept": args["accept_files"],
+            "peers": args["peer"],
+            "fallback": args["fallback"],
+            "daily": args["daily"],
+            "per_sender": args["per_sender"],
+            "repeats": args["repeats"],
+            "shares": [(path, name) for path, name in args["share"]],
+            "accept_from": args["accept_from"],
+            "directions": directions,
+        }
+        confirmed = controls.validate_form(state, fields)
+        diff = controls.policy_diff(state, fields)
+    if not diff:
+        print("Права не изменились")
+        return
+    await approve(p, "Применить права?", diff)
+    confirmed["accept_files"] = confirmed.pop("accept")
+    p.configure(**confirmed)
+
+
+async def git_action(p, op, args):
+    if op == "reference":
+        params = args["mode"], args["file"], args["repo"]
+        with p.transaction():
+            plan = changes.reference_plan(p, *params)
+        await approve(p, "Изменить эталон и отменить перечисленные задания?", plan)
+        result = changes.configure(p, *params, confirmed=plan)
+    elif op == "assemble":
+        plan = review.assembly_plan(p, args["ids"])
+        await approve(p, "Создать локальную ветку без слияния и публикации?", plan)
+        result = review.assemble(p, args["ids"], confirmed=plan)
+    elif op == "worktree":
+        plan = review.worktree_plan(p, args["id"], args["destination"])
+        await approve(p, "Создать рабочую копию всего коммита в этом каталоге?", plan)
+        result = review.worktree(p, args["id"], args["destination"], confirmed=plan)
+    elif op == "rollback":
+        plan = review.rollback_plan(p, args["id"])
+        await approve(p, "Создать локальную ветку с обратной правкой?", plan)
+        result = review.rollback(p, args["id"], confirmed=plan)
+    else:
+        check(op == "release", "Неизвестная команда")
+        with p.transaction():
+            plan = changes.release_plan(p, args["id"])
+        await approve(
+            p, "Освободить файл и прекратить ожидание правки? Коммиты сохранятся.", plan
+        )
+        changes.release(p, args["id"], confirmed=plan)
+        return
+    print(consent.display(result))
+
+
+def member_fields(p, args):
+    current = p.team.get(args["key"])
+    modern = governance.modern(p.doc)
+    previous = roles.migrate(current) if current else {}
+    title = args["role"] or previous.get("role") or ("Участник" if modern else "lead")
+    flags = args["routing"]
+    if flags is None:
+        # Keep existing routing for edits. Preserve the documented legacy presets
+        # only for initial legacy invitations, with a separate visible review.
+        preset = roles.LEGACY.get(title, ()) if not modern and title != "owner" else ()
+        flags = previous.get("routing", preset)
+    routing = [name for name in ("assign", "work") if name in flags]
+    if not modern and p.code == args["key"] and "assign" in routing:
+        routing.append("across")
+    return {
+        "name": args["name"],
+        "areas": args["area"],
+        "manager": p.resolve(args["manager"]) if args["manager"] else None,
+        "role": title,
+        "status": args["status"] or previous.get("status", "—"),
+        "skills": previous.get("skills", [])
+        if args["skill"] is None
+        else args["skill"],
+        "instructions": previous.get("instructions", "")
+        if args["instructions"] is None
+        else args["instructions"],
+        "routing": routing,
+    }
+
+
+def removal_plan(p, key):
+    check(key in p.team and key != p.code, "Проверьте участника")
+    team = dict(p.team)
+    removed = team.pop(key)
+    doc = p.signed_roster(team, p.doc["revision"])
+    validate(doc, p.code)
+    return {
+        "project": str(p.root),
+        "profile": p.code,
+        "revision": p.doc["revision"],
+        "epoch": p.grant_epoch(),
+        "removed": {key: removed},
+        "recipients": {k: m["name"] for k, m in team.items() if k != p.code},
+        "outbox": [
+            k for k, peer in p.policy_state()["outbox_routes"].items() if peer == key
+        ],
+    }
+
+
+async def member(p, op, args):
+    remove = op == "remove"
+    with p.transaction():
+        key = p.resolve(args["name"]) if remove else args["key"]
+        modern = governance.modern(p.doc)
+        fields = None if remove else member_fields(p, args)
+        if not modern:
+            params = p, key, fields, p.doc["revision"]
+            preview = removal_plan(p, key) if remove else member_editor.prepare(*params)
+    if modern:
+        return await settings.cli(
+            p, "remove" if remove else "member", key=key, member=fields
+        )
+    if remove:
+        await approve(p, "Исключить участника и обновить состав?", preview)
+        with p.transaction():
+            check(preview == removal_plan(p, key), "Состав или очередь изменились")
+            p.edit(key, None)
+    else:
+        await approve(
+            p, "Подписать и передать этот профиль?", member_editor.summary(preview)
+        )
+        member_editor.apply(*params, preview)
+
+
+async def join(p, path, owner):
+    doc = settings.read_json(path)
+    notice = join_notice(doc, owner, p.code)
+    before = p.policy_state()
+    await approve(
+        p,
+        "Принять условия и вступить?",
+        notice
+        + "\n"
+        + consent.display(
+            {
+                "project": str(p.root),
+                "profile": p.code,
+                "members": doc["members"],
+                "revision": doc["revision"],
+                "owner": owner,
+                "suspended": doc.get("suspended", []),
+            }
+        ),
+    )
+    with p.transaction():
+        check(
+            p.policy_state() == before and doc == settings.read_json(path),
+            "Приглашение или профиль изменились",
+        )
+        p.adopt(doc, owner)
+
+
+async def archive(p):
+    destination = p.state.with_name(p.state.name + ".revoked-" + secrets.token_hex(4))
+    before = p.policy_state()
+    await approve(
+        p,
+        "Отключить проект локально? Архив, история и ключ останутся на этом устройстве.",
+        dict(before, archive=str(destination)),
+    )
+    with worker_lock(p.state):
+        await p.verify()
+        with p.transaction():
+            check(before == p.policy_state(), "Профиль или очередь изменились")
+            check(
+                not destination.exists() and not destination.is_symlink(),
+                "Архив уже существует",
+            )
+        p.db.close()
+        p.db = None
+        p.state.rename(destination)
+    print("Проект отключён локально, архив сохранён")

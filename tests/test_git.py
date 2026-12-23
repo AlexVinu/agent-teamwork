@@ -341,3 +341,70 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     changes.publication(p, key, preview)
                 call.assert_called_once()
+
+    async def test_terminal_git_requires_review_and_detects_policy_regrant(self):
+        import contextlib
+        import io
+        import sys
+
+        from codex_pair import terminal
+
+        p = self.p
+        ticket = changes.assign(p, "example.py", "update")["id"]
+        reference = {"mode": "off", "file": [], "repo": None}
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(sys.stdout, "isatty", return_value=False) as screen,
+            patch("builtins.input", return_value="yes") as answer,
+            patch.object(account, "identity", AsyncMock(return_value="mock")),
+        ):
+            with self.assertRaises(ValueError):
+                await terminal.git_action(p, "reference", reference)
+            self.assertEqual(output.getvalue(), "")
+            answer.assert_not_called()
+            screen.return_value = True
+            answer.return_value = "no"
+            for op, args in (("reference", reference), ("release", {"id": ticket})):
+                with self.assertRaises(ValueError):
+                    await terminal.git_action(p, op, args)
+            self.assertIn(ticket, output.getvalue())
+            self.assertIn(self.cfg["base"], output.getvalue())
+            self.assertEqual(p.get("git"), self.cfg)
+            self.assertIn("example.py", changes.reservations(p))
+            plan = changes.release_plan(p, ticket)
+            before = changes.reference_plan(p, "off", [])
+            p.configure(["task", "answer"], ["example.py"], [])
+            with self.assertRaises(ValueError):
+                changes.release(p, ticket, confirmed=plan)
+            with self.assertRaises(ValueError):
+                changes.configure(p, "off", [], confirmed=before)
+            answer.return_value = "yes"
+            await terminal.git_action(p, "release", {"id": ticket})
+            await terminal.git_action(p, "reference", reference)
+            self.assertNotIn("example.py", changes.reservations(p))
+            self.assertEqual(p.get("git")["mode"], "off")
+
+    async def test_project_rollback_preview_rejects_moved_head_and_lost_access(self):
+        p = self.p
+        key = self.answer()
+        changes.integrate(p)
+        dest = p.root.parent / "private-review"
+        work = review.worktree_plan(p, key, dest)
+        with self.assertRaises(ValueError):
+            review.worktree(p, key, dest.with_name("swapped"), confirmed=work)
+        self.assertFalse(dest.exists())
+        self.assertFalse(dest.with_name("swapped").exists())
+        changes.git(p, "merge", "--ff-only", "teamwork/" + key)
+        plan = review.rollback_plan(p, key)
+        self.assertIn("-a=2", plan["diff"])
+        self.assertIn("+a=1", plan["diff"])
+        changes.git(p, "commit", "--allow-empty", "-m", "next")
+        with self.assertRaises(ValueError):
+            review.rollback(p, key, confirmed=plan)
+        plan = review.rollback_plan(p, key)
+        p.configure(["task"], ["example.py"], [])
+        with self.assertRaises(ValueError):
+            review.rollback(p, key, confirmed=plan)
+        self.assertFalse(changes.git(p, "branch", "--list", "teamwork/undo-*"))
+        self.assertEqual(self.file.read_bytes(), b"a=2\n")

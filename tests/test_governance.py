@@ -641,3 +641,178 @@ class Governance(unittest.IsolatedAsyncioTestCase):
             for p in (a, b, c):
                 self.assertEqual(p.doc, final)
                 self.assertFalse(p.paused())
+
+    def interactive(self):
+        import contextlib
+        import io
+        import runpy
+        import sys
+
+        from codex_pair.dashboard import ENTRY
+
+        with patch.object(sys, "path", list(sys.path)):
+            main = runpy.run_path(str(ENTRY), run_name="test")
+        output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(sys.stdout, "isatty", return_value=True))
+        self.enterContext(patch.object(sys.stdin, "isatty", return_value=True))
+        answer = self.enterContext(patch("builtins.input", return_value="no"))
+
+        def parse(*args):
+            with patch.object(sys, "argv", ["pair", *args]):
+                return main["parse"]()
+
+        return parse, answer, output
+
+    async def test_policy_cli_plain_permissions_deny_stale_and_preserve_scope(self):
+        from codex_pair import terminal
+
+        a, b, c = self.begin("managed")
+        permit(b, a)
+        parse, answer, output = self.interactive()
+        old = b.policy
+        args = parse(
+            "policy", "--peer", "alpha", "--auto-from", "alpha", "--daily", "4"
+        )
+        with self.assertRaises(ValueError):
+            await terminal.policy(b, args)
+        self.assertEqual(b.policy, old)
+        self.assertIn(a.code, output.getvalue())
+
+        def change(_):
+            permit(b, a)
+            return "yes"
+
+        answer.side_effect = change
+        with self.assertRaisesRegex(ValueError, "Права или очередь изменились"):
+            await terminal.policy(b, args)
+        self.assertFalse(b.policy["auto"])
+        answer.side_effect = None
+        answer.return_value = "yes"
+        await terminal.policy(b, args)
+        self.assertEqual(b.policy["auto"], [a.code])
+        self.assertEqual(b.policy["directions"], old["directions"])
+        self.assertFalse(b.allowed(c.code))
+        epoch = b.grant_epoch()
+        answer.reset_mock()
+        await terminal.policy(b, args)
+        answer.assert_not_called()
+        self.assertEqual(epoch, b.grant_epoch())
+
+    async def test_cli_custom_invite_needs_signatures_and_sync_is_reviewed(self):
+        from codex_pair import terminal
+
+        a, b, _ = self.begin("managed")
+        parse, answer, output = self.interactive()
+        d = self.d
+        cmd = parse(
+            "invite",
+            "delta",
+            d.code,
+            "--role",
+            "Аудитор",
+            "--status",
+            "На связи",
+            "--skill",
+            "Тестирование",
+            "--instructions",
+            "Проверь пример",
+            "--routing",
+            "work",
+        )
+        with self.assertRaises(ValueError):
+            await terminal.member(a, "invite", cmd)
+        self.assertFalse(a.get(settings.PENDING))
+        answer.return_value = "yes"
+        await terminal.member(a, "invite", cmd)
+        draft = settings.pending(a)
+        self.assertNotIn(d.code, a.team)
+        self.assertEqual(draft["members"][d.code]["routing"], ["work"])
+        self.assertEqual(draft["members"][d.code]["role"], "Аудитор")
+        self.assertIn(d.code, output.getvalue())
+        accept(a, accept(d, draft))
+        self.assertIn(d.code, a.team)
+        answer.return_value = "no"
+        with self.assertRaises(ValueError):
+            await settings.cli(a, "sync")
+        answer.return_value = "yes"
+        await settings.cli(a, "sync")
+        self.assertIn(b.code, output.getvalue())
+
+    async def test_legacy_cli_add_remove_and_join_show_exact_changes(self):
+        from codex_pair import terminal
+        from codex_pair.membership import encode
+
+        a, b = await self.new("owner-old"), self.b
+        a.adopt(
+            sign(
+                a.key,
+                {
+                    a.code: {
+                        "name": "alpha",
+                        "role": "owner",
+                        "manager": None,
+                        "areas": [],
+                    }
+                },
+                1,
+            ),
+            a.code,
+        )
+        parse, answer, output = self.interactive()
+        args = parse("invite", "beta", b.code, "--role", "worker", "--area", "api")
+        with self.assertRaises(ValueError):
+            await terminal.member(a, "invite", args)
+        self.assertNotIn(b.code, a.team)
+        answer.return_value = "yes"
+        await terminal.member(a, "invite", args)
+        self.assertEqual(a.team[b.code]["routing"], ["work"])
+        self.assertIn(b.code, output.getvalue())
+        invited = self.temp / "roster.json"
+        invited.write_bytes(encode(a.doc))
+
+        def replace(_):
+            invited.write_text("{}")
+            return "yes"
+
+        answer.side_effect = replace
+        with self.assertRaisesRegex(ValueError, "Приглашение"):
+            await terminal.join(b, invited, a.code)
+        self.assertFalse(b.doc)
+        answer.side_effect = None
+        invited.write_bytes(encode(a.doc))
+        await terminal.join(b, invited, a.code)
+        self.assertEqual(b.doc, a.doc)
+        remove = parse("remove", "beta")
+        answer.return_value = "no"
+        with self.assertRaises(ValueError):
+            await terminal.member(a, "remove", remove)
+        self.assertIn(b.code, a.team)
+        answer.return_value = "yes"
+        await terminal.member(a, "remove", remove)
+        self.assertNotIn(b.code, a.team)
+
+    async def test_cli_local_archive_confirms_after_profile_recheck(self):
+        from codex_pair import terminal
+
+        a, b, _ = self.begin("managed")
+        _, answer, output = self.interactive()
+        with self.assertRaises(ValueError):
+            await terminal.archive(a)
+        self.assertTrue(a.config.is_file())
+
+        def change(_):
+            permit(a, b)
+            return "yes"
+
+        answer.side_effect = change
+        with self.assertRaisesRegex(ValueError, "Профиль или очередь изменились"):
+            await terminal.archive(a)
+        self.assertTrue(a.config.is_file())
+        answer.side_effect = None
+        answer.return_value = "yes"
+        await terminal.archive(a)
+        self.assertFalse(a.state.exists())
+        (copy,) = self.temp.glob(a.state.name + ".revoked-*")
+        self.assertTrue((copy / "profile.json").is_file())
+        self.assertTrue((copy / "team.sqlite").is_file())
+        self.assertIn(a.code, output.getvalue())

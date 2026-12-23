@@ -268,7 +268,7 @@ def arguments(sub):
 
     parser = sub.add_parser("settings", help="Подписанные настройки проекта")
     action = parser.add_subparsers(dest="decision", required=True)
-    for name in ("show", "resolve", "pause", "resume", "discard"):
+    for name in ("show", "resolve", "pause", "resume", "discard", "sync"):
         action.add_parser(name)
     rule = action.add_parser("rules")
     rule.add_argument("management", choices=("managed", "equal"))
@@ -396,15 +396,18 @@ async def cli(p, decision, **args):
         check(doc == pending(p, current=args["current"]), CHANGED)
         private_file(args["path"], encode(doc))
         return
-    if decision == "pause":
-        print(p.code, p.root, "Остановить участие и отменить ожидающие отправки")
-        expected = p.policy_state()
-        display(expected)
-        confirm()
-        await p.verify()
+    if decision in ("pause", "sync"):
+        from .terminal import approve as confirm_local
+
         with p.transaction():
-            check(p.policy_state() == expected, CHANGED)
-            pause(p)
+            view = activity(p, decision)
+        question = (
+            "Остановить участие и отменить ожидающие отправки?"
+            if decision == "pause"
+            else "Передать подписанные настройки этим участникам?"
+        )
+        await confirm_local(p, question, view)
+        act(p, decision, view)
         return
     if decision == "discard":
         check(p.get(PENDING), "Нет запроса")
@@ -429,7 +432,7 @@ async def cli(p, decision, **args):
         return
     if decision == "review":
         args["offered"] = read_json(args["path"])
-    elif decision == "member":
+    elif decision == "member" and "path" in args:
         args["member"] = read_json(args["path"])
     with p.transaction():
         proposed = prepare(p, decision, **args)

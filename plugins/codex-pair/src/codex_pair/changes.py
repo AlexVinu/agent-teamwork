@@ -96,6 +96,7 @@ def reference_plan(p, mode, files, repo=None):
         "project": str(p.root),
         "profile": p.code,
         "revision": p.doc["revision"],
+        "epoch": p.grant_epoch(),
         "previous": p.get("git", {"mode": "off"}),
         "next": cfg,
         "cancel": [key for key, in p.db.execute(
@@ -369,10 +370,31 @@ def publication(p, key, confirmed=None):
     return url
 
 
-def release(p, key, *, expected=None):
-    check(own_resources(p.doc,p.code), "Только владелец")
+def release_plan(p, key):
+    check(own_resources(p.doc, p.code), "Только владелец")
+    row = p.db.execute(
+        "SELECT path,state,base FROM edits WHERE id=?", (key,)
+    ).fetchone()
+    check(row and row[1] != "released", "Нет активного резервирования")
+    path, state, base = row
+    return {
+        "project": str(p.root),
+        "profile": p.code,
+        "revision": p.doc["revision"],
+        "epoch": p.grant_epoch(),
+        "id": key,
+        "path": path,
+        "state": state,
+        "base": base,
+    }
+
+
+def release(p, key, *, expected=None, confirmed=None):
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
+        plan = release_plan(p, key)
+        if confirmed is not None:
+            check(plan == confirmed, "Резервирование изменилось")
         if expected is not None:
             check(p.db.execute("SELECT path,state,base FROM edits WHERE id=?", (key,)).fetchone()
                   == tuple(expected), "Резервирование изменилось")
