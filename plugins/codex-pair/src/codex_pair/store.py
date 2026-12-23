@@ -12,7 +12,7 @@ from pathlib import Path
 
 import iroh
 
-from . import account, maintenance, vault
+from . import account, maintenance, reassignment, vault
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import private, status_io, worker_lock
@@ -299,6 +299,10 @@ class Project:
             "revision": self.doc.get("revision"),
             "policy": self.policy,
             "accept_files": self.get("accept_files", False),
+            "outbox_routes": dict(self.db.execute(
+                "SELECT id,peer FROM q WHERE side='out' AND status IN ('queued','waiting') "
+                "AND kind!='roster'"
+            )),
             "outbox": [item for item, in self.db.execute(
                 "SELECT id FROM q WHERE side='out' AND status IN ('queued','waiting') "
                 "AND kind!='roster' ORDER BY rowid"
@@ -796,6 +800,7 @@ class Project:
                 kind == "task"
                 and not to
                 and not file
+                and not source
                 and self.policy.get("fallback")
             ):
                 self.db.execute("INSERT INTO fallback VALUES(?,?,1)", (d["id"], key))
@@ -845,18 +850,16 @@ class Project:
             moved = 0
             for key, raw in rows:
                 task = json.loads(raw)
-                if "file" in task:
+                if {"file", "source", "trail"}.intersection(task) or reassignment.pinned(self, key):
                     continue
                 try:
+                    self.visible(task)
                     dest = self.choose(task.get("area"), pool)
                     task["to"] = dest
                     self.authorize(self.code, dest, task)
                 except ValueError:
                     continue
-                self.db.execute(
-                    "UPDATE q SET peer=?,data=? WHERE id=?", (dest, encode(task), key)
-                )
-                self.db.execute("UPDATE fallback SET active=0 WHERE task=?", (key,))
+                reassignment.change_recipient(self, task, peer)
                 moved += 1
             return moved
 
@@ -1199,6 +1202,14 @@ class Project:
             self.visible(item)
             return self.enqueue("answer", answer, parent=item["id"])
 
+    def finish_delivery(self, peer, key, *, accepted):
+        # A previous recipient may still be responding after a manual replacement.
+        with self.db:
+            return self.db.execute(
+                "UPDATE q SET status=? WHERE id=? AND peer=? AND side='out' AND status='queued'",
+                ("delivered" if accepted else "rejected", key, peer),
+            ).rowcount
+
     def change(self, key, old, new):
         with self.db:
             return self.db.execute(
@@ -1216,6 +1227,14 @@ class Project:
                 if n:
                     await self.verify()
                 return json.loads(row[0])
+            terminal = self.db.execute(
+                "SELECT status FROM q WHERE id=? AND side='out' AND kind='task' "
+                "AND status IN ('rejected','cancelled','revoked','blocked')", (key,)
+            ).fetchone()
+            if terminal:
+                if n:
+                    await self.verify()
+                return {"status": terminal[0], "id": key}
             if n < seconds:
                 await asyncio.sleep(1)
         return {"status": "pending", "id": key}

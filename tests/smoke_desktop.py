@@ -40,6 +40,7 @@ async def demo(self, request):
                 "manager": "alpha",
                 "role": "worker",
             },
+            "gamma": {"name": "gamma", "areas": [], "manager": "alpha", "role": "worker"},
         },
         "policy": {"types": ["message"], "auto": [], "files": []},
         "active_tasks": {},
@@ -48,7 +49,7 @@ async def demo(self, request):
         "worker": None,
         "accept_files": False,
         "history": [],
-        "board": [],
+        "board": [{"id":"outgoing", "peer":"beta", "side":"out", "status":"delivered", "text":"title"}],
         "chat": [],
         "edits": [],
     }
@@ -85,6 +86,14 @@ def exercise(window):
                 isinstance(w, tk.Toplevel) and "beta" in w.title()
                 for w in widgets(window)
             )
+            board = next(w for w in widgets(window) if w.winfo_class() == "Treeview" and w.exists("outgoing"))
+            board.selection_set("outgoing")
+            buttons["Переназначить…"].invoke()
+            dialog = window.grab_current()
+            assert isinstance(dialog, tk.Toplevel) and dialog.title() == "Переназначить задание"
+            target = next(w for w in widgets(dialog) if w.winfo_class() == "TCombobox")
+            assert tuple(target.cget("values")) == ("gamma",)
+            dialog.destroy()
             for action, title in (("Права","Права проекта"), ("Эталон…","Эталон Git"),
                                   ("Поручить","Поручить задание"),("Написать всем","Общий чат")):
                 buttons[action].invoke()

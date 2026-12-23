@@ -7,7 +7,16 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import __version__, appearance, invites, language, maintenance, presets, transfer
+from . import (
+    __version__,
+    appearance,
+    invites,
+    language,
+    maintenance,
+    presets,
+    reassignment,
+    transfer,
+)
 from . import controls as dialogs
 from .dashboard import ENTRY, Workspace
 from .directory import card, hierarchy
@@ -161,6 +170,15 @@ def launch():
                 result = future.result()
             except Exception as error:  # noqa: BLE001 - show worker errors in the window
                 notice.set(tr(safe_error(error)))
+                return
+            if op == "preview_reassign":
+                notice.set(tr("Проверьте параметры"))
+                dialogs.confirm(
+                    window,
+                    tr("Переназначить задание"),
+                    reassignment.summary(result),
+                    lambda: request("reassign", **fields, confirmed=result),
+                )
                 return
             if op in ("preview_dispatch", "preview_reference"):
                 dispatch = op == "preview_dispatch"
@@ -1116,6 +1134,21 @@ def launch():
         if selected:
             request("review" if key == "edits" else "read", args={"id": selected[0]})
 
+    def reassign():
+        if busy or not state:
+            return
+        selected = tables["board"].selection()
+        item = next((row for row in state["board"] if row["id"] in selected), None)
+        if (
+            not item
+            or item["side"] != "out"
+            or item["status"] not in ("queued", "delivered")
+            or item.get("redacted")
+        ):
+            notice.set(tr("Выберите незавершённое исходящее задание"))
+            return
+        dialogs.reassign(window, state, request, item)
+
     tables = {}
     for key, label in (
         ("chat", tr("Общий чат")),
@@ -1145,6 +1178,7 @@ def launch():
         elif key == "board":
             button(controls, tr("Поручить"), lambda: compose("delegate"))
             button(controls, tr("Ответить"), lambda: compose("answer"))
+            owner_actions.append(button(controls, tr("Переназначить…"), reassign))
         elif key == "history":
             button(controls, tr("Личное сообщение"), lambda: compose("direct"))
         columns = (

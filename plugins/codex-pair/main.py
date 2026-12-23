@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from codex_pair import __version__, changes, maintenance, review, transfer
+from codex_pair import __version__, changes, maintenance, reassignment, review, transfer
 from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, join_notice, private_file
@@ -87,6 +87,9 @@ def parse():
     sub.add_parser("publish").add_argument("id")
     sub.add_parser("assemble").add_argument("ids", nargs="+")
     sub.add_parser("release").add_argument("id")
+    replace = sub.add_parser("reassign")
+    replace.add_argument("id")
+    replace.add_argument("--to", required=True)
     edit = sub.add_parser("edit")
     edit.add_argument("file")
     edit.add_argument("text")
@@ -215,6 +218,14 @@ async def execute(args):
             ).strip() == preview["commit"], "Публикация отменена")
             await p.verify()
             print(changes.publication(p, args["id"], preview))
+        elif op == "reassign":
+            preview = reassignment.plan(p, args["id"], args["to"])
+            print(reassignment.summary(preview))
+            check(sys.stdin.isatty() and input(
+                "Для переназначения введите имя нового исполнителя\n"
+            ).strip() == args["to"], "Переназначение отменено")
+            await p.verify()
+            print(json.dumps(reassignment.apply(p, args["id"], args["to"], preview)))
         elif op == "release":
             changes.release(p, args["id"])
         elif op == "invite":

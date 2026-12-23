@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
-from . import changes, invites, maintenance, review
+from . import changes, invites, maintenance, reassignment, review
 from .agents import PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
@@ -201,6 +201,10 @@ class Panel:
                     result = changes.assign(p, **args, confirmed=d["confirmed"])
                 else:
                     result = p.send(kind, **args, confirmed=d["confirmed"])
+            elif op == "preview_reassign":
+                return reassignment.plan(p, d["id"], d["to"])
+            elif op == "reassign":
+                result = reassignment.apply(p, d["id"], d["to"], d.get("confirmed"))
             elif op == "collect":
                 result = await p.collect(d["batch"], 0)
             elif op == "assemble":

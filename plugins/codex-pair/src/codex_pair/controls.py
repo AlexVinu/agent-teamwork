@@ -542,3 +542,46 @@ def reference(window, state, request):
     ttk.Button(panel, text=tr("Проверить эталон…"), command=preview).pack(
         anchor="e", pady=5
     )
+
+
+def reassign(window, state, request, item):
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    allowed = state["policy"].get("peers")
+    names = sorted(
+        name
+        for name, peer in participants(state).items()
+        if peer not in state["isolated"]
+        and (allowed is None or peer in allowed)
+        and name != item["peer"]
+        and state["team"][peer]["role"] != "observer"
+    )
+    title = tr("Переназначить задание")
+    if not names:
+        messagebox.showwarning(
+            title, tr("Нет других разрешённых исполнителей"), parent=window
+        )
+        return
+    dialog = tk.Toplevel(window)
+    dialog.title(title)
+    dialog.transient(window)
+    dialog.grab_set()
+    panel = ttk.Frame(dialog, padding=16)
+    panel.pack(fill="both", expand=True)
+    ttk.Label(panel, text=tr("Предыдущий исполнитель") + " · " + item["peer"]).pack(
+        anchor="w"
+    )
+    ttk.Label(panel, text=tr("Новый исполнитель")).pack(anchor="w", pady=(12, 4))
+    target = ttk.Combobox(panel, values=names, width=48, state="readonly")
+    target.pack(fill="x")
+    target.current(0)
+
+    def preview():
+        to = target.get()
+        dialog.destroy()
+        request("preview_reassign", id=item["id"], to=to, revision=state["revision"])
+
+    ttk.Button(panel, text=tr("Проверить отправку…"), command=preview).pack(
+        anchor="e", pady=(12, 0)
+    )

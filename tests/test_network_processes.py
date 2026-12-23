@@ -174,8 +174,9 @@ class Processes(unittest.IsolatedAsyncioTestCase):
                 await send([p.doc, here])
                 link.routes[peer] = await receive()
                 # Suppress the local ACK commit after the peer persisted the task.
-                with patch.object(p, "change", return_value=0):
+                with patch.object(p, "finish_delivery", return_value=0) as ack:
                     await asyncio.wait_for(link.deliver(peer, job["id"]), 15)
+                ack.assert_called_once_with(peer, job["id"], accepted=True)
                 await send(job["id"])
                 self.assertEqual(await receive(), {"status": "received"})
                 self.assertEqual(p.history()[0]["status"], "queued")

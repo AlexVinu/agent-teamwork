@@ -104,9 +104,9 @@ class LocalLink(Link):
             try:
                 dest.p.receive(sender, json.loads(wire))
             except (ValueError, TypeError, KeyError, sqlite3.IntegrityError):
-                self.p.change(item, "queued", "rejected")
+                self.p.finish_delivery(peer, item, accepted=False)
                 return
-            self.p.change(item, "queued", "delivered")
+            self.p.finish_delivery(peer, item, accepted=True)
         for link, other in ((self, peer), (dest, sender)):
             link.last = "local"
             if link.can_probe(other):

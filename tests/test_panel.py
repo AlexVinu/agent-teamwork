@@ -83,6 +83,35 @@ class PanelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("approve_link",**{**fields,"link":new_link})
 
+    def test_reassign_preview_and_exact_replacement(self):
+        from codex_pair.reassignment import summary
+
+        a = self.call("open", mode="owner", name="first")
+        for name in ("second", "third"):
+            member = self.call("open", name, mode="member")
+            self.call(
+                "invite",
+                name=name,
+                key=member["public_id"],
+                role="worker",
+                manager=a["public_id"],
+                areas=[],
+            )
+        task = self.call("delegate", args={"text": "original", "to": "second"})[
+            "result"
+        ][0]
+        fields = {"id": task["id"], "to": "third"}
+        plan = self.call("preview_reassign", **fields)
+        for name in ("original", "second", "third", task["id"]):
+            self.assertIn(name, summary(plan))
+        with self.assertRaises(ValueError):
+            self.call("reassign", **fields)
+        state = self.call("reassign", **fields, confirmed=plan)
+        self.assertTrue(state["history"][0]["reassigned"])
+        self.assertEqual(state["board"][0]["peer"], "third")
+        with self.assertRaises(ValueError):
+            self.call("reassign",**fields,confirmed=plan)
+
     def test_native_policy_roundtrip_and_stale_consent(self):
         from codex_pair.controls import policy_diff, policy_form, validate_form
 

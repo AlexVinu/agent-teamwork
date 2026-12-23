@@ -324,9 +324,7 @@ class Link:
                 self.last = route(conn)
                 if ack == item.encode():
                     self.seen(peer, conn)
-                self.p.change(
-                    item, "queued", "delivered" if ack == item.encode() else "rejected"
-                )
+                self.p.finish_delivery(peer, item, accepted=ack == item.encode())
             finally:
                 conn.close(0, b"done")
 

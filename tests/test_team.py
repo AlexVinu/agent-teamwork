@@ -866,6 +866,106 @@ class Team(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             mcp_output(self.a, "review", {"diff": "+" + token})
 
+    async def test_reassign_after_lost_ack_retains_dependencies_and_rejects_late_answers(
+        self,
+    ):
+        from codex_pair import reassignment
+
+        a, b, c = self.a, self.b, self.c
+        first, second = a.distribute(
+            [
+                {"text": "calculate", "to": "beta"},
+                {"text": "done", "to": "beta", "after": [1]},
+            ]
+        )
+        key = first["id"]
+        b.receive(a.code, json.loads(a.prepare_delivery(b.code, key)))
+        old = b.read(b.send("answer", "old", parent=key)[0]["id"])
+        preview = reassignment.plan(a, key, "gamma")
+        previous = a.policy_state()
+        with self.assertRaises(ValueError):
+            reassignment.apply(a, key, "gamma", dict(preview, status="delivered"))
+        self.assertEqual(a.read(key)["to"], b.code)
+        reassignment.apply(a, key, "gamma", preview)
+        self.assertNotEqual(a.policy_state(), previous)
+        self.assertIsNone(a.prepare_delivery(b.code, key))
+        for accepted in (False, True):
+            self.assertFalse(a.finish_delivery(b.code, key, accepted=accepted))
+        with self.assertRaises(ValueError):
+            a.receive(b.code, old)
+        self.assertEqual([x["status"] for x in a.progress(key)], ["queued", "waiting"])
+        c.receive(a.code, json.loads(a.prepare_delivery(c.code, key)))
+        self.assertTrue(a.finish_delivery(c.code, key, accepted=True))
+        other = Project(a.root, a.state)
+        self.addCleanup(lambda: other.db.close())
+        await other.verify()
+        with self.assertRaisesRegex(ValueError, "менялся"):
+            reassignment.plan(other, key, "beta")
+        reply = c.read(c.send("answer", "new", parent=key)[0]["id"])
+        other.receive(c.code, reply)
+        other.receive(c.code, reply)
+        with self.assertRaises(ValueError):
+            a.receive(b.code, old)
+        self.assertEqual((await a.wait(key, 0))["text"], "new")
+        result = await a.collect(key, 0)
+        self.assertEqual((result["answered"], result["pending"]), (1, 1))
+        part, rest = result["parts"]
+        self.assertEqual(part["to"], "gamma")
+        self.assertTrue(part["reassigned"])
+        self.assertEqual(
+            (rest["id"], rest["after"], rest["status"]), (second["id"], [1], "queued")
+        )
+        self.assertEqual(sum(r["event"] == "reassigned" for r in a.audit()), 1)
+
+    async def test_reassignment_requires_owner_unchanged_consent_and_plain_task(self):
+        from codex_pair import reassignment
+
+        a, b, c = self.a, self.b, self.c
+        path = a.root / "example.txt"
+        path.write_text("test")
+        a.configure(["task", "answer"], [path.name], [])
+        author, review = a.distribute(
+            [{"text": "task", "to": "beta"}, {"text": "review", "review_of": 1}]
+        )
+        file = a.send("task", "file", to="beta", file=path.name)[0]
+        for job in (file, author, review):
+            with self.assertRaises(ValueError):
+                reassignment.plan(a, job["id"], "gamma")
+        item = b.send("task", "only owner", to="alpha")[0]["id"]
+        with self.assertRaisesRegex(ValueError, "владелец"):
+            reassignment.plan(b, item, "gamma")
+        a.receive(b.code, b.read(item))
+        delegated = a.send("task", "no forwarding", to="gamma", source=item)[0]["id"]
+        with self.assertRaises(ValueError):
+            reassignment.plan(a, delegated, "beta")
+        new = a.send("task", "independent", to="beta")[0]["id"]
+        plan = reassignment.plan(a, new, "gamma")
+        a.finish_delivery(b.code, new, accepted=True)
+        with self.assertRaises(ValueError):
+            reassignment.apply(a, new, "gamma", plan)
+        plan = reassignment.plan(a, new, "gamma")
+        a.quarantine(c.code, True, a.doc["revision"])
+        with self.assertRaises(ValueError):
+            reassignment.apply(a, new, "gamma", plan)
+        a.quarantine(c.code, False, a.doc["revision"])
+        with self.assertRaises(ValueError):
+            reassignment.apply(a, new, "gamma", plan)
+        b.receive(a.code, a.read(new))
+        plan = reassignment.plan(a, new, "gamma")
+        a.receive(b.code, b.read(b.send("answer", "first", parent=new)[0]["id"]))
+        with self.assertRaises(ValueError):
+            reassignment.apply(a, new, "gamma", plan)
+
+    async def test_wait_stops_on_rejection_and_blocked_dependents(self):
+        a = self.a
+        job, followup = a.distribute([
+            {"text":"first", "to":"beta"}, {"text":"finish", "after":[1]}
+        ])
+        self.assertTrue(a.finish_delivery(self.b.code,job["id"],accepted=False))
+        for item, status in ((job, "rejected"), (followup, "blocked")):
+            answer = await asyncio.wait_for(a.wait(item["id"], 90), 1)
+            self.assertEqual(answer,{"status":status,"id":item["id"]})
+
     async def test_fallback_freezes_before_first_write(self):
         a, b, c = self.a, self.b, self.c
         names = ["beta", "gamma"]

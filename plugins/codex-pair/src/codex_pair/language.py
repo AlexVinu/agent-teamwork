@@ -2,6 +2,18 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Переназначить…": "Reassign…",
+    "Переназначить задание": "Reassign task",
+    "Предыдущий исполнитель": "Previous assignee",
+    "Новый исполнитель": "New assignee",
+    "Проверьте текст задания": "Review the task text",
+    "Предыдущий исполнитель мог получить текст и продолжить работу. Его ответ больше не будет принят. Возможны расходы на обе попытки.": "The previous assignee may already have the text and continue working. Their reply will be rejected. Both attempts may cost money.",
+    "Выберите незавершённое исходящее задание": "Select an unfinished outgoing task",
+    "Нет других разрешённых исполнителей": "No other assignees are permitted",
+    "Исполнитель уже менялся": "The task has already been reassigned",
+    "Только владелец": "Owner only",
+    "Для вложений, подзадач и ревью исполнитель закреплён": "Attachments, delegated tasks and reviews have a fixed assignee",
+    "Задание изменилось. Подтвердите переназначение заново": "The task has changed. Check the reassignment again",
     " · проверьте доступную память": " · check available memory",
     " · проверьте модель и разрешения": " · check model and permissions",
     "Текущая генерация будет прервана.": "Any active generation will be interrupted.",
