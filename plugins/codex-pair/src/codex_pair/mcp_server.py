@@ -7,13 +7,13 @@ import os
 from functools import wraps
 
 from . import __version__, consent, maintenance
-from .agents import Agent
+from .agents import DESKTOP_CLIENTS, Agent
 from .files import check
 from .store import Project
 from .tools import OPERATIONS, Actions, action, mcp_error, mcp_output
 
 
-def create_server(root, provider="codex", expected=None):
+def endpoint(name):
     # FastMCP reads settings on first import. The project directory can be untrusted.
     os.environ.update(
         FASTMCP_ENV_FILE=os.devnull,
@@ -35,14 +35,21 @@ def create_server(root, provider="codex", expected=None):
                     "Неизвестный инструмент или неверные аргументы"
                 ) from None
 
-    server = FastMCP(
-        "codex-pair",
+    return FastMCP(
+        name,
         version=__version__,
         middleware=[SafeErrors()],
         strict_input_validation=True,
         mask_error_details=True,
         tasks=False,
     )
+
+
+def create_server(root, provider="codex", expected=None):
+    check(provider not in DESKTOP_CLIENTS, "Используйте расширение для чата")
+    server = endpoint("codex-pair")
+    from fastmcp.exceptions import ToolError
+
     agent = None
     connecting = asyncio.Lock()
 

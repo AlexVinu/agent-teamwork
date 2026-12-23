@@ -14,6 +14,7 @@ from .inference import Model
 from .native import private
 
 PROVIDERS = ("codex", "claude", "gemini", "local")
+DESKTOP_CLIENTS = ("claude-desktop", "gemini-desktop")
 
 
 async def claude_preflight(executable=None):
@@ -110,6 +111,14 @@ class Agent:
 
     @classmethod
     async def connect(cls, provider, base=None, *, settings=None):
+        if provider in DESKTOP_CLIENTS:
+            # The local extension cannot attest to the active chat or its account.
+            base = base or Path.home() / ".local/share/codex-teamwork"
+            base.mkdir(mode=0o700, parents=True, exist_ok=True)
+            check(not base.is_symlink(), "Небезопасный каталог")
+            return cls(
+                provider, binding(provider, "desktop", vault.device_key(base)), base
+            )
         if provider == "local":
             check(
                 isinstance(settings, dict) and "model" in settings,
@@ -131,6 +140,12 @@ class Agent:
         )
 
     async def identity(self, secret):
+        if self.provider in DESKTOP_CLIENTS:
+            current = binding(self.provider, "desktop", vault.device_key(self.base))
+            check(
+                hmac.compare_digest(current, self._email), "Изменился ключ устройства"
+            )
+            return binding(self.provider, current, secret)
         if self.model:
             return binding(self.provider, self.model.identity, secret)
         current = await login(self.provider)
@@ -161,6 +176,7 @@ class Agent:
         )
 
     async def solve(self, task):
+        check(self.provider not in DESKTOP_CLIENTS, "Доступен только ручной ответ")
         if self.model:
             return await self.model.solve(task, self.base)
         if self.provider == "codex":

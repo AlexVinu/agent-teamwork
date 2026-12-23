@@ -317,8 +317,10 @@ def summary(plan):
 
 async def native_operation(agent, op, root, *, path=None, password=None, approved=None):
     """Deliberately independent of both MCP and the legacy HTTP control channel."""
+    from .agents import DESKTOP_CLIENTS
     from .store import Project
 
+    check(agent.provider not in DESKTOP_CLIENTS, "Профиль чата привязан к устройству")
     p = Project(root, agent=agent)
     try:
         if op == "import":

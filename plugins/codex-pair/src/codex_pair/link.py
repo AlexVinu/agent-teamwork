@@ -10,6 +10,7 @@ from contextlib import nullcontext
 import iroh
 
 from . import account, gemini, maintenance, quarantine, synchronization
+from .agents import DESKTOP_CLIENTS
 from .files import MAX_WIRE, check
 from .inference import LowMemory
 from .native import check_database, status_io, worker_lock
@@ -70,6 +71,7 @@ class Link:
             await self.p.verify()
 
     async def check_generation(self):
+        check(not self.left or self.p.provider not in DESKTOP_CLIENTS, "Доступен только ручной ответ")
         check(not self.left or not self.p.paused(), quarantine.PAUSED)
         if self.left and self.epoch is None:
             self.epoch = self.p.grant_epoch()
@@ -89,6 +91,7 @@ class Link:
             await gemini.preflight()
 
     async def start(self, *, internet=False, listen=None, routes=None, presence=False):
+        check(self.p.provider not in DESKTOP_CLIENTS, "Профиль чата работает только локально")
         await self.verify()
         await self.check_generation()
         check(self.p.code in self.p.team, "Нужно приглашение")
@@ -419,6 +422,8 @@ class Link:
                 await asyncio.sleep(0.5)
 
     def permitted(self, task):
+        if self.p.provider in DESKTOP_CLIENTS:
+            return False
         if self.epoch is not None and self.epoch != self.p.grant_epoch():
             return False
         if "trail" in task or "source" in task:

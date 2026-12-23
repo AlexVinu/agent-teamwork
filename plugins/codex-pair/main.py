@@ -20,7 +20,7 @@ from codex_pair import (
     review,
     transfer,
 )
-from codex_pair.agents import PROVIDERS, Agent
+from codex_pair.agents import DESKTOP_CLIENTS, PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, join_notice, private_file
 from codex_pair.native import worker_lock
@@ -44,6 +44,7 @@ def parse():
     sub.add_parser("update-window",help="Выбрать подписанный пакет в отдельном окне")
     sub.add_parser("ui")
     sub.add_parser("desktop")
+    sub.add_parser("desktop-mcp").add_argument("client", choices=DESKTOP_CLIENTS)
     sub.add_parser("codex-login", help="Отдельный вход ChatGPT для автоответов")
     sub.add_parser("codex-logout", help="Завершить сессию автоответов Codex")
     trial = sub.add_parser("device-check", help="Временная проверка с другим Codex")
@@ -154,6 +155,10 @@ async def main():
     if args["op"] == "update":
         from codex_pair.update import run
         return run(args["package"], args["apply"])
+    if args["op"] == "desktop-mcp":
+        from codex_pair.desktop_chat import serve
+
+        return await serve(args["client"])
     if args["op"] == "mcp":
         return await execute(args)
     with maintenance.session(args["op"]):

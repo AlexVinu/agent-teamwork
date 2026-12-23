@@ -162,7 +162,11 @@ def tray_image(window):
 
 
 def active_count(workspace):
-    return sum(not job.done() for job in list(workspace.hub.tasks.values())) + sum(
+    exchanges = sum(
+        1 for panel in list(workspace.panels.values())
+        if panel.exchange and panel.exchange.alive()
+    )
+    return exchanges + sum(not job.done() for job in list(workspace.hub.tasks.values())) + sum(
         job.poll() is None
         for panel in list(workspace.panels.values())
         for job in list(panel.jobs.values())

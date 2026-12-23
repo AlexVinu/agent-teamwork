@@ -57,6 +57,19 @@ class Removal(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.repo / "keep").exists())
         self.cli.assert_not_called()
 
+    def test_active_desktop_chat_prevents_removal_and_revoked_exchange_is_purged(self):
+        channel=self.base/"chat-claude-desktop"
+        channel.mkdir(mode=0o700)
+        (channel/"active").write_text("stale")
+        (self.base/"appearance.json").write_text("{}")
+        with worker_lock(channel), self.assertRaisesRegex(ValueError, "Закройте панель"):
+            self.remove(api["plan"](self.base, True))
+        self.assertTrue(self.plugin.is_dir())
+        self.remove(api["plan"](self.base,True))
+        self.assertFalse(channel.exists())
+        self.assertFalse((self.base/"appearance.json").exists())
+        self.assertTrue((self.base/"private-notes").is_file())
+
     def test_purge_only_selected_installation(self):
         self.remove(api["plan"](self.base, True))
         self.assertFalse(self.project.config.exists())

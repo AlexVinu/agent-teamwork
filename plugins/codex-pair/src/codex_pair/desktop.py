@@ -12,6 +12,7 @@ from . import (
     appearance,
     codex_profile,
     consent,
+    desktop_export,
     invites,
     language,
     maintenance,
@@ -94,7 +95,7 @@ def launch():
     window.title("Agent Teamwork")
     window.geometry("1120x665")
     window.minsize(800, 500)
-    workspace = Workspace()
+    workspace = Workspace(desktop=True)
     executor = ThreadPoolExecutor(max_workers=1)
     agent = None
     state = None
@@ -152,6 +153,9 @@ def launch():
         nonlocal busy
         if busy or not agent:
             notice.set(tr("Сначала подключите профиль"))
+            return
+        if workspace.panels[agent].agent.provider in desktop_export.CLIENTS:
+            notice.set(tr("Профиль чата привязан к устройству"))
             return
         if fields is None:
             fields = transfer.choose(window, mode, state)
@@ -227,6 +231,20 @@ def launch():
             except Exception as error:  # noqa: BLE001 - show worker errors in the window
                 notice.set(tr(safe_error(error)))
                 return
+            if op == "preview_chat":
+                notice.set(tr("Проверьте параметры"))
+                dialogs.confirm(
+                    window,
+                    tr("Чаты приложений"),
+                    desktop_export.summary(result),
+                    lambda: request("open_chat", **fields, confirmed=result),
+                )
+                return
+            if op == "end_chat":
+                state["chat_until"] = None
+                render()
+                notice.set(tr("Обмен закрыт"))
+                return
             if op == "preview_approval":
                 notice.set(tr("Проверьте параметры"))
                 dialogs.confirm(
@@ -286,7 +304,8 @@ def launch():
                     settings.destroy()
                     window.destroy()
                 else:
-                    if state and state["running"]:
+                    if state:
+                        state["chat_until"] = None
                         state["running"] = False
                         state["worker"] = None
                         render()
@@ -315,6 +334,17 @@ def launch():
                 notice.set(tr("Проект · ") + state["project"])
             render()
             settings.update(previous, state)
+            if op == "open_chat":
+                tip = (
+                    tr(
+                        "В чате вызовите pair_inbox, затем pair_answer. Проверьте ответ в разделе «Запросы MCP»."
+                    )
+                    if fields.get("task")
+                    else tr(
+                        "В чате вызовите pair_send для участника {name}. Проверьте сообщение в разделе «Запросы MCP»."
+                    ).format(name=fields["to"])
+                )
+                messagebox.showinfo(tr("Обмен открыт на 10 минут"), tip, parent=window)
             if op in ("issue_link", "reply_link"):
                 show_link(state["result"])
             elif op == "approve_link":
@@ -452,7 +482,9 @@ def launch():
         running = bool(state and state["running"])
         external = bool(state and state["worker"] and not running)
         connection.set(
-            tr("Карантин") if state and state.get("paused") else route_label(state)
+            tr("Карантин")
+            if state and state.get("paused")
+            else route_label(state)
             if running
             else tr("Внешний процесс")
             if external
@@ -474,11 +506,18 @@ def launch():
             if state
             else ""
         )
-        stop.configure(state="normal" if running else "disabled")
+        manual = bool(state and state.get("provider") in desktop_export.CLIENTS)
+        active = bool(state and state.get("chat_until"))
+        stop.configure(state="normal" if running or active else "disabled")
+        if active:
+            connection.set(connection.get() + " · " + tr("Обмен с чатом открыт"))
         for button in starts:
             button.configure(
                 state="normal"
-                if state and state["revision"] and not (running or external)
+                if state
+                and state["revision"]
+                and not (running or external)
+                and (not manual or button is starts[0])
                 else "disabled"
             )
 
@@ -581,7 +620,15 @@ def launch():
         )
         entries["model"].focus_set()
 
+    def chats():
+        if not busy:
+            selection = tables["board"].selection()
+            desktop_export.choose(
+                window, state, request, selection[0] if selection else None
+            )
+
     button(header, tr("Локальная"), connect_model)
+    button(header, tr("Чаты…"), chats)
     identity = tk.StringVar(value=tr("Выберите профиль"))
     ttk.Label(header, textvariable=identity).pack(side="right")
     bar = row()

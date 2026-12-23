@@ -14,7 +14,7 @@ from pathlib import Path
 from socketserver import TCPServer
 
 from . import changes, consent, invites, maintenance, quarantine, reassignment, review
-from .agents import PROVIDERS, Agent
+from .agents import DESKTOP_CLIENTS, PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
 from .privacy import safe_error
@@ -34,6 +34,7 @@ class Panel:
         self.index = self.home / "folders.json"
         self.jobs = {}
         self.pending_join = None
+        self.exchange = None
         self.lock = threading.RLock()
 
     def folders(self):
@@ -47,7 +48,14 @@ class Panel:
         temp.write_text(json.dumps(roots))
         temp.replace(self.index)
 
+    def close_exchange(self, root=None):
+        with self.lock:
+            if self.exchange and (root is None or self.exchange.root == Path(root)):
+                self.exchange.close()
+                self.exchange = None
+
     def stop(self, root):
+        self.close_exchange(root)
         if self.hub:
             self.hub.stop((self.agent.id, root))
         job = self.jobs.pop(root, None)
@@ -106,6 +114,10 @@ class Panel:
             )
             return result.stdout.strip()
         root = str(Path(d["root"]).expanduser().resolve())
+        # Stopping a grant must work even when its project has disappeared.
+        if op == "end_chat":
+            self.close_exchange(root)
+            return {"closed": True}
         if op == "stop":
             self.stop(root)
         if op == "forget":
@@ -116,6 +128,8 @@ class Panel:
         try:
             if op == "open":
                 if not p.config.exists():
+                    check(p.provider not in DESKTOP_CLIENTS or d.get("mode") == "member",
+                          "Создайте участника чата и добавьте его через профиль владельца")
                     check(
                         d["mode"] in ("owner", "member"),
                         "В этой папке пока нет профиля",
@@ -132,7 +146,17 @@ class Panel:
             if "revision" in d:
                 check(d["revision"] == p.doc.get("revision"), "Состав команды изменился")
             result = None
-            if op == "issue_link":
+            if op in ("preview_chat", "open_chat"):
+                from . import desktop_chat
+                params = {"to": d.get("to"), "task": d.get("task")}
+                if op == "preview_chat":
+                    with p.transaction():
+                        return desktop_chat.preview(p, **params)
+                with self.lock:
+                    check(not self.exchange or not self.exchange.alive(), desktop_chat.BUSY)
+                    self.close_exchange()
+                    self.exchange = desktop_chat.Exchange(p, params, d.get("confirmed"))
+            elif op == "issue_link":
                 result = invites.issue(p, d["minutes"])
             elif op == "reply_link":
                 result = invites.respond(p, d["link"], d["owner"])
@@ -177,6 +201,7 @@ class Panel:
             elif op == "remove":
                 p.edit(d["key"], None)
             elif op == "policy":
+                check(p.provider not in DESKTOP_CLIENTS or not d["auto"], "Доступен только ручной ответ")
                 p.configure(
                     d["types"],
                     d["files"],
@@ -238,6 +263,9 @@ class Panel:
                 )
                 maintenance.ready()
                 count = int(d["count"])
+                check(p.provider not in DESKTOP_CLIENTS or
+                      (not count and d.get("network") == "local" and not d.get("share_slot")),
+                      "Профиль чата работает только локально без автоответов")
                 epoch = d["expected"]["epoch"] if "expected" in d else p.grant_epoch()
                 report_stops = d.get("report_stops") is True
                 check(not report_stops or (count > 0 and "expected" in d),
@@ -321,6 +349,8 @@ class Panel:
                     "SELECT peer,status FROM q WHERE kind='roster' AND side='out'"
                 )),
                 "approvals": consent.pending(p),
+                "chat_until": self.exchange.expires if self.exchange and
+                    self.exchange.root == p.root and self.exchange.alive() else None,
                 "running": self.running(root),
                 "history": p.history(),
                 "current_tasks": p.current_tasks(),
@@ -353,7 +383,8 @@ class Panel:
 class Workspace:
     """One dashboard, one independent controller per signed-in provider account."""
 
-    def __init__(self, base=None):
+    def __init__(self, base=None, *, desktop=False):
+        self.desktop = desktop
         self.base = base
         self.panels = {}
         self.hub = LocalHub()
@@ -363,9 +394,13 @@ class Workspace:
         if d["op"] == "stop_all":
             await asyncio.to_thread(self.close)
             return {"stopped": True}
+        if self.desktop and d["op"] in ("connect", "open"):
+            for existing in self.panels.values():
+                existing.close_exchange()
         if d["op"] == "connect":
             provider = d["provider"]
-            check(provider in PROVIDERS, "Неизвестный агент")
+            check(provider in PROVIDERS or self.desktop and provider in DESKTOP_CLIENTS,
+                  "Неизвестный агент")
             try:
                 if provider == "local":
                     agent = await Agent.connect(provider, self.base, settings=d.get("settings"))
@@ -398,6 +433,8 @@ class Workspace:
                 "provider": provider,
                 "folders": self.panels[agent.id].folders(),
             }
+        check(self.desktop or d["op"] not in ("open_chat", "preview_chat", "end_chat"),
+              "Откройте настольную панель")
         panel = self.panels.get(d.get("agent"))
         check(panel, "Выберите аккаунт агента")
         if d["op"] == "list":
@@ -470,6 +507,7 @@ class Workspace:
     def close(self):
         self.hub.close()
         for panel in self.panels.values():
+            panel.close_exchange()
             for root in list(panel.jobs):
                 panel.stop(root)
 

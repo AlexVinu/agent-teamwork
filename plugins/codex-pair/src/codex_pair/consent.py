@@ -215,12 +215,14 @@ async def _dispatch(p, op, args, origins, *, preview):
             p.db.execute("RELEASE proposal")
 
 
-async def submit(p, op, args):
+async def submit(p, op, args, *, force_review=False):
     """The MCP caller may request a decision. It cannot grant consent."""
     check(op in WRITES, "Неизвестный запрос")
     with p.transaction():
         cross_project = other_project(p)
-        if not requires_review(p, op, args, cross_project=cross_project):
+        if not force_review and not requires_review(
+            p, op, args, cross_project=cross_project
+        ):
             return await action(p, op, args)
         origins = p.get(EXPOSURE, {"items": [], "overflow": False})
         if cross_project:
@@ -296,15 +298,15 @@ def summary(plan):
     )
     if plan.get("origins", {}).get("other_project"):
         title += "\n" + tr("Этот аккаунт также читал данные из другого проекта.")
+    return title + "\n\n" + display(plan)
+
+
+def display(plan):
     body = json.dumps(plan, ensure_ascii=False, indent=2)
     # Escape invisible formatting and direction overrides in user-supplied data.
-    return (
-        title
-        + "\n\n"
-        + "".join(
-            ascii(c)[1:-1]
-            if c != "\n" and unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp")
-            else c
-            for c in body
-        )
+    return "".join(
+        ascii(c)[1:-1]
+        if c != "\n" and unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp")
+        else c
+        for c in body
     )

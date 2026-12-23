@@ -82,6 +82,10 @@ def exercise(window):
             search.insert(0, "ART")
             assert table.get_children() == ("beta",)
             table.selection_set("beta")
+            buttons["Чаты…"].invoke()
+            dialog = window.grab_current()
+            assert isinstance(dialog, tk.Toplevel) and dialog.title() == "Чаты приложений"
+            dialog.destroy()
             buttons["Карточка"].invoke()
             assert any(
                 isinstance(w, tk.Toplevel) and "beta" in w.title()
