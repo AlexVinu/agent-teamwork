@@ -163,6 +163,10 @@ def shortcut():
 PROBE = """
 import sqlite3, ssl, venv
 import iroh, segno, cffi, _cffi_backend, pycparser
+import os, keyring
+os.environ.update(FASTMCP_ENV_FILE=os.devnull, FASTMCP_TELEMETRY_MODE="off")
+from fastmcp import FastMCP
+FastMCP("probe", strict_input_validation=True, mask_error_details=True)
 from cffi import FFI
 FFI()
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -239,6 +243,10 @@ def populate(progress, tools=False):
         python, "-I", "-m", "pip", "--disable-pip-version-check", "install",
         "--only-binary=:all:", "--require-hashes", "-r", root / "requirements.txt",
     ]
+    if intel:
+        # cryptography is compiled separately on Intel. The lock lists the
+        # complete dependency graph, including keyring and FastMCP extras.
+        command.append("--no-deps")
     subprocess.run(command, check=True)
     if intel:
         progress("Сборка cryptography и iroh для Intel. Это может занять несколько минут")

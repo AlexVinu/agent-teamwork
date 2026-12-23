@@ -1,7 +1,7 @@
 name: Native installation
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/*-release']
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,7 +9,7 @@ jobs:
   test:
     concurrency:
       group: bootstrap-${{ github.ref }}-${{ matrix.os }}
-      cancel-in-progress: false
+      cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/codex/') }}
     strategy:
       fail-fast: false
       matrix:

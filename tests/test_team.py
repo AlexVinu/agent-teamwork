@@ -3,7 +3,6 @@ import copy
 import hashlib
 import json
 import socket
-import sys
 import tempfile
 import time
 import unittest
@@ -723,30 +722,6 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mcp_error(ValueError("simple")), "simple")
         with self.assertRaises(ValueError):
             mcp_output(self.a, "review", {"diff": "+" + token})
-
-    async def test_mcp(self):
-        cli = Path(__file__).resolve().parents[1] / "plugins/codex-pair/main.py"
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-IB",
-            "-c",
-            "import runpy,sys; from pathlib import Path; "
-            "sys.argv.pop(0); sys.path.insert(0,str(Path(sys.argv[0]).parent/'src')); "
-            "from codex_pair import account; account.find_client=lambda name:None; "
-            "runpy.run_path(sys.argv[0],run_name='__main__')",
-            str(cli),
-            "mcp",
-            env={**account.child_env(), "PATH": str(self.root)},
-            cwd=self.root,
-            stdin=-1,
-            stdout=-1,
-        )
-        out, _ = await proc.communicate(
-            b'{"id":1,"method":"tools/list"}\n{"id":2,"method":"tools/call","params":{"name":"pair_status"}}\n'
-        )
-        items = [json.loads(line)["result"] for line in out.splitlines()]
-        self.assertEqual(len(items[0]["tools"]), 12)
-        self.assertTrue(items[1]["isError"])
 
     async def test_fallback_freezes_before_first_write(self):
         a, b, c = self.a, self.b, self.c

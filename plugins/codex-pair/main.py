@@ -16,7 +16,7 @@ from codex_pair.link import Link
 from codex_pair.membership import encode, join_notice, private_file, wrap
 from codex_pair.native import worker_lock
 from codex_pair.store import Project, check
-from codex_pair.tools import action, serve
+from codex_pair.tools import action
 
 
 def parse():
@@ -150,7 +150,9 @@ async def execute(args):
         return launch()
     if op == "mcp":
         check(provider != "local", "Используйте панель или CLI для локальной модели")
-        return await serve(root, provider)
+        from codex_pair.mcp_server import serve
+
+        return await serve(root, provider, expected)
     agent = await Agent.connect(provider, settings=settings)
     check(not expected or expected == agent.id, "Сменился аккаунт")
     p = Project(root, agent=agent)

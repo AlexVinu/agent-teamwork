@@ -40,6 +40,7 @@ def build(runtime, output):
     ).strip()).resolve()
     if not site_dir.is_relative_to(embedded):
         raise ValueError("Python is not relocatable")
+    intel = platform.system() == "Darwin" and platform.machine() == "x86_64"
     # Build tools belong in the temporary Intel venv, outside the installed runtime.
     with tempfile.TemporaryDirectory() as scratch:
         runtime_pins = Path(scratch) / "runtime.txt"
@@ -49,15 +50,16 @@ def build(runtime, output):
         ))
         subprocess.run(
             [python, "-I", "-m", "pip", "install", "--disable-pip-version-check",
-             "--target", site_dir, "--only-binary=:all:", "--require-hashes", "-r", runtime_pins],
+             "--target", site_dir, "--only-binary=:all:", "--require-hashes",
+             *(["--no-deps"] if intel else []), "-r", runtime_pins],
             check=True,
         )
-    if platform.system() == "Darwin" and platform.machine() == "x86_64":
+    if intel:
         # Intel's native libraries must be built on the build host.
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run([python, "-I", "-m", "venv", tmp], check=True)
             vpy = Path(tmp) / EXE
-            subprocess.run([vpy, "-I", "-m", "pip", "install", "--require-hashes",
+            subprocess.run([vpy, "-I", "-m", "pip", "install", "--require-hashes", "--no-deps", "--only-binary=:all:",
                             "-r", output / "requirements.txt"], check=True)
             # Keep developer paths out of Rust panic messages and source locations.
             flags = os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").split("\x1f")
@@ -79,9 +81,9 @@ def build(runtime, output):
         path.write_text(path.read_text().replace(str(runtime), "/usr/local"))
     for folder in ("bin", "Scripts"):
         # pip's optional CLI wrappers embed the build interpreter path.
-        for pattern in ("cffi-gen-src*", "segno", "segno.exe", "segno-script.py"):
-            for path in (site_dir / folder).glob(pattern):
-                path.unlink()
+        wrappers = site_dir / folder
+        if wrappers.is_dir() and not wrappers.is_symlink():
+            shutil.rmtree(wrappers)
     if platform.system() == "Darwin":
         for path in embedded.glob("lib/libpython*.dylib"):
             subprocess.run(["install_name_tool", "-id", "@rpath/" + path.name, path],
