@@ -4,6 +4,7 @@ import os
 import platform
 import plistlib
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 from queue import Empty, Queue
@@ -53,7 +54,7 @@ def mac_app(parent, setup=False):
     return contents / "Resources/teamwork"
 
 
-def shortcut(base, system):
+def shortcut(base, system, *, remove=False):
     home = Path.home()
     if system == "Darwin":
         mac_app(home / "Applications")
@@ -64,6 +65,10 @@ def shortcut(base, system):
         $path = Join-Path $dir 'Agent Teamwork.lnk'
         $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
         if ((Test-Path -LiteralPath $path) -and ($link.TargetPath -ne $env:PAIR_GUI -or $link.Arguments -ne $env:PAIR_ARGS)) {throw 'Shortcut exists'}
+        if ($env:PAIR_REMOVE -eq '1') {
+            if (Test-Path -LiteralPath $path) {Remove-Item -LiteralPath $path}
+            exit 0
+        }
         $link.TargetPath = $env:PAIR_GUI
         $link.Arguments = $env:PAIR_ARGS
         $link.WorkingDirectory = $env:PAIR_ROOT
@@ -83,6 +88,7 @@ def shortcut(base, system):
             env=dict(
                 os.environ,
                 PAIR_ROOT=str(base),
+                PAIR_REMOVE="1" if remove else "0",
                 PAIR_GUI=str(base / "runtime/pythonw.exe"),
                 PAIR_ARGS=subprocess.list2cmdline(
                     [
@@ -110,7 +116,52 @@ def shortcut(base, system):
         )
 
 
-def launch(install, scan, base):
+def remove_shortcuts(base):
+    """Remove only unchanged launchers created by this installation."""
+    home = Path.home()
+    system = platform.system()
+
+    def exact(path, wanted):
+        if (path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                and path.resolve().is_relative_to(home.resolve()) and path.read_bytes() == wanted):
+            path.unlink()
+
+    if system == "Darwin":
+        app = home / "Applications/Agent Teamwork.app"
+        if app.is_dir() and not app.is_symlink():
+            with tempfile.TemporaryDirectory() as tmp:
+                mac_app(Path(tmp))
+                expected = Path(tmp) / app.name
+                names = ["Contents/Info.plist", "Contents/MacOS/Teamwork"]
+                if all((app / name).is_file() and not (app / name).is_symlink()
+                       and (app / name).resolve().is_relative_to(app)
+                       and (app / name).read_bytes() == (expected / name).read_bytes() for name in names):
+                    for name in names:
+                        exact(app / name, (expected / name).read_bytes())
+                    for folder in (app / "Contents/MacOS", app / "Contents", app):
+                        if not any(folder.iterdir()):
+                            folder.rmdir()
+        for mode in ("ui", "desktop"):
+            exact(home / "Applications/Agent Teamwork.command",
+                  f'#!/bin/sh\nexec "$HOME/.local/share/codex-teamwork/pair" {mode}\n'.encode())
+    elif system == "Windows":
+        shortcut(base, system, remove=True)
+        exact(home / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Agent Teamwork.cmd",
+              b'@echo off\r\ncall "%USERPROFILE%\\.local\\share\\codex-teamwork\\Teamwork.cmd"\r\n')
+    else:
+        entries = home / ".local/share/applications"
+        for name, mode, terminal, icon in (
+            ("agent-teamwork-panel", "desktop", "false", ""),
+            ("agent-teamwork", "desktop", "false", "Icon=utilities-terminal\n"),
+            ("agent-teamwork", "ui", "true", "Icon=utilities-terminal\n"),
+        ):
+            exact(entries / (name + ".desktop"), (
+                f"[Desktop Entry]\nType=Application\nName=Agent Teamwork\nTerminal={terminal}\n"
+                f'Exec="{base}/pair" {mode}\n{icon}Categories=Development;\n'
+            ).encode())
+
+
+def launch(install, scan, base, removal=None):
     import tkinter as tk
     from tkinter import messagebox, ttk
 
@@ -185,7 +236,7 @@ def launch(install, scan, base):
                     choices[value].set(False)
                     continue
                 status.set(value)
-                if event in ("error", "done"):
+                if event in ("error", "done", "removed"):
                     busy = False
                     meter.stop()
                     detect()
@@ -196,8 +247,13 @@ def launch(install, scan, base):
                         state="normal",
                         text="Повторить" if event == "error" else "Восстановить",
                     )
+                    installed = (base / "market/plugins/codex-pair/main.py").is_file()
+                    remove.configure(state="normal" if removal and installed else "disabled")
                     if event == "done":
                         open_panel.configure(state="normal")
+                    elif event == "removed":
+                        start.configure(text="Установить")
+                        open_panel.configure(state="disabled")
                     return
         except Empty:
             window.after(80, poll)
@@ -211,10 +267,41 @@ def launch(install, scan, base):
         ):
             return
         busy = True
-        for widget in (*boxes.values(), start, link, rescan, open_panel):
+        for widget in (*boxes.values(), start, link, rescan, open_panel, remove):
             widget.configure(state="disabled")
         meter.start()
         threading.Thread(target=work, args=(names, create.get())).start()
+        poll()
+
+    def uninstall():
+        nonlocal busy
+        keep = messagebox.askyesnocancel(
+            "Локальные данные", "Сохранить профили, ключи, настройки и очередь для повторной установки?",
+            default="yes", parent=window,
+        )
+        if keep is None:
+            return
+        try:
+            preview, summary, execute = removal(not keep)
+        except Exception as exc:  # noqa: BLE001 - prevent execution on incomplete plan
+            messagebox.showerror("Удаление", str(exc), parent=window)
+            return
+        if not messagebox.askyesno("Подтвердите удаление", summary, default="no", parent=window):
+            return
+        busy = True
+        for widget in (*boxes.values(), start, link, rescan, open_panel, remove):
+            widget.configure(state="disabled")
+        meter.start()
+
+        def run_removal():
+            try:
+                execute(preview, progress=lambda line: events.put(("progress", line)))
+            except Exception as exc:  # noqa: BLE001 - setup thread boundary
+                events.put(("error", str(exc)))
+            else:
+                events.put(("removed", "Приложение удалено."))
+
+        threading.Thread(target=run_removal).start()
         poll()
 
     def open_app():
@@ -246,6 +333,11 @@ def launch(install, scan, base):
         controls, text="Открыть панель", command=open_app, state="disabled"
     )
     open_panel.pack(side="right")
+    remove = ttk.Button(panel, text="Удалить приложение…", command=uninstall)
+    if removal:
+        remove.pack(side="bottom", anchor="w", pady=(14, 0))
+        if not (base / "market/plugins/codex-pair/main.py").is_file():
+            remove.configure(state="disabled")
     detect()
     window.protocol(
         "WM_DELETE_WINDOW", lambda: window.bell() if busy else window.destroy()

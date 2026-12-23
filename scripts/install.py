@@ -391,6 +391,14 @@ def install_locked(paths, progress, create_shortcut, registered, tools, graphica
     progress("Готово. Перезапустите выбранные клиенты.")
 
 
+def removal_plan(purge):
+    from functools import partial
+
+    api = runpy.run_path(str(root / "scripts/removal.py"))
+    preview = api["plan"](base, purge)
+    return preview, api["describe"](preview), partial(api["remove"], base, find_client=find_client)
+
+
 def main():
     if os.name == "nt":
         for stream in (sys.stdout, sys.stderr):
@@ -403,7 +411,13 @@ def main():
             raise ValueError("Для графической установки нужен полный комплект")
         from functools import partial
         gui = runpy.run_path(str(root / "scripts/graphical.py"))
-        gui["launch"](partial(install, graphical=True), scan, base)
+        gui["launch"](partial(install, graphical=True), scan, base, removal_plan)
+    elif args in (["remove"], ["remove", "--purge"]):
+        preview, summary, execute = removal_plan("--purge" in args)
+        print(summary)
+        if not sys.stdin.isatty() or input("Для подтверждения введите REMOVE: ") != "REMOVE":
+            raise ValueError("Удаление отменено")
+        execute(preview)
     elif args == ["wizard"]:
         wizard = runpy.run_path(str(root / "scripts/wizard.py"))
         wizard["launch"](

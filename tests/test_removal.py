@@ -1,0 +1,116 @@
+import json
+import runpy
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+from codex_pair import account
+from codex_pair.native import worker_lock
+from codex_pair.store import Project
+from fake_vault import use_test_vault
+
+ROOT = Path(__file__).resolve().parents[1]
+api = runpy.run_path(str(ROOT / "scripts/removal.py"))
+
+
+class Removal(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
+        self.enterContext(patch("platform.system", return_value="Linux"))
+        self.base = self.home / ".local/share/codex-teamwork"
+        self.plugin = self.base / "market/plugins/codex-pair"
+        (self.plugin / ".codex-plugin").mkdir(parents=True)
+        (self.plugin / ".codex-plugin/plugin.json").write_text('{"name":"codex-pair"}')
+        (self.plugin / "main.py").touch()
+        self.repo = self.home / "project"
+        self.repo.mkdir()
+        (self.repo / "keep").write_text("do not remove")
+        self.vault = use_test_vault(self)
+        self.project = Project(self.repo, self.base / "projects" / ("a" * 64))
+        with patch.object(account, "identity", AsyncMock(return_value="local")):
+            await self.project.create("owner")
+        self.project.db.close()
+        (self.base / "folders.json").write_text(json.dumps([str(self.repo)]))
+        (self.base / "private-notes").write_text("keep")
+        self.cli = Mock(return_value="codex")
+
+    def remove(self, plan):
+        api["remove"](self.base, plan, self.cli, Mock())
+
+    def test_keep_by_default(self):
+        self.remove(api["plan"](self.base))
+        self.assertTrue(self.project.config.is_file())
+        self.assertEqual(len(self.vault.items), 1)
+        self.assertFalse(self.plugin.exists())
+        self.assertTrue((self.repo / "keep").exists())
+        self.cli.assert_not_called()
+
+    def test_purge_only_selected_installation(self):
+        self.remove(api["plan"](self.base, True))
+        self.assertFalse(self.project.config.exists())
+        self.assertFalse(self.vault.items)
+        self.assertTrue((self.base / "private-notes").exists())
+        self.assertTrue((self.repo / "keep").exists())
+
+    def test_locked_or_changed_installation(self):
+        with worker_lock(self.project.state), self.assertRaises(ValueError):
+            self.remove(api["plan"](self.base, True))
+        approved = api["plan"](self.base, True)
+        (self.plugin / "main.py").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "изменилась"):
+            self.remove(approved)
+        self.assertTrue(self.plugin.is_dir())
+        self.assertTrue(self.project.config.is_file())
+        self.assertEqual(len(self.vault.items), 1)
+
+    def test_restores_data_if_key_deletion_fails(self):
+        approved = api["plan"](self.base, True)
+        with (
+            patch.object(self.vault, "delete_password", side_effect=RuntimeError()),
+            self.assertRaises(ValueError),
+        ):
+            self.remove(approved)
+        self.assertTrue(self.project.config.is_file())
+        self.assertTrue(self.plugin.exists())
+        self.assertEqual(len(self.vault.items), 1)
+
+    def test_rejects_foreign_root(self):
+        with self.assertRaises(ValueError):
+            api["plan"](self.repo, True)
+
+    def test_detach_failure_does_not_remove_files(self):
+        data = {
+            "mcpServers": {
+                "codex_pair": {
+                    "args": [
+                        str(self.plugin / "main.py"),
+                        "--provider",
+                        "codex",
+                        "mcp",
+                    ]
+                }
+            }
+        }
+        (self.plugin / ".mcp.json").write_text(json.dumps(data))
+        with patch(
+            "subprocess.run", side_effect=subprocess.CalledProcessError(1, ["codex"])
+        ) as run:
+            with self.assertRaisesRegex(ValueError, "codex"):
+                self.remove(api["plan"](self.base, True))
+            self.assertEqual(
+                run.call_args.args[0],
+                ["codex", "plugin", "remove", "codex-pair@codex-pair-local"],
+            )
+        self.assertTrue(self.plugin.is_dir())
+        self.assertTrue(self.project.config.is_file())
+
+    def test_remove_preserves_modified_shortcut(self):
+        gui = runpy.run_path(str(ROOT / "scripts/graphical.py"))
+        gui["shortcut"](self.base, "Linux")
+        launcher = self.home / ".local/share/applications/agent-teamwork-panel.desktop"
+        launcher.write_text("custom")
+        self.remove(api["plan"](self.base))
+        self.assertEqual(launcher.read_text(), "custom")

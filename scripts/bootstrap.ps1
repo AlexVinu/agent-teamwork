@@ -1,4 +1,4 @@
-param([ValidateSet('runtime','wizard')][string]$Mode = 'wizard')
+param([ValidateSet('runtime','wizard','remove')][string]$Mode = 'wizard')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $base = Join-Path $env:USERPROFILE '.local\share\codex-teamwork'
