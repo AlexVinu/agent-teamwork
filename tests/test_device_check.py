@@ -296,7 +296,7 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
             if login:
                 self.assertEqual(agent.home, base)
                 marker.parent.mkdir()
-                marker.touch()
+                marker.touch(mode=0o600)
             else:
                 marker.unlink()
 
@@ -518,3 +518,87 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
                     agent.solve({"text": trial.CASES[2][0]}), 3
                 )
             self.assertEqual(value, "3")
+
+    async def test_failed_logout_keeps_only_scoped_retry_and_preserves_stage(self):
+        import tempfile
+        from pathlib import Path
+
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        calls = []
+
+        async def change(base, *, login, agent=None):
+            calls.append((base, login))
+            marker = base / "codex-auto" / "login"
+            if login:
+                marker.parent.mkdir(mode=0o700)
+                marker.touch(mode=0o600)
+            elif len(calls) == 2:
+                raise RuntimeError("private diagnostic")
+            else:
+                marker.unlink()
+
+        with (
+            patch.object(tempfile, "gettempdir", return_value=str(temp)),
+            patch.object(
+                trial.account, "codex_login", AsyncMock(return_value="local-fixture")
+            ),
+            patch.object(trial.codex_profile, "manage", change),
+            patch.object(
+                trial.codex_profile,
+                "preflight",
+                AsyncMock(side_effect=ValueError("private diagnostic")),
+            ),
+            patch("builtins.input", return_value="yes") as answer,
+            patch("builtins.print"),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(sys.stdout, "isatty", return_value=True),
+        ):
+            with self.assertRaisesRegex(
+                ValueError, "проверка профиля.*guest-logout"
+            ) as error:
+                async with trial.trial_login(True):
+                    self.fail("failed preflight must not start a session")
+            self.assertNotIn("private", str(error.exception))
+            tag = str(error.exception).split()[-1]
+            base = trial.guest_folder(tag)
+            self.assertTrue(trial.codex_profile.enabled(base))
+            with self.assertRaises(ValueError):
+                await trial.retry_logout("../another")
+            with self.assertRaises(ValueError):
+                await trial.retry_logout(tag)
+            self.assertEqual(len(calls), 2)
+            answer.return_value = tag
+            unrelated = base / "unrelated"
+            unrelated.write_text("keep")
+            with self.assertRaises(ValueError):
+                await trial.retry_logout(tag)
+            self.assertEqual(unrelated.read_text(), "keep")
+            unrelated.rename(temp / "safe")
+            await trial.retry_logout(tag)
+            self.assertFalse(base.exists())
+            with self.assertRaises(ValueError):
+                await trial.retry_logout(tag)
+            self.assertEqual(calls, [(base, True), (base, False), (base, False)])
+
+    async def test_no_logout_or_recovery_if_preflight_never_opened_browser(self):
+        import tempfile
+        from pathlib import Path
+
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        with (
+            patch.object(tempfile, "gettempdir", return_value=str(temp)),
+            patch.object(
+                trial.account, "codex_login", AsyncMock(return_value="local-fixture")
+            ),
+            patch.object(
+                trial.codex_profile,
+                "manage",
+                AsyncMock(side_effect=ValueError("pre-login")),
+            ) as manage,
+            patch("builtins.input", return_value="yes"),
+        ):
+            with self.assertRaisesRegex(ValueError, "pre-login"):
+                async with trial.trial_login(True):
+                    self.fail("no permission")
+            manage.assert_awaited_once()
+            self.assertFalse(list(temp.iterdir()))

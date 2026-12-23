@@ -86,6 +86,15 @@ async def preflight(provider):
                 model_cli.codex_args()[:-1],
                 [*model_cli.login_args(tmp), *model_cli.isolated_options()],
                 ["login", *model_cli.isolated_options()],
+                [
+                    "login",
+                    *model_cli.isolated_options(),
+                    "--disable",
+                    "plugins",
+                    "--disable",
+                    "hooks",
+                    "status",
+                ],
                 ["logout", *model_cli.isolated_options()],
             ):
                 print("Checking Codex", args[0], "flags", flush=True)

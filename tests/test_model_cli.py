@@ -86,6 +86,21 @@ def provider(name, mode, trace, args):
         assert "skills.bundled.enabled=false" in args
         if args[0] in ("login", "logout"):
             assert "--with-api-key" not in args and not sys.stdin.read()
+            if args[0] == "login" and args[-1] == "status":
+                if mode == "occupied":
+                    print("private-login-details", file=sys.stderr)
+                    raise SystemExit(0)
+                if mode == "inaccessible":
+                    print("unable to open keyring: private-details", file=sys.stderr)
+                elif mode == "ambiguous":
+                    print("Error: credential\nNot logged in", file=sys.stderr)
+                elif mode == "long":
+                    print("private" * 10000, file=sys.stderr)
+                else:
+                    print("Not logged in", file=sys.stderr)
+                raise SystemExit(1)
+            if mode != "ok":
+                trace.write_text("changed")
             return
         if args[0] == "app-server":
             for method in ("initialize", "initialized", "account/read"):
@@ -246,6 +261,22 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
                     agent.base, login=action == "login", agent=agent
                 )
             return await agent.solve({"text": "task contents"})
+
+    async def test_store_errors_and_existing_sessions_block_browser_before_login(self):
+        for mode in ("occupied", "inaccessible", "ambiguous", "long", "unsafe"):
+            with self.assertRaises(ValueError) as error:
+                await self.solve("codex", mode, "login")
+            self.assertNotIn("private", str(error.exception))
+            self.assertFalse(codex_profile.enabled(self.root / "private"))
+            self.assertFalse(self.trace.exists())
+
+    async def test_logout_must_be_verified_before_marker_removal(self):
+        await self.solve("codex", "ok", "login")
+        with self.assertRaisesRegex(ValueError, "не подтверждён"):
+            await self.solve("codex", "occupied", "logout")
+        self.assertTrue(codex_profile.enabled(self.root / "private"))
+        await self.solve("codex", "ok", "logout")
+        self.assertFalse(codex_profile.enabled(self.root / "private"))
 
     async def test_codex_preflight_precedes_input(self):
         with self.assertRaisesRegex(ValueError, "codex-login"):

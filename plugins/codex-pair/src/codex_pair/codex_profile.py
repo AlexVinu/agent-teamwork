@@ -36,7 +36,11 @@ def validate(home):
 
 
 def enabled(base):
-    return (base / "codex-auto" / "login").is_file()
+    marker = base / "codex-auto" / "login"
+    if not marker.is_file():
+        return False
+    check(private(marker) and marker.stat().st_nlink == 1, UNSAFE)
+    return True
 
 
 @contextmanager
@@ -99,6 +103,45 @@ async def identity(command, tmp, env, expected):
     check(active == expected, SIGN_IN)
 
 
+STORAGE = "Codex CLI не подтвердил доступ к отдельному профилю в системном хранилище. Проверьте доступ к нему на этом устройстве."
+OCCUPIED = "В отдельном профиле уже есть сеанс Codex. Новый вход не начат."
+SIGN_OUT = "Выход из отдельного сеанса Codex не подтверждён."
+
+
+async def require_empty(command, tmp, env, *, before):
+    """Match only the CLI's explicit signed-out status, never print its diagnostics."""
+    home = Path(env["CODEX_HOME"])
+    validate(home)
+    async with cli_process.child(
+        command,
+        "login",
+        *model_cli.isolated_options(),
+        "--disable",
+        "plugins",
+        "--disable",
+        "hooks",
+        "status",
+        cwd=tmp,
+        env=env,
+        diagnostics=True,
+    ) as proc:
+        async with asyncio.timeout(18):
+            proc.stdin.close()
+            # A signed-in CLI can include part of a credential in its output.
+            # Do not log, pass on or embed this output in an exception.
+            output = bytearray()
+            while chunk := await proc.stdout.read(4096):
+                check(len(output) + len(chunk) <= 8192, STORAGE)
+                output.extend(chunk)
+            empty = output.strip() == b"Not logged in"
+            output.clear()
+            status = await proc.wait()
+    validate(home)
+    if status == 0:
+        raise ValueError(OCCUPIED if before else SIGN_OUT)
+    check(status == 1 and empty, STORAGE if before else SIGN_OUT)
+
+
 async def manage(base, *, login, agent=None):
     if login:
         check(agent and agent.provider == "codex" and agent.base == base, SIGN_IN)
@@ -110,6 +153,10 @@ async def manage(base, *, login, agent=None):
                 not marker.exists() and not marker.is_symlink(),
                 "Сначала завершите предыдущую сессию автоответов Codex",
             )
+            # Fail before displaying a login page if the CLI is incompatible
+            # or cannot access its own isolated credential store.
+            await model_cli.check_codex(command, tmp, env)
+            await require_empty(command, tmp, env, before=True)
             # A timeout may leave an active session. Keep logout available.
             marker.touch(mode=0o600, exist_ok=False)
         async with cli_process.child(
@@ -129,6 +176,7 @@ async def manage(base, *, login, agent=None):
         if login:
             await identity(command, tmp, env, agent._email)
         else:
+            await require_empty(command, tmp, env, before=False)
             marker.unlink()
 
 

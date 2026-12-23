@@ -80,14 +80,14 @@ async def finish(proc):
 
 
 @asynccontextmanager
-async def child(*args, cwd, env, capture=True):
+async def child(*args, cwd, env, capture=True, diagnostics=False):
     proc = await asyncio.create_subprocess_exec(
         *args,
         cwd=cwd,
         env=env,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.STDOUT if diagnostics else asyncio.subprocess.DEVNULL,
         start_new_session=os.name != "nt",
         limit=2**20,
     )

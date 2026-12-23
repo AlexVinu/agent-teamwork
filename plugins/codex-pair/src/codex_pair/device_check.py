@@ -3,7 +3,10 @@
 import asyncio
 import hashlib
 import json
+import os
 import re
+import secrets
+import shutil
 import sys
 import tempfile
 from contextlib import asynccontextmanager
@@ -24,6 +27,7 @@ from .agents import Agent
 from .files import CODE, check
 from .link import ALPN, Link, address
 from .membership import encode, validate
+from .native import private
 from .store import STOP_REASONS, Project
 
 PAIRING = b"agent-teamwork/check/1"
@@ -815,6 +819,52 @@ class GuestAgent(Agent):
         self._email = login
 
 
+def guest_folder(tag):
+    check(
+        isinstance(tag, str) and re.fullmatch(r"[a-f0-9]{24}", tag),
+        "Укажите номер временного входа",
+    )
+    return Path(tempfile.gettempdir()).resolve() / ("teamwork-guest-" + tag)
+
+
+def check_guest_folder(base):
+    marker = base / "device-check"
+    check(
+        base.is_dir()
+        and private(base)
+        and base.resolve(strict=True) == base
+        and (not hasattr(os, "getuid") or base.stat().st_uid == os.getuid())
+        and marker.is_file()
+        and private(marker)
+        and marker.stat().st_nlink == 1
+        and marker.stat().st_size == 0
+        and all(
+            p.name in ("device-check", "codex-auto", "generation")
+            for p in base.iterdir()
+        ),
+        "Не найден защищённый каталог временного входа",
+    )
+    return [(s.st_dev, s.st_ino) for s in (base.stat(), marker.stat())]
+
+
+async def retry_logout(tag):
+    """Retry only a previously failed guest logout under the original CODEX_HOME."""
+    base = guest_folder(tag)
+    before = check_guest_folder(base)
+    check(codex_profile.enabled(base), "Временный вход не найден")
+    check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
+    print(
+        "Повторить выход только из гостевого профиля Codex и удалить его временную папку",
+        tag,
+    )
+    check(input("Подтвердите номер входа · ").strip() == tag, "Отменено")
+    check(check_guest_folder(base) == before, "Папка изменилась")
+    await codex_profile.manage(base, login=False)
+    check(check_guest_folder(base) == before, "Папка изменилась")
+    shutil.rmtree(base)
+    print("Выход из гостевого профиля подтверждён.")
+
+
 @asynccontextmanager
 async def trial_login(enabled):
     if not enabled:
@@ -822,27 +872,42 @@ async def trial_login(enabled):
         return
     check(
         input(
-            codex_profile.LOGIN + " При выходе временный вход будет закрыт. [yes/N] "
+            codex_profile.LOGIN
+            + " При выходе временный вход будет закрыт. Если выход не подтвердится, "
+            "защищённая папка останется для повторного выхода. [yes/N] "
         ).strip()
         == "yes",
         "Вход отменён",
     )
-    # A fresh CODEX_HOME selects a separate OS credential in the official CLI.
-    with tempfile.TemporaryDirectory(prefix="teamwork-guest-") as raw:
-        base = Path(raw).resolve()
-        agent = GuestAgent(base, await account.codex_login())
+    login = await account.codex_login()
+    tag = secrets.token_hex(12)
+    base = guest_folder(tag)
+    base.mkdir(mode=0o700)
+    keep = False
+    stage = "Вход в отдельный профиль Codex не завершён."
+    try:
+        (base / "device-check").touch(mode=0o600, exist_ok=False)
+        agent = GuestAgent(base, login)
+        await codex_profile.manage(base, login=True, agent=agent)
+        stage = "Не пройдена проверка профиля Codex."
+        await codex_profile.preflight(agent)
+        stage = "Завершение гостевого теста."
+        yield agent
+    finally:
         try:
-            await codex_profile.manage(base, login=True, agent=agent)
-            await codex_profile.preflight(agent)
-            yield agent
-        finally:
             if codex_profile.enabled(base):
+                keep = True
                 try:
                     await codex_profile.manage(base, login=False)
-                except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+                except (OSError, ValueError, RuntimeError, TimeoutError):
+                    # Only fixed local diagnostics. No provider output, URL, account or credential.
                     raise ValueError(
-                        "Не удалось подтвердить выход. Проверьте временный вход в настройках аккаунта OpenAI."
-                    ) from exc
+                        f"{stage} Выход не подтверждён. На этом устройстве выполните pair guest-logout {tag}"
+                    ) from None
+                keep = False
+        finally:
+            if not keep:
+                shutil.rmtree(base)
 
 
 async def run(host_key, minutes, attempts):
