@@ -4,6 +4,7 @@ import bisect
 import itertools
 import json
 import operator
+import re
 
 from .files import check
 
@@ -105,9 +106,12 @@ def pairs(items):
 
 def expression(raw, choices):
     check(type(raw) is str and raw.isascii() and raw.isprintable(), BAD)
-    key = raw.replace(" ", "")
+    # Whitespace may separate tokens, but must never repair a broken name
+    # or comparison. No expression supplied by the peer is ever evaluated.
+    tokens = re.compile(r"[a-zA-Z0-9_]+|<=|==|[^ ]").findall
+    key = tokens(raw)
     for value in choices:
-        if value.replace(" ", "") == key:
+        if tokens(value) == key:
             return value
     raise ValueError(BAD)
 

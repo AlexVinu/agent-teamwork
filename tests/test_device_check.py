@@ -165,14 +165,17 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["parts"][0]["text"], "incorrect")
         self.assertNotIn("private", str(b.history()))
 
-    async def exercise(self, attempts, *, series=False, reply=None):
+    async def exercise(self, attempts, *, series=False, reply=None, timeout=None):
         a, b = self.host, self.guest
         first, second = address(), address()
         while first == second:
             second = address()
         a_ep = await trial.endpoint(a, first)
         b_ep = await trial.endpoint(b, second)
-        async with asyncio.timeout(55 if series else 25), AsyncExitStack() as stack:
+        async with (
+            asyncio.timeout(timeout or (55 if series else 25)),
+            AsyncExitStack() as stack,
+        ):
 
             async def close(ep):
                 if not ep.is_closed():
@@ -360,3 +363,53 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
         ):
             for stage in range(3):
                 self.assertEqual(code.sanitize(stage, text), code.INVALID)
+
+    async def test_code_sequence_binds_review_to_actual_answer_and_replays(self):
+        from codex_pair import code_trial as code
+
+        a, b = self.pair(3, 3)
+        a.code_limit = b.code_limit = 3
+
+        def task(prompt):
+            return a.read(a.send("task", prompt, to="guest", area="qa")[0]["id"])
+
+        def answer(d, text):
+            self.assertTrue(b.claim_task(d, epoch=b.grant_epoch()))
+            b.auto_answer(d, text)
+
+        fix, mutate = task(code.FIX), task(code.MUTATE)
+        review = task(code.review(code.FAULTS[0]))
+        with self.assertRaises(ValueError):
+            b.receive(a.code, mutate)
+        b.receive(a.code, fix)
+        with self.assertRaises(ValueError):
+            b.receive(a.code, mutate)
+        answer(fix, "not a valid fix")
+        b.receive(a.code, mutate)
+        with self.assertRaises(ValueError):
+            b.receive(a.code, review)
+        answer(mutate, '{"condition":"xs[mid]<=x","xs":[3],"x":3,"expected":0}')
+        with self.assertRaises(ValueError):
+            b.receive(a.code, task(code.review(code.FAULTS[1])))
+        b.receive(a.code, review)
+        for packet in (review, fix, mutate):
+            b.receive(a.code, packet)
+        self.assertEqual(len([s for s in b.history() if s["kind"] == "task"]), 3)
+
+    async def test_code_rejects_split_tokens_duplicate_keys_and_invalid_stages(self):
+        from codex_pair import code_trial as code
+
+        example = '{"condition":"xs [ mid ] <= x","xs":[0],"x":0,"expected":0}'
+        answer = code.sanitize(1, example)
+        self.assertTrue(code.validate(1, answer))
+        self.assertIn('"xs[mid] <= x"', answer)
+        for invalid in (
+            example.replace("<=", "< ="),
+            example.replace("mid", "m id"),
+            example.replace('"x":0', '"x":0,"x":1'),
+            example.replace('x"', 'x\\u200b"'),
+        ):
+            self.assertEqual(code.sanitize(1, invalid), code.INVALID)
+            self.assertFalse(code.validate(1, invalid))
+        for stage in (False, True, 3, -1):
+            self.assertEqual(code.sanitize(stage, example), code.INVALID)

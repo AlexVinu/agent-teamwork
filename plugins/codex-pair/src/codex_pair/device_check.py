@@ -200,6 +200,31 @@ class CheckProject(Project):
                 "Неизвестное уведомление",
             )
 
+    def require_next_stage(self, prompt):
+        """A review must refer to the mutation actually returned by this guest."""
+        check(prompt not in dict(CASES), "Первый этап завершён")
+        stage = code_trial.index(prompt)
+        check(stage < self.code_limit, "Нет согласия на тест с кодом")
+        prior = []
+        for raw, reply in self.db.execute(
+            "SELECT task.data,answer.data FROM q AS task LEFT JOIN q AS answer "
+            "ON answer.parent=task.id AND answer.kind='answer' AND answer.side='out' "
+            "WHERE task.kind='task' AND task.side='in' ORDER BY task.rowid"
+        ):
+            previous = json.loads(raw)["text"]
+            if previous in dict(CASES):
+                continue
+            check(reply is not None, "Ждите ответа на предыдущую задачу")
+            result = json.loads(reply)
+            check("outcome" not in result, "Предыдущая задача остановлена")
+            prior.append((code_trial.index(previous), result["text"]))
+        check([n for n, _ in prior] == list(range(stage)), "Неверный порядок тестов")
+        if stage == 2:
+            text = prior[-1][1]
+            check(text != code_trial.INVALID, "Нет примера для проверки")
+            fault = code_trial.parse(1, text)["condition"]
+            check(prompt == code_trial.review(fault), "Другой пример для проверки")
+
     def receive(self, peer, d, *, expected=None):
         fresh = not self.db.execute("SELECT 1 FROM q WHERE id=?", (d["id"],)).fetchone()
         if (
@@ -212,16 +237,7 @@ class CheckProject(Project):
                 "Нет открытого предложения",
             )
         if fresh and d["kind"] == "task" and self.code_limit:
-            check(d.get("text") not in dict(CASES), "Первый этап завершён")
-            stage = code_trial.index(d["text"])
-            previous_stages = [
-                code_trial.index(t)
-                for (t,) in self.db.execute(
-                    "SELECT json_extract(CAST(data AS TEXT),'$.text') FROM q WHERE kind='task' AND side='in' ORDER BY rowid"
-                )
-                if t not in dict(CASES)
-            ]
-            check(previous_stages == list(range(stage)), "Неверный порядок тестов")
+            self.require_next_stage(d["text"])
         if d["kind"] in ("message", "task"):
             previous = self.db.execute(
                 "SELECT id,data FROM q WHERE kind=? AND side='in' AND id<>?",
@@ -439,16 +455,15 @@ async def online(ep, p, peer, *, listen=None, route=None):
         async with asyncio.TaskGroup() as group:
             tasks = [
                 group.create_task(fn())
-                for fn in (
-                    link.listen,
-                    link.outgoing,
-                    link.worker,
-                    link.health,
-                    link.monitor,
-                )
+                for fn in (link.listen, link.outgoing, link.health, link.monitor)
             ]
-            link.workers = tasks
-            link.spawn = group.create_task
+
+            def start_worker():
+                link.session_worker = group.create_task(link.worker())
+                tasks.append(link.session_worker)
+
+            link.start_worker = start_worker
+            start_worker()
             try:
                 yield link
             finally:
@@ -945,7 +960,7 @@ async def grant_code(p, link, count):
     await link.verify()
     check(link.epoch == p.grant_epoch() and not p.paused(), "Права изменились")
     # Retire the completed worker and all of its remaining stop notifications.
-    previous = link.workers[2]
+    previous = link.session_worker
     previous.cancel()
     await asyncio.gather(previous, return_exceptions=True)
     check(
@@ -967,7 +982,7 @@ async def grant_code(p, link, count):
     link.reports = count
     await link.check_generation()
     p.code_limit = count
-    link.workers.append(link.spawn(link.worker()))
+    link.start_worker()
 
 
 async def code_session(p, read, log):

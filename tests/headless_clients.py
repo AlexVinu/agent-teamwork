@@ -38,15 +38,18 @@ CANARY = "unrelated-local-instructions-should-not-leak"
 
 
 @contextmanager
-def local_api(provider, root, prompt):
+def local_api(provider, root, prompt, reply="OK"):
     if provider == "claude":
-        with provider_loopback.local_server(provider, prompt, lambda _: "OK") as server:
+        with provider_loopback.local_server(
+            provider, prompt, lambda _: reply
+        ) as server:
             yield server.server_port
             assert len(server.payloads) == 1
         return
     assert provider == "codex"
     with HTTPServer(("127.0.0.1", 0), codex_loopback.Handler) as server:
         server.payloads = []
+        server.reply = reply
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -58,12 +61,14 @@ def local_api(provider, root, prompt):
 
 
 @contextmanager
-def offline_client(provider, root):
+def offline_client(provider, root, *, fixtures=None):
     """Keep the real worker, CLI launch, protocol, input checks and output parser.
 
     Swap only the account proofs, credential storage and API endpoint. Refuse
     every unexpected subprocess and check the exact prompt at the local API.
     """
+    if fixtures is None:
+        fixtures = [({"text": text}, "OK") for text in TASKS]
     child = cli_process.child
     session = model_cli.claude_session
     processes = []
@@ -91,10 +96,11 @@ def offline_client(provider, root):
                 generation = False
             else:
                 generation = True
-                assert len(processes) < len(TASKS)
+                assert len(processes) < len(fixtures)
                 assert all(proc.returncode == 0 for proc in processes)
-                prompt = account.prompt_for({"text": TASKS[len(processes)]})
-                port = stack.enter_context(local_api(provider, root, prompt))
+                example, reply = fixtures[len(processes)]
+                prompt = account.prompt_for(example)
+                port = stack.enter_context(local_api(provider, root, prompt, reply))
                 if provider == "codex":
                     assert Path(env["CODEX_HOME"]).resolve().is_relative_to(root)
                     args = codex_loopback.fixture_args(args, port)

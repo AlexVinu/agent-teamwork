@@ -13,14 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/codex-pair
 from codex_pair import account, cli_process, codex_profile, model_cli
 
 
-def response_events():
+def response_events(reply="OK"):
     item = {
         "type": "message",
         "id": "msg_demo",
         "role": "assistant",
         "status": "completed",
         "phase": "final_answer",
-        "content": [{"type": "output_text", "text": "OK", "annotations": []}],
+        "content": [{"type": "output_text", "text": reply, "annotations": []}],
     }
     response = {
         "id": "resp_demo",
@@ -46,7 +46,7 @@ def response_events():
                 "item_id": "msg_demo",
                 "output_index": 0,
                 "content_index": 0,
-                "delta": "OK",
+                "delta": reply,
             },
         ),
         ("response.output_item.done", {"output_index": 0, "item": item}),
@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(b"".join(response_events()))
+        self.wfile.write(b"".join(response_events(getattr(self.server, "reply", "OK"))))
 
 
 def fixture_args(argv, port):
