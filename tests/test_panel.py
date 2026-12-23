@@ -71,6 +71,91 @@ class PanelTests(unittest.TestCase):
         self.assertIn("исчерпан", auto_label(after))
         self.assertIn("Уведомления", auto_label(after))
 
+    def test_signing_from_qr_application_and_native_sync(self):
+        from codex_pair import directory, governance, settings, team_controls
+
+        a = self.call("open", mode="owner", name="first", management="equal")
+        b = self.call("open", "work", mode="member")
+        link = self.call("issue_link", minutes=10)["result"]
+        reply = self.call("reply_link", "work", link=link, owner=a["public_id"])[
+            "result"
+        ]
+        fields = {
+            "decision": "application",
+            "link": link,
+            "reply": reply,
+            "name": "second",
+            "key": b["public_id"],
+            "revision": a["revision"],
+        }
+        plan = self.call("preview_settings", data=fields)
+        self.assertIn("Равноправный проект", settings.summary(plan))
+        self.assertNotIn(link, json.dumps(plan))
+        self.assertNotIn(reply, json.dumps(plan))
+        with self.assertRaises(ValueError):
+            self.call("apply_settings", data=dict(fields, name="other"), confirmed=plan)
+        pending = self.call("apply_settings", data=fields, confirmed=plan)
+        self.assertIsNone(pending["active_link"])
+        self.assertNotIn(b["public_id"], pending["team"])
+        with self.assertRaises(ValueError):
+            self.call("preview_settings", data=fields)
+        draft = pending["participation"]["pending"]
+        self.assertIn(b["public_id"], team_controls.details(pending))
+        review = {"decision": "review", "offered": draft, "project_key": a["public_id"]}
+        with self.assertRaises(ValueError):
+            self.call(
+                "preview_settings",
+                "work",
+                data=dict(review, project_key=b["public_id"]),
+            )
+        before = self.call("preview_settings", "work", data=review)
+        member = self.call("apply_settings", "work", data=review, confirmed=before)
+        self.assertEqual(governance.heads(member["invite"]), [])
+        review["offered"] = member["invite"]
+        approval = self.call("preview_settings", data=review)
+        owner = self.call("apply_settings", data=review, confirmed=approval)
+        self.assertEqual(member["invite"], owner["invite"])
+        for state in (owner, member):
+            self.assertIn("Равноправный", team_controls.header(state["invite"]))
+            self.assertIn("Равноправный", directory.card(state, a["public_id"]))
+            self.assertFalse(
+                any(row[1] == "Глава" for _, row in directory.directory(state))
+            )
+            self.assertEqual(state["policy"]["directions"], {})
+        table = self.call("preview_participation", "work", decision="sync")
+        self.assertEqual(table["targets"], [a["public_id"]])
+        self.assertNotIn("directions", table)
+        for _ in range(2):
+            end = self.call(
+                "apply_participation", "work", decision="sync", confirmed=table
+            )
+            self.assertEqual(end["roster_delivery"], {a["public_id"]: "queued"})
+        self.assertIn("Журнал подписанных настроек", team_controls.details(end))
+        with self.assertRaises(ValueError):
+            self.call(
+                "preview_settings", data={"decision": "hold", "key": b["public_id"]}
+            )
+
+    def test_native_pause_invalidates_stale_confirmation_and_keeps_rights(self):
+        from codex_pair import team_controls
+
+        a = self.call("open", mode="owner", name="alice", management="managed")
+        self.assertIn("Главы · alice", team_controls.header(a["invite"]))
+        preview = self.call("preview_participation", decision="pause")
+        self.call("stop_auto")
+        with self.assertRaises(ValueError):
+            self.call("apply_participation", decision="pause", confirmed=preview)
+        pause = self.call("preview_participation", decision="pause")
+        state = self.call("apply_participation", decision="pause", confirmed=pause)
+        self.assertEqual(team_controls.status(state), "Участие приостановлено")
+        with self.assertRaises(ValueError):
+            self.call("issue_link", minutes=20)
+        resume = self.call("preview_participation", decision="resume")
+        after = self.call("apply_participation", decision="resume", confirmed=resume)
+        self.assertFalse(after["running"])
+        self.assertFalse(after["paused"])
+        self.assertEqual(a["policy"], after["policy"])
+
     def test_one_time_qr_invitation(self):
         from codex_pair.invites import qr_png
 

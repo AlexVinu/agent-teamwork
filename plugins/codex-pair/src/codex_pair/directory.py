@@ -1,6 +1,6 @@
 """Read-only agent directory built from the current local panel snapshot."""
 
-from . import permissions, roles
+from . import governance, permissions, roles
 from .language import tr
 from .membership import eligible
 
@@ -36,7 +36,7 @@ def directory(state, query=""):
         manager = team.get(member["manager"], {})
         labels = (
             member["name"],
-            tr("Глава") if key == state["invite"].get("owner") else "—",
+            tr("Глава") if key in governance.heads(state["invite"]) else "—",
             member["role"],
             manager.get("name", "—"),
             ", ".join(member["areas"]),
@@ -82,14 +82,20 @@ def action_view(state, key, side):
 def card(state, key):
     member = state["team"][key]
     policy = state["policy"]
-    owner = state["invite"]["owner"]
+    leaders = governance.heads(state["invite"])
     lines = [
         (tr("Проект · ") + str(state["project"])),
         (
             tr("Состав · версия ")
             + str(state["revision"])
-            + tr(" · глава ")
-            + str(state["team"][owner]["name"])
+            + " · "
+            + (
+                tr("Главы")
+                + " · "
+                + ", ".join(state["team"][k]["name"] for k in leaders)
+                if leaders
+                else tr("Равноправный проект")
+            )
         ),
         (tr("Участник · ") + str(member["name"]) + " · " + str(member["role"])),
         tr("Открытый ключ"),
@@ -180,9 +186,9 @@ def hierarchy(state, query=""):
     for key in rows:
         parent = state["team"][key]["manager"]
         children.setdefault(parent if parent in rows else "", []).append(key)
-    owner = state["invite"].get("owner")
+    leaders = governance.heads(state["invite"])
     for group in children.values():
-        group.sort(key=lambda k: (k != owner, rows[k][0]), reverse=True)
+        group.sort(key=lambda k: (k not in leaders, rows[k][0]), reverse=True)
     pending = [("", k) for k in children.get("", [])]
     while pending:
         parent, key = pending.pop()

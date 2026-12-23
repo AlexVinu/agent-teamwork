@@ -224,6 +224,33 @@ def exercise(window):
                 "instructions": "demo",
             }
             captured_profiles = []
+            def capture(op, **fields):
+                captured_profiles.append((op,fields))
+
+            desktop.team_controls.create(window,"folder",capture)
+            new_project=window.grab_current()
+            next(w for w in widgets(new_project) if w.winfo_class()=="TEntry").insert(0,"alice")
+            radios=[w for w in widgets(new_project) if w.winfo_class()=="TRadiobutton"]
+            assert len(radios)==2
+            radios[1].invoke()
+            invoke(new_project,"Создать команду")
+            assert captured_profiles.pop()==("open",{"root":"folder","mode":"owner","management":"equal","name":"alice"})
+            view=sample()
+            view["invite"].update(revision=1,members=view["team"])
+            desktop.team_controls.show(window,view,capture,lambda value: None)
+            manage=window.grab_current()
+            assert manage.title()=="Настройки команды"
+            invoke(manage,"Синхронизировать")
+            op,fields=captured_profiles.pop()
+            assert op=="preview_participation" and fields["decision"]=="sync"
+            tabs=next(w for w in widgets(manage) if w.winfo_class()=="TNotebook")
+            tabs.select(1)
+            radios=[w for w in widgets(manage) if w.winfo_class()=="TRadiobutton"]
+            radios[1].invoke()
+            invoke(manage,"Проверить изменения…")
+            op,fields=captured_profiles.pop()
+            assert op=="preview_settings" and fields["data"]=={"decision":"rules","management":"equal","head":[]}
+            manage.destroy()
             desktop.member_editor.editor(
                 window, sample(), lambda op, **args: captured_profiles.append((op, args)), "beta"
             )

@@ -475,6 +475,7 @@ class Project:
             check(not governance.unresolved(self,doc),governance.CONFLICT)
             if governance.modern(doc):
                 self.save("settings_forks",{})
+                self.save("settings_variants",{})
                 self.save("pending_settings",None)
             if not governance.modern(doc):
                 roles.transition(prev.get("members",{}), team)

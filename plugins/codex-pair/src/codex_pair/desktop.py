@@ -14,6 +14,7 @@ from . import (
     codex_profile,
     consent,
     desktop_export,
+    governance,
     invites,
     language,
     maintenance,
@@ -22,6 +23,7 @@ from . import (
     planning,
     presets,
     reassignment,
+    team_controls,
     transfer,
 )
 from . import controls as dialogs
@@ -288,6 +290,42 @@ def launch():
                     lambda: request("assemble", **fields, confirmed=result),
                 )
                 return
+            if op == "lookup_neighbor":
+                member_editor.editor(
+                    window,
+                    state,
+                    request,
+                    result["key"],
+                    initial={
+                        "name": fields["name"],
+                        "areas": fields["areas"],
+                    },
+                )
+                return
+            if op in ("preview_settings", "preview_participation"):
+                if parent is not None and not parent.winfo_exists():
+                    return
+                decision = op == "preview_settings"
+                details = (
+                    team_controls.settings.summary(result)
+                    if decision
+                    else tr(team_controls.PARTICIPATION[fields["decision"]])
+                    + "\n\n"
+                    + json.dumps(result, ensure_ascii=False, indent=2)
+                )
+                notice.set(tr("Проверьте параметры"))
+                dialogs.confirm(
+                    parent or window,
+                    tr("Настройки команды"),
+                    details,
+                    lambda: request(
+                        "apply_settings" if decision else "apply_participation",
+                        parent=parent,
+                        **fields,
+                        confirmed=result,
+                    ),
+                )
+                return
             if op == "preview_member":
                 if parent is not None and parent.winfo_exists():
                     notice.set(tr("Проверьте параметры"))
@@ -422,6 +460,21 @@ def launch():
                     bundle["branch"] + "\n" + bundle["commit"],
                     parent=window,
                 )
+                return
+            if op in ("apply_settings", "apply_participation"):
+                if parent is not None and parent.winfo_exists():
+                    parent.destroy()
+                if state["result"].get("pending"):
+                    notice.set(tr("Ожидаются подписи"))
+                    team_controls.show(window, state, request, copy)
+                elif state["result"].get("decision") == "sync":
+                    notice.set(
+                        tr(
+                            "Настройки поставлены в очередь. Для передачи нужна активная связь."
+                        )
+                    )
+                else:
+                    notice.set(tr("Настройки применены"))
                 return
             if op == "save_member":
                 if parent is not None and parent.winfo_exists():
@@ -592,15 +645,25 @@ def launch():
             if retained:
                 table.selection_set(*retained)
                 table.yview_moveto(scroll)
-        owner = bool(state and state["invite"].get("owner") == state["public_id"])
+        owner = bool(
+            state and governance.own_resources(state["invite"], state["public_id"])
+        )
         for control in owner_actions:
             control.configure(state="normal" if owner else "disabled")
         for control in project_actions:
             control.configure(state="normal" if state else "disabled")
+        quarantine_button.configure(
+            state="normal"
+            if state and state["public_id"] in governance.heads(state["invite"])
+            else "disabled"
+        )
+        copy_settings_button.configure(
+            state="normal" if state and state["revision"] else "disabled"
+        )
         running = bool(state and state["running"])
         external = bool(state and state["worker"] and not running)
         connection.set(
-            tr("Карантин")
+            team_controls.status(state)
             if state and state.get("paused")
             else route_label(state)
             if running
@@ -620,7 +683,9 @@ def launch():
         )
         stats.set(
             (
-                tr("В команде · ")
+                team_controls.header(state["invite"])
+                + "     "
+                + tr("В команде · ")
                 + str(len(state["team"]))
                 + tr("     Активных задач · ")
                 + str(sum(totals.values()))
@@ -653,13 +718,10 @@ def launch():
             return
         path = filedialog.askdirectory(mustexist=True)
         if path:
-            name = (
-                simpledialog.askstring(tr("Новая команда"), tr("Имя владельца"))
-                if mode == "owner"
-                else None
-            )
-            if mode != "owner" or name:
-                request("open", root=path, mode=mode, name=name)
+            if mode == "owner":
+                team_controls.create(window, path, request)
+            else:
+                request("open", root=path, mode=mode, name=None)
 
     def close():
         if busy:
@@ -1021,6 +1083,21 @@ def launch():
             name = simpledialog.askstring(
                 tr("Участник"), tr("Имя исполнителя (a–z, 0–9, _ и -)"), parent=popup
             )
+            if name and governance.modern(state["invite"]):
+                request(
+                    "preview_settings",
+                    parent=popup,
+                    revision=state["revision"],
+                    data={
+                        "decision": "application",
+                        "link": value,
+                        "reply": reply.strip(),
+                        "key": key.strip(),
+                        "name": name.strip(),
+                        "revision": state["revision"],
+                    },
+                )
+                return
             if name and messagebox.askyesno(
                 tr("Подтверждение"),
                 (
@@ -1059,7 +1136,7 @@ def launch():
 
         if busy or not state:
             return
-        if state["invite"].get("owner") == state["public_id"]:
+        if governance.own_resources(state["invite"], state["public_id"]):
             active = state.get("active_link")
             if active and int(active.rsplit("/", 1)[1]) > time.time():
                 show_link(active)
@@ -1096,9 +1173,9 @@ def launch():
             if not Path(path).is_file():
                 raise ValueError(tr("Выберите обычный файл"))
             with Path(path).open("rb") as f:
-                data = f.read(256 * 1024 + 1)
-            if len(data) > 256 * 1024:
-                raise ValueError(tr("Приглашение больше 256 КиБ"))
+                data = f.read(512 * 1024 + 1)
+            if len(data) > 512 * 1024:
+                raise ValueError(tr("Приглашение больше 512 КиБ"))
             invite = data.decode("utf-8-sig")
         except (ValueError, OSError) as exc:
             notice.set(safe_error(exc))
@@ -1113,12 +1190,14 @@ def launch():
         except tk.TclError:
             notice.set(tr("Скопируйте текст приглашения"))
             return
-        if len(invite.encode()) > 256 * 1024:
-            notice.set(tr("Приглашение больше 256 КиБ"))
+        if len(invite.encode()) > 512 * 1024:
+            notice.set(tr("Приглашение больше 512 КиБ"))
             return
         accept_invite(invite)
 
     def accept_invite(invite):
+        if team_controls.read_invite(window, state, request, invite):
+            return
         owner = simpledialog.askstring(
             tr("Проверка владельца"),
             tr("Вставьте открытый ключ владельца, полученный отдельно"),
@@ -1136,6 +1215,13 @@ def launch():
                 return
             key = selected[0]
             name = state["team"][key]["name"]
+            if governance.modern(state["invite"]):
+                request(
+                    "preview_settings",
+                    revision=state["revision"],
+                    data={"decision": "remove", "key": key},
+                )
+                return
             if key != state["public_id"] and messagebox.askyesno(
                 tr("Исключить участника"),
                 (
@@ -1156,6 +1242,13 @@ def launch():
             initialvalue=team.selection()[0] if team.selection() else "",
         )
         if key and key.strip():
+            if key.strip() in state["team"] and not governance.can_edit(
+                state["invite"], state["public_id"], key.strip()
+            ):
+                notice.set(
+                    tr("В равноправной команде можно менять только свой профиль")
+                )
+                return
             member_editor.editor(window, state, request, key.strip())
 
     def add_neighbor():
@@ -1198,6 +1291,10 @@ def launch():
                 "areas": [a.strip() for a in areas.get().split(",") if a.strip()],
                 "revision": state["revision"],
             }
+            if fields["name"] and governance.modern(state["invite"]):
+                chooser.destroy()
+                request("lookup_neighbor", **fields)
+                return
             if fields["name"] and messagebox.askyesno(
                 tr("Добавить исполнителя"),
                 (
@@ -1247,6 +1344,13 @@ def launch():
             return
         key = selection[0]
         enabled = key not in state["isolated"]
+        if governance.modern(state["invite"]):
+            request(
+                "preview_settings",
+                revision=state["revision"],
+                data={"decision": "hold" if enabled else "release", "key": key},
+            )
+            return
         action = (
             tr("Приостановить обмен и очередь")
             if enabled
@@ -1327,15 +1431,24 @@ def launch():
     ]
     actions = ttk.Frame(roster)
     actions.pack(fill="x", pady=4)
+    project_actions.append(
+        button(
+            actions,
+            tr("Управление…"),
+            lambda: team_controls.show(window, state, request, copy),
+        )
+    )
     owner_actions = [
         button(actions, tr("С этого компьютера"), add_neighbor),
         button(actions, tr("Участник…"), change_member),
-        button(actions, tr("Карантин"), isolate),
         button(actions, tr("Исключить"), lambda: change_member(True)),
-        button(
-            actions, tr("Копировать JSON"), lambda: copy(json.dumps(state["invite"]))
-        ),
     ]
+    quarantine_button = button(actions, tr("Карантин"), isolate)
+    copy_settings_button = button(
+        actions,
+        tr("Копировать JSON"),
+        lambda: copy(json.dumps(state["invite"], ensure_ascii=False)),
+    )
     filters = ttk.Frame(roster)
     filters.pack(fill="x", pady=6, padx=6)
     search = tk.StringVar()

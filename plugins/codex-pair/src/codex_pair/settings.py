@@ -110,6 +110,7 @@ def plan(p, offered):
         "root": str(p.root),
         "epoch": p.grant_epoch(),
         "prior": gov.fingerprint(current) if current else None,
+        "variants": p.get("settings_variants", {}),
         "old_mode": gov.mode(current) if current else None,
         "old_heads": gov.heads(current),
         "before": current.get("members", {}),
@@ -228,6 +229,10 @@ def summary(view):
     ]
     if doc["proof"][-1]["resolves"]:
         lines += [tr("Согласование расходящихся версий"), *doc["proof"][-1]["resolves"]]
+        for fingerprint, version in view["variants"].items():
+            lines.append(
+                fingerprint + "\n" + json.dumps(version, ensure_ascii=False, indent=2)
+            )
     for key in sorted(before.keys() | after.keys()):
         if before.get(key) != after.get(key) or doc["proof"][-1]["resolves"]:
             lines += [
@@ -441,3 +446,130 @@ async def cli(p, decision, **args):
             "applied": p.doc == result,
         }
     )
+
+
+def participation(p):
+    """Only for the human's desktop. Excluded from the model's status response."""
+    return {
+        "withdrawn": bool(p.get("withdrawn")),
+        "departed": bool(p.get("departed")),
+        "forks": p.get(FORKS, {}),
+        "pending": p.get(PENDING),
+        "variants": p.get("settings_variants", {}),
+    }
+
+
+def activity(p, decision):
+    if decision == "resume":
+        return resume_plan(p)
+    common = {
+        "project": str(p.root),
+        "profile": p.code,
+        "decision": decision,
+        "epoch": p.grant_epoch(),
+        "revision": p.doc.get("revision"),
+    }
+    if decision == "pause":
+        check(p.doc and not p.get("withdrawn"), CHANGED)
+        return dict(
+            common,
+            cancel=p.policy_state()["outbox"],
+            tasks=[
+                k
+                for (k,) in p.db.execute(
+                    "SELECT id FROM q WHERE kind='task' AND side='in' AND status IN ('received','running') ORDER BY rowid"
+                )
+            ],
+            approvals=[
+                k for (k,) in p.db.execute("SELECT id FROM approvals ORDER BY rowid")
+            ],
+        )
+    if decision == "discard":
+        check(p.get(PENDING), "Нет запроса")
+        return dict(common, proposal=gov.digest(p.get(PENDING)))
+    check(decision == "sync" and p.doc and not p.paused(), CHANGED)
+    doc = p.doc
+    check(gov.modern(doc) or p.code == doc["owner"], gov.AUTHORITY)
+    return dict(
+        common,
+        digest=gov.fingerprint(doc),
+        members=doc["members"],
+        targets=[key for key in p.team if key != p.code and not p.isolated(key)],
+        suspended=doc.get("suspended", []),
+    )
+
+
+def act(p, decision, confirmed):
+    import secrets
+
+    with p.transaction():
+        view = activity(p, decision)
+        check(view == confirmed, CHANGED)
+        if decision == "pause":
+            pause(p)
+        elif decision == "resume":
+            resume(p, confirmed)
+        elif decision == "discard":
+            discard(p, confirmed["proposal"])
+        else:
+            for peer in view["targets"]:
+                if not p.db.execute(
+                    "SELECT 1 FROM q WHERE side='out' AND peer=? AND kind='roster' AND status='queued'",
+                    (peer,),
+                ).fetchone():
+                    p.insert(
+                        peer, "out", {"kind": "roster", "id": secrets.token_hex(16)}
+                    )
+        return {"decision": decision}
+
+
+def proposal(p, params):
+    from . import invites
+
+    fields = dict(params)
+    operation = fields.pop("decision")
+    if operation == "application":
+        invites.check_reply(
+            p, fields["link"], fields["reply"], fields["key"], fields["revision"]
+        )
+        offered = member(
+            p,
+            fields["key"],
+            {
+                "name": fields["name"],
+                "role": tr("Исполнитель"),
+                "status": "—",
+                "skills": [],
+                "instructions": "",
+                "manager": None,
+                "areas": [],
+                "routing": ["work"],
+            },
+        )
+    else:
+        if operation == "review":
+            doc = fields["offered"]
+            if not p.doc:
+                check(
+                    doc.get("owner") == fields.get("project_key"),
+                    "Сверьте ключ проекта",
+                )
+        offered = prepare(p, operation, **fields)
+    return plan(p, offered)
+
+
+def decide(p, params, confirmed=None):
+    from . import invites
+
+    with p.transaction():
+        choice = proposal(p, params)
+        if confirmed is None:
+            return choice
+        check(choice == confirmed, CHANGED)
+        result = approve(p, choice["offered"], confirmed)
+        if params["decision"] == "application":
+            p.save(invites.ACTIVE, None)
+        return {
+            "pending": bool(choice["remaining"]),
+            "fingerprint": gov.fingerprint(result),
+        }

@@ -2,7 +2,7 @@
 
 import json
 
-from . import roles
+from . import governance, roles
 from .files import CODE, MAX_WIRE, check
 from .language import tr
 from .membership import encode, validate
@@ -79,7 +79,7 @@ def summary(plan):
     )
 
 
-def editor(window, state, request, key):
+def editor(window, state, request, key, initial=None):
     import tkinter as tk
     from tkinter import messagebox, ttk
     from tkinter.scrolledtext import ScrolledText
@@ -101,6 +101,9 @@ def editor(window, state, request, key):
             "manager": None,
         }
     )
+    if not old and initial:
+        item.update(initial)
+    modern = governance.modern(state["invite"])
     dialog = tk.Toplevel(window)
     dialog.title(tr("Профиль участника"))
     dialog.transient(window)
@@ -142,7 +145,7 @@ def editor(window, state, request, key):
     manager = ttk.Combobox(base, values=list(managers), state="readonly")
     manager.pack(fill="x")
     manager.current(list(managers.values()).index(item["manager"]))
-    if key == state["public_id"]:
+    if not modern and key == state["public_id"]:
         manager.configure(state="disabled")
     flags = {}
     for flag, title in (("assign", "Выдавать задания"), ("work", "Выполнять задания")):
@@ -206,7 +209,7 @@ def editor(window, state, request, key):
             )
             return
         route = [k for k, v in flags.items() if v.get()]
-        if key == state["invite"]["owner"] and "assign" in route:
+        if not modern and key == state["invite"]["owner"] and "assign" in route:
             route.append("across")
         fields.update(
             name=name.get().strip(),
@@ -214,6 +217,14 @@ def editor(window, state, request, key):
             areas=[s.strip() for s in areas.get().split(",") if s.strip()],
             routing=route,
         )
+        if modern:
+            request(
+                "preview_settings",
+                parent=dialog,
+                data={"decision": "member", "key": key, "member": fields},
+                revision=state["revision"],
+            )
+            return
         request(
             "preview_member",
             parent=dialog,

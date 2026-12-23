@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .files import check
-from .governance import modern
+from .governance import modern, own_resources
 from .membership import encode
 
 PREFIX = "teamwork://invite/"
@@ -67,7 +67,10 @@ def issue(p, minutes):
     check(type(minutes) is int and 1 <= minutes <= 1440, "Срок от 1 до 1440 минут")
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
-        check(not modern(p.doc) and p.doc.get("owner") == p.code, "Только владелец")
+        check(
+            own_resources(p.doc, p.code) and not p.paused(),
+            "Нет полномочий для приглашения",
+        )
         token = secrets.token_hex(24)
         expires = int(time.time()) + minutes * 60
         p.save(
@@ -99,7 +102,7 @@ def revoke(p, expected):
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
         check(
-            p.doc.get("owner") == p.code and expected and expected == link(p),
+            own_resources(p.doc, p.code) and expected and expected == link(p),
             "Приглашение изменилось или истекло",
         )
         p.save(ACTIVE, None)
@@ -121,9 +124,11 @@ def respond(p, invitation, owner):
     return REPLY + p.code + "/" + signature
 
 
-def approve(p, invitation, reply, key, name, revision):
+def check_reply(p, invitation, reply, key, revision):
     check(
-        p.doc.get("owner") == p.code and p.doc["revision"] == revision,
+        own_resources(p.doc, p.code)
+        and not p.paused()
+        and p.doc["revision"] == revision,
         "Проверьте состав",
     )
     check(invitation and invitation == link(p), "Ссылка истекла, заменена или отозвана")
@@ -139,6 +144,11 @@ def approve(p, invitation, reply, key, name, revision):
         )
     except Exception as exc:
         raise ValueError("Заявка не подходит к приглашению") from exc
+
+
+def approve(p, invitation, reply, key, name, revision):
+    check(not modern(p.doc), "Подтвердите подписанные настройки")
+    check_reply(p, invitation, reply, key, revision)
     members = p.team
     members[key] = {"role": "worker", "manager": p.code, "name": name, "areas": []}
     p.adopt(p.signed_roster(members, revision), p.code, invitation=invitation)

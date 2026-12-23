@@ -76,7 +76,21 @@ def record(p, peer, doc, state):
             key = governance.fingerprint(doc)
             if key not in forks:
                 check(len(forks) < 16, governance.CONFLICT)
+                from . import roles
+
+                for member in doc["members"].values():
+                    roles.verify(member, False, key=p.key)
                 forks[key] = doc["revision"]
+                variants = p.get("settings_variants", {})
+                variants[key] = {
+                    "members": doc["members"],
+                    "mode": governance.mode(doc),
+                    "heads": governance.heads(doc),
+                    "author": governance.author(doc),
+                    "revision": doc["revision"],
+                    "suspended": doc["suspended"],
+                }
+                p.save("settings_variants", variants)
                 p.stop_auto()
                 p.save("settings_forks", forks)
                 p.db.execute("DELETE FROM approvals")

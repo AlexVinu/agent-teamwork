@@ -20,6 +20,7 @@ from . import (
     reassignment,
     review,
 )
+from . import settings as team_settings
 from .agents import DESKTOP_CLIENTS, PROVIDERS, Agent
 from .local import LocalHub
 from .membership import join_notice
@@ -103,7 +104,8 @@ class Panel:
                     check(
                         d["mode"] != "owner" or d.get("name"), "Введите имя владельца"
                     )
-                    await p.create(d["name"] if d["mode"] == "owner" else None)
+                    await p.create(d["name"] if d["mode"] == "owner" else None,
+                                   model=d.get("management") if d["mode"]=="owner" else None)
                 await p.verify()
                 self.remember([root] + [x for x in self.folders() if x != root])
             else:
@@ -112,7 +114,23 @@ class Panel:
             if "revision" in d:
                 check(d["revision"] == p.doc.get("revision"), "Состав команды изменился")
             result = None
-            if op in ("preview_chat", "open_chat"):
+            if op in ("preview_settings","apply_settings"):
+                data=d["data"]
+                if op=="preview_settings":
+                    return team_settings.decide(p,data)
+                check(isinstance(d.get("confirmed"),dict), "Подтвердите настройки")
+                result=team_settings.decide(p,data,d["confirmed"])
+                if self.hub and data["decision"] in ("hold","release") and not result["pending"]:
+                    notice=quarantine.notice(p,data["key"]) if data["decision"]=="hold" else None
+                    self.hub.notify_quarantine(p.doc,notice)
+            elif op in ("preview_participation","apply_participation"):
+                if op=="preview_participation":
+                    with p.transaction():
+                        return team_settings.activity(p,d["decision"])
+                result=team_settings.act(p,d["decision"],d.get("confirmed"))
+                if d["decision"]=="pause":
+                    self.stop(root)
+            elif op in ("preview_chat", "open_chat"):
                 from . import desktop_chat
                 params = {"to": d.get("to"), "task": d.get("task")}
                 if op == "preview_chat":
@@ -330,6 +348,7 @@ class Panel:
                 **status(p),
                 "folders": self.folders(),
                 "policy_state": p.policy_state(),
+                "participation":team_settings.participation(p),
                 "roster_delivery": dict(p.db.execute(
                     "SELECT peer,status FROM q WHERE kind='roster' AND side='out'"
                 )),
@@ -425,11 +444,23 @@ class Workspace:
             await panel.agent.identity(b"panel")
         if d["op"] == "local_join":
             return await self.local_join(panel, d)
+        if d["op"]=="lookup_neighbor":
+            member=self.panels.get(d["neighbor"])
+            root=str(Path(d["root"]).resolve(strict=True))
+            check(member and member!=panel and root in member.folders() and root in panel.folders(),
+                  "Сначала откройте одну папку в обоих профилях")
+            current=await panel.call({"op":"status","root":root})
+            check(governance.modern(current["invite"]) and
+                  governance.own_resources(current["invite"],current["public_id"]) and
+                  d["revision"]==current["revision"],"Состав команды изменился")
+            profile=await member.call({"op":"status","root":root})
+            check(not profile["revision"],"Этот агент уже состоит в команде")
+            return {"key":profile["public_id"]}
         result = await panel.call(d)
         if (
             isinstance(result, dict)
             and result.get("public_id")
-            and result.get("invite", {}).get("owner") == result["public_id"]
+            and governance.own_resources(result.get("invite",{}),result["public_id"])
         ):
             result["neighbors"] = [
                 {"id": key, "provider": item.agent.provider}

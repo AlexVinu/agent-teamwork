@@ -95,6 +95,7 @@ def verify(package, key, current):
             "src/codex_pair/roles.py",
             "src/codex_pair/governance.py",
             "src/codex_pair/settings.py",
+            "src/codex_pair/team_controls.py",
             "src/codex_pair/member_editor.py",
             "src/codex_pair/presets.py",
             "src/codex_pair/maintenance.py",

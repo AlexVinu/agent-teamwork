@@ -66,6 +66,7 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/roles.py",
     PLUGIN + "src/codex_pair/governance.py",
     PLUGIN + "src/codex_pair/settings.py",
+    PLUGIN + "src/codex_pair/team_controls.py",
     PLUGIN + "src/codex_pair/member_editor.py",
     PLUGIN + "src/codex_pair/directory.py",
     "tests/smoke_desktop.py",
