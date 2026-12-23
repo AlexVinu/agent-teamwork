@@ -165,7 +165,7 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["parts"][0]["text"], "incorrect")
         self.assertNotIn("private", str(b.history()))
 
-    async def exercise(self, attempts, *, series=False):
+    async def exercise(self, attempts, *, series=False, reply=None):
         a, b = self.host, self.guest
         first, second = address(), address()
         while first == second:
@@ -210,7 +210,9 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
                 if (msg.startswith("Тест 1") and not series) or msg.startswith(
                     "Серия завершена"
                 ):
-                    commands.put_nowait("update " + "a" * 40)
+                    commands.put_nowait("code" if reply else "update " + "a" * 40)
+                if msg.startswith(("Проверка кода завершена", "Гость отклонил")):
+                    commands.put_nowait("stop")
                 if "Запрос обновления · delivered" in msg:
                     commands.put_nowait("stop")
 
@@ -219,14 +221,27 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
                 return None if commands.empty() else commands.get_nowait()
 
             async with asyncio.TaskGroup() as group:
-                group.create_task(trial.guest_session(b, log))
+
+                async def accept():
+                    self.assertTrue(
+                        any("По P2P поступило" in event for event in events)
+                    )
+                    self.assertEqual(self.solve.await_count, attempts)
+                    self.assertEqual(b.code_limit, 0)
+                    return reply
+
+                group.create_task(trial.guest_session(b, log, link=right, read=accept))
                 await trial.host_session(a, left, read, log)
-            self.assertEqual(self.solve.await_count, attempts)
+            expected = attempts + (
+                int(reply[-1]) if reply and reply.startswith("yes ") else 0
+            )
+            self.assertEqual(self.solve.await_count, expected)
             self.assertEqual(left.last, "direct")
             self.assertEqual(right.last, "direct")
-            self.assertIn("agent-teamwork/commit/" + "a" * 40, "\n".join(events))
+            if not reply:
+                self.assertIn("agent-teamwork/commit/" + "a" * 40, "\n".join(events))
             self.assertNotIn("excluded.txt", str(b.history()))
-            self.assertEqual(b.auto_usage()["used"], attempts)
+            self.assertEqual(b.auto_usage()["used"], expected)
             return events
 
     async def test_real_transport_task_receipt_and_update_request(self):
@@ -311,3 +326,37 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
             async with trial.trial_login(True):
                 self.fail("no consent")
         manage.assert_not_awaited()
+
+    async def test_code_offer_and_two_way_review_in_same_session(self):
+        self.solve.side_effect = [answer for _, answer in trial.CASES] + [
+            '{"order":"sorted(spans)","stop":"min(end,limit)","left":"max(start,right)","right":"stop"}',
+            '{"condition":"xs[mid] <= x","xs":[0],"x":0,"expected":0}',
+            '{"condition":"xs[mid] < x","xs":[1,1],"x":1,"expected":0}',
+        ]
+        events = "\n".join(await self.exercise(3, series=True, reply="yes 3"))
+        self.assertIn("3255/3255", events)
+        self.assertIn("15444/15444", events)
+        self.assertIn("correct · xs[mid] <= x · xs=[1, 1]", events)
+
+    async def test_code_offer_refusal_no_new_attempts(self):
+        events = "\n".join(await self.exercise(1, reply="no"))
+        self.assertIn("Гость отклонил", events)
+        self.assertNotIn("Задание с кодом 1", events)
+
+    async def test_code_offer_cannot_be_forged_and_unsafe_answers_are_not_sent(self):
+        a, b = self.pair()
+        from codex_pair import code_trial as code
+
+        with self.assertRaises(ValueError):
+            a.send("task", code.FIX, to="guest", area="qa")
+        with self.assertRaises(ValueError):
+            a.receive(b.code, b.read(trial.notify(b, code.ACCEPT[3])))
+        self.assertFalse(a.code_choice)
+        for text in (
+            '{"message":"personal"}',
+            '{"order":"tool()"}',
+            "x" * 800,
+            '{"xs":[false],"x":1,"expected":0,"condition":"xs[mid] > x"}',
+        ):
+            for stage in range(3):
+                self.assertEqual(code.sanitize(stage, text), code.INVALID)

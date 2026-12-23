@@ -11,7 +11,15 @@ from pathlib import Path
 
 import iroh
 
-from . import __version__, account, codex_profile, maintenance, synchronization, vault
+from . import (
+    __version__,
+    account,
+    code_trial,
+    codex_profile,
+    maintenance,
+    synchronization,
+    vault,
+)
 from .agents import Agent
 from .files import CODE, check
 from .link import ALPN, Link, address
@@ -87,6 +95,10 @@ def peer_key(value, own=None):
 class CheckProject(Project):
     """Use normal project checks plus a fixed, bidirectional test vocabulary."""
 
+    code_limit = 0
+    code_requested = False
+    code_choice = None
+
     def adopt(self, doc, owner, **kwargs):
         if self.doc.get("revision") == 2:
             check(doc == self.doc, "Состав тестовой пары зафиксирован")
@@ -104,6 +116,15 @@ class CheckProject(Project):
             index = next(
                 (i for i, (prompt, _) in enumerate(CASES) if text == prompt), -1
             )
+            if index < 0:
+                check(
+                    self.same_build
+                    and self.code_limit
+                    and code_trial.index(text) < self.code_limit
+                    and set(d) == keys | {"area"},
+                    "Нет согласия на тест с кодом",
+                )
+                return
             check(0 <= index < self.limit, "Недоступный тест")
             check(
                 set(d) == keys | {"area"} | ({"file"} if index == 0 else set()),
@@ -120,15 +141,33 @@ class CheckProject(Project):
                     "Доступно только тестовое вложение",
                 )
         elif d["kind"] == "answer":
+            parent = self.read(d["parent"])["text"]
+            basic = parent in dict(CASES)
             check(
                 target == owner
                 and set(d) <= keys | {"parent", "outcome"}
                 and (
                     "outcome" in d
-                    or text in ("correct", "incorrect")
+                    or (basic and text in ("correct", "incorrect"))
+                    or (
+                        not basic
+                        and code_trial.validate(code_trial.index(parent), text)
+                    )
                     or (sender == self.code and text in STOP_REASONS.values())
                 ),
                 "Только итог проверки",
+            )
+        elif d["kind"] == "message" and text in (
+            code_trial.OFFER,
+            code_trial.DECLINE,
+            *code_trial.ACCEPT.values(),
+        ):
+            check(
+                self.same_build
+                and self.limit > 0
+                and set(d) == keys
+                and (sender == owner) == (text == code_trial.OFFER),
+                "Недоступное предложение",
             )
         elif d["kind"] == "message" and text == HELLO:
             check(
@@ -162,6 +201,27 @@ class CheckProject(Project):
             )
 
     def receive(self, peer, d, *, expected=None):
+        fresh = not self.db.execute("SELECT 1 FROM q WHERE id=?", (d["id"],)).fetchone()
+        if (
+            fresh
+            and d["kind"] == "message"
+            and d.get("text") in (code_trial.DECLINE, *code_trial.ACCEPT.values())
+        ):
+            check(
+                self.code_requested and not self.code_choice,
+                "Нет открытого предложения",
+            )
+        if fresh and d["kind"] == "task" and self.code_limit:
+            check(d.get("text") not in dict(CASES), "Первый этап завершён")
+            stage = code_trial.index(d["text"])
+            previous_stages = [
+                code_trial.index(t)
+                for (t,) in self.db.execute(
+                    "SELECT json_extract(CAST(data AS TEXT),'$.text') FROM q WHERE kind='task' AND side='in' ORDER BY rowid"
+                )
+                if t not in dict(CASES)
+            ]
+            check(previous_stages == list(range(stage)), "Неверный порядок тестов")
         if d["kind"] in ("message", "task"):
             previous = self.db.execute(
                 "SELECT id,data FROM q WHERE kind=? AND side='in' AND id<>?",
@@ -174,12 +234,21 @@ class CheckProject(Project):
                 ),
                 "Повторное поручение",
             )
-        return super().receive(peer, d, expected=expected)
+        super().receive(peer, d, expected=expected)
+        if (
+            fresh
+            and d["kind"] == "message"
+            and d["text"] in (code_trial.DECLINE, *code_trial.ACCEPT.values())
+        ):
+            self.code_choice = d["text"]
 
     def auto_answer(self, item, answer, *, epoch=None):
         # Even unexpected output from a real provider never crosses the network.
-        expected = dict(CASES)[item["text"]]
-        result = "correct" if answer.strip() == expected else "incorrect"
+        expected = dict(CASES).get(item["text"])
+        if expected is not None:
+            result = "correct" if answer.strip() == expected else "incorrect"
+        else:
+            result = code_trial.sanitize(code_trial.index(item["text"]), answer)
         return super().auto_answer(item, result, epoch=epoch)
 
     def assign(self, index):
@@ -378,6 +447,8 @@ async def online(ep, p, peer, *, listen=None, route=None):
                     link.monitor,
                 )
             ]
+            link.workers = tasks
+            link.spawn = group.create_task
             try:
                 yield link
             finally:
@@ -461,8 +532,9 @@ def review_samples(p):
     raise ValueError("Принят дубликат с новым номером")
 
 
-async def guest_session(p, log):
+async def guest_session(p, log, *, link=None, read=None):
     seen = set()
+    offered = None
     used = 0
     while True:
         maintenance.ready()
@@ -470,7 +542,19 @@ async def guest_session(p, log):
             if key in seen:
                 continue
             seen.add(key)
-            if text == HELLO:
+            if text == code_trial.OFFER:
+                if (
+                    not link
+                    or not read
+                    or p.code_requested
+                    or p.auto_usage()["used"] != p.limit
+                ):
+                    notify(p, code_trial.DECLINE)
+                    continue
+                p.code_requested = True
+                offered = asyncio.get_running_loop().time()
+                log(code_trial.notice())
+            elif text == HELLO:
                 notify(p, RECEIPT)
                 log(
                     "Получен только разрешённый пример sum.txt. Отправлено подтверждение."
@@ -507,9 +591,23 @@ async def guest_session(p, log):
                     "https://github.com/AlexVinu/agent-teamwork/commit/"
                     + match.group(1)
                 )
+        if offered is not None:
+            decision = await read()
+            if asyncio.get_running_loop().time() - offered > 180:
+                decision = "no"
+            if decision is not None:
+                offered = None
+                n = next((i for i in code_trial.ACCEPT if decision == f"yes {i}"), 0)
+                if n:
+                    await grant_code(p, link, n)
+                    notify(p, code_trial.ACCEPT[n])
+                    log(f"Подтверждено дополнительных задач · {n}")
+                else:
+                    notify(p, code_trial.DECLINE)
+                    log("Предложение отклонено.")
         count = p.auto_usage()["used"]
         if used != count:
-            log(f"Попыток Codex · {count} из {p.limit}")
+            log(f"Попыток Codex · {count} из {p.limit + p.code_limit}")
             used = count
         await asyncio.sleep(0.3)
 
@@ -574,7 +672,7 @@ async def host_session(p, link, read, log):
         log("Запрещённое вложение осталось на устройстве.")
         sample_id = notify(p, HELLO)
     log(
-        "Команды · suite для серии, test для одной задачи, update <SHA> для запроса обновления, stop для выхода."
+        "Команды · suite для серии, test для одной задачи, code для предложения ревью, update <SHA> для запроса обновления, stop для выхода."
     )
     pending = None
     suite = False
@@ -612,7 +710,20 @@ async def host_session(p, link, read, log):
         if cmd == "stop":
             await confirm_delivery(p, notify(p, "finish"))
             return
-        if cmd == "suite":
+        if cmd == "code":
+            if (
+                not confirmed
+                or pending
+                or index != p.limit
+                or not p.limit
+                or p.code_requested
+            ):
+                log("Предложение доступно один раз после первой серии с Codex.")
+                continue
+            if await code_session(p, read, log):
+                await confirm_delivery(p, notify(p, "finish"))
+                return
+        elif cmd == "suite":
             if not confirmed or checked or pending or index:
                 log(
                     "Серию можно запустить один раз после квитанции и до первого задания."
@@ -633,7 +744,7 @@ async def host_session(p, link, read, log):
             index += 1
             log(f"Отправлено тестовое задание {index} из {p.limit}.")
         else:
-            log("Доступны только suite, test, update <SHA> и stop.")
+            log("Доступны только suite, test, code, update <SHA> и stop.")
 
 
 def terminal():
@@ -754,6 +865,9 @@ async def run(host_key, minutes, attempts):
             )
             for text, _ in CASES[:attempts]:
                 log("· " + text)
+            log(
+                "После первой серии возможно отдельное предложение ревью кода. Без вашего нового согласия дополнительных задач не будет."
+            )
         else:
             log("Задачи моделей отключены.")
     check(input("Для согласия введите yes · ").strip() == "yes", "Проверка отменена")
@@ -793,7 +907,7 @@ async def run(host_key, minutes, attempts):
                     if host:
                         await host_session(p, link, read, log)
                     else:
-                        await guest_session(p, log)
+                        await guest_session(p, log, link=link, read=read)
             finally:
                 if not ep.is_closed():
                     await ep.close()
@@ -808,3 +922,105 @@ async def run(host_key, minutes, attempts):
         except TimeoutError:
             log("Время проверки или ожидания ответа истекло.")
     log("Связь закрыта. Временный проект и его ключ удалены.")
+
+
+async def grant_code(p, link, count):
+    """Called only from the local terminal. A network message cannot grant this."""
+    check(
+        p.code != p.doc["owner"]
+        and link.p is p
+        and p.same_build
+        and p.code_requested
+        and not p.code_limit
+        and p.limit > 0
+        and type(count) is int
+        and count in code_trial.ACCEPT
+        and p.auto_usage()["used"] == p.limit
+        and not link.generating
+        and link.left == 0
+        and link.epoch == p.grant_epoch()
+        and not p.paused(),
+        "Завершите предыдущую серию",
+    )
+    await link.verify()
+    check(link.epoch == p.grant_epoch() and not p.paused(), "Права изменились")
+    # Retire the completed worker and all of its remaining stop notifications.
+    previous = link.workers[2]
+    previous.cancel()
+    await asyncio.gather(previous, return_exceptions=True)
+    check(
+        link.epoch == p.grant_epoch() and not link.generating and not p.paused(),
+        "Права изменились",
+    )
+    p.configure(
+        TYPES,
+        [],
+        ["host"],
+        peers=["host"],
+        daily=p.limit + count,
+        per_sender=p.limit + count,
+        repeats=1,
+        accept_from=["host"],
+    )
+    link.epoch = p.grant_epoch()
+    link.left = count
+    link.reports = count
+    await link.check_generation()
+    p.code_limit = count
+    link.workers.append(link.spawn(link.worker()))
+
+
+async def code_session(p, read, log):
+    """Invite, await the remote person's decision, then submit only the approved prefix."""
+    check(
+        p.doc["owner"] == p.code and p.same_build and p.limit and not p.code_requested,
+        "Предложение уже использовано",
+    )
+    p.code_requested = True
+    proposal = notify(p, code_trial.OFFER)
+    log("Предложение отправлено. Ждём решение владельца второго устройства.")
+    async with asyncio.timeout(240):
+        while not p.code_choice:
+            if await read() == "stop":
+                return True
+            check(
+                p.db.execute("SELECT status FROM q WHERE id=?", (proposal,)).fetchone()
+                != ("rejected",),
+                "Предложение не принято",
+            )
+            await asyncio.sleep(0.2)
+    if p.code_choice == code_trial.DECLINE:
+        log("Гость отклонил предложение. Задачи с кодом не отправлены.")
+        return False
+    count = next(
+        n for n, answer in code_trial.ACCEPT.items() if answer == p.code_choice
+    )
+    p.code_limit = count
+    log(f"Получено согласие на задания с кодом · {count}.")
+    fault = None
+    for stage in range(count):
+        if stage == 2 and fault is None:
+            log("Нет проверяемой правки от гостя. Ревью пропущено.")
+            break
+        prompt = (
+            [code_trial.FIX, code_trial.MUTATE][stage]
+            if stage < 2
+            else code_trial.review(fault)
+        )
+        key = p.distribute([{"to": "guest", "area": "qa", "text": prompt}])[0]["id"]
+        log(f"Задание с кодом {stage + 1} из {count} в очереди.")
+        async with asyncio.timeout(360):
+            while (result := await p.collect(key, 0))["status"] == "pending":
+                if await read() == "stop":
+                    return True
+                await asyncio.sleep(0.2)
+        part = result["parts"][0]
+        if part.get("reason") or not part.get("answer"):
+            log("Ответ недоступен. Серия остановлена.")
+            break
+        answer = p.visible(p.read(part["answer"]))["text"]
+        log(code_trial.report(prompt, answer))
+        if stage == 1 and answer != code_trial.INVALID:
+            fault = code_trial.parse(stage, answer)["condition"]
+    log("Проверка кода завершена.")
+    return False

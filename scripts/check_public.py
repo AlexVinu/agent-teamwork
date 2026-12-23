@@ -11,6 +11,7 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/model_cli.py",
     PLUGIN + "src/codex_pair/codex_profile.py",
     PLUGIN + "src/codex_pair/device_check.py",
+    PLUGIN + "src/codex_pair/code_trial.py",
     "tests/test_device_check.py",
     "tests/codex_loopback.py",
     "tests/headless_clients.py",
