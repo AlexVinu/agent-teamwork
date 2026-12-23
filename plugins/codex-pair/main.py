@@ -46,6 +46,10 @@ def parse():
     sub.add_parser("desktop")
     sub.add_parser("codex-login", help="Отдельный вход ChatGPT для автоответов")
     sub.add_parser("codex-logout", help="Завершить сессию автоответов Codex")
+    trial = sub.add_parser("device-check", help="Временная проверка с другим Codex")
+    trial.add_argument("--guest", metavar="HOST_PUBLIC_ID")
+    trial.add_argument("--minutes", type=int, default=30)
+    trial.add_argument("--attempts", type=int, choices=range(4), default=0)
     sub.add_parser("init").add_argument("--owner", metavar="NAME")
     add = sub.add_parser("invite")
     add.add_argument("name")
@@ -175,6 +179,10 @@ async def execute(args):
         from codex_pair.mcp_server import serve
 
         return await serve(root, provider, expected)
+    if op == "device-check":
+        from codex_pair.device_check import run
+        check(provider == "codex", "Для проверки выберите Codex")
+        return await run(args["guest"], args["minutes"], args["attempts"])
     if op in ("codex-login", "codex-logout"):
         check(provider == "codex", "Выберите Codex")
         login = op == "codex-login"

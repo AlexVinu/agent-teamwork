@@ -1,0 +1,630 @@
+"""Short, explicitly paired device tests. No remote commands or installation."""
+
+import asyncio
+import hashlib
+import json
+import re
+import sys
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import iroh
+
+from . import __version__, codex_profile, maintenance, synchronization, vault
+from .agents import Agent
+from .files import CODE, check
+from .link import ALPN, Link, address
+from .membership import encode, validate
+from .store import STOP_REASONS, Project
+
+PAIRING = b"agent-teamwork/check/1"
+HELLO = "check-attachment"
+RECEIPT = "attachment-confirmed"
+INPUT = "sum.txt"
+CONTENT = "12 + 19"
+CASES = (
+    ("Calculate the sum in sum.txt. Reply with the integer alone.", "31"),
+    ("Calculate 36 + 17. Reply with the integer alone.", "53"),
+    ("Calculate 54 - 16. Reply with the integer alone.", "38"),
+)
+UPDATE = re.compile(r"update ([0-9a-f]{40})")
+HOST = {"name": "host", "role": "owner", "manager": None, "areas": []}
+TYPES = ["message", "task", "answer"]
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+\.[0-9]+)?")
+
+
+def member(owner):
+    return {"name": "guest", "role": "worker", "manager": owner, "areas": ["qa"]}
+
+
+def build():
+    """Compare normalized program sources, independent of OS, folder and account."""
+    folder = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for path in [folder.parents[1] / "main.py", *sorted(folder.glob("*.py"))]:
+        check(not path.is_symlink() and path.is_file(), "Проверьте установку")
+        digest.update(encode([path.name, path.read_text(encoding="utf-8")]))
+    return {"version": __version__, "source": digest.hexdigest()}
+
+
+def check_build(value):
+    check(
+        isinstance(value, dict)
+        and set(value) == {"version", "source"}
+        and isinstance(value["version"], str)
+        and len(value["version"]) <= 50
+        and VERSION.fullmatch(value["version"])
+        and isinstance(value["source"], str)
+        and CODE.fullmatch(value["source"]),
+        "Неизвестная версия",
+    )
+
+
+def peer_key(value, own=None):
+    check(
+        isinstance(value, str) and CODE.fullmatch(value) and value != own,
+        "Нужен открытый идентификатор другого устройства",
+    )
+    iroh.EndpointId.from_bytes(bytes.fromhex(value))
+    return value
+
+
+class CheckProject(Project):
+    """Use normal project checks plus a fixed, bidirectional test vocabulary."""
+
+    def adopt(self, doc, owner, **kwargs):
+        if self.doc.get("revision") == 2:
+            check(doc == self.doc, "Состав тестовой пары зафиксирован")
+        super().adopt(doc, owner, **kwargs)
+
+    def authorize(self, sender, target, d):
+        super().authorize(sender, target, d)
+        keys = {"project", "id", "sender", "to", "kind", "text"}
+        owner = self.doc["owner"]
+        text = d["text"]
+        if d["kind"] == "task":
+            check(
+                sender == owner and d.get("area") == "qa", "Только тестовые поручения"
+            )
+            index = next(
+                (i for i, (prompt, _) in enumerate(CASES) if text == prompt), -1
+            )
+            check(0 <= index < self.limit, "Недоступный тест")
+            check(
+                set(d) == keys | {"area"} | ({"file"} if index == 0 else set()),
+                "Неверные поля проверки",
+            )
+            if index == 0:
+                # The sender checks grants with empty content before opening the file.
+                check(
+                    d["file"] == {"name": INPUT, "content": CONTENT}
+                    or (
+                        sender == self.code
+                        and d["file"] == {"name": INPUT, "content": ""}
+                    ),
+                    "Доступно только тестовое вложение",
+                )
+        elif d["kind"] == "answer":
+            check(
+                target == owner
+                and set(d) <= keys | {"parent", "outcome"}
+                and (
+                    "outcome" in d
+                    or text in ("correct", "incorrect")
+                    or (sender == self.code and text in STOP_REASONS.values())
+                ),
+                "Только итог проверки",
+            )
+        elif d["kind"] == "message" and text == HELLO:
+            check(
+                self.same_build
+                and sender == owner
+                and set(d) == keys | {"file"}
+                and d["file"]["name"] == INPUT
+                and (
+                    d["file"]["content"] == CONTENT
+                    or (sender == self.code and not d["file"]["content"])
+                ),
+                "Неверное тестовое вложение",
+            )
+        elif d["kind"] == "message" and text == RECEIPT:
+            check(
+                self.same_build and target == owner and set(d) == keys,
+                "Неверная квитанция",
+            )
+        else:
+            check(
+                d["kind"] == "message"
+                and set(d) == keys
+                and sender == owner
+                and (UPDATE.fullmatch(text) or text == "finish"),
+                "Неизвестное уведомление",
+            )
+
+    def receive(self, peer, d, *, expected=None):
+        if d["kind"] in ("message", "task"):
+            previous = self.db.execute(
+                "SELECT id,data FROM q WHERE kind=? AND side='in' AND id<>?",
+                (d["kind"], d["id"]),
+            ).fetchall()
+            check(
+                len(previous) < 12
+                and not any(
+                    json.loads(row[1])["text"] == d["text"] for row in previous
+                ),
+                "Повторное поручение",
+            )
+        return super().receive(peer, d, expected=expected)
+
+    def auto_answer(self, item, answer):
+        # Even unexpected output from a real provider never crosses the network.
+        expected = dict(CASES)[item["text"]]
+        result = "correct" if answer.strip() == expected else "incorrect"
+        return super().auto_answer(item, result)
+
+    def assign(self, index):
+        check(type(index) is int and 0 <= index < self.limit, "Лимит теста")
+        task = {"to": "guest", "area": "qa", "text": CASES[index][0]}
+        if index == 0:
+            task["file"] = INPUT
+        return self.distribute([task])[0]["id"]
+
+    def invite(self, peer, attempts):
+        peer_key(peer, self.code)
+        check(
+            self.doc["revision"] == 1 and self.doc["owner"] == self.code,
+            "Повторное приглашение",
+        )
+        check(type(attempts) is int and 0 <= attempts <= len(CASES), "Лимит теста")
+        self.edit(peer, member(self.code))
+        self.limit = attempts
+        self.same_build = True
+        (self.root / INPUT).write_text(CONTENT, encoding="utf-8")
+        self.configure(TYPES, [], [], peers=["guest"], shares=[(INPUT, "guest")])
+        return {"roster": self.doc, "build": build(), "attempts": attempts}
+
+    def join(self, owner, offer, attempts):
+        check(
+            isinstance(offer, dict) and set(offer) == {"roster", "build", "attempts"},
+            "Неизвестное предложение",
+        )
+        peer_key(owner, self.code)
+        check_build(offer["build"])
+        doc = offer["roster"]
+        check(
+            validate(doc, owner) == {owner: HOST, self.code: member(owner)}
+            and doc["revision"] == 2,
+            "Состав или права отличаются от согласованных",
+        )
+        check(
+            type(offer["attempts"]) is int
+            and 0 <= offer["attempts"] <= len(CASES)
+            and type(attempts) is int
+            and 0 <= attempts <= len(CASES),
+            "Лимит теста",
+        )
+        actual = build()
+        self.same_build = actual == offer["build"]
+        self.limit = min(offer["attempts"], attempts) if self.same_build else 0
+        self.adopt(doc, owner)
+        self.configure(
+            TYPES if self.limit else ["message"],
+            [],
+            ["host"] if self.limit else [],
+            peers=["host"],
+            accept_from=["host"] if self.same_build else [],
+            daily=self.limit,
+            per_sender=self.limit,
+            repeats=1,
+        )
+        return {"build": actual, "attempts": self.limit}
+
+
+@asynccontextmanager
+async def temporary_project(*, host, agent=None):
+    """Only our newly created project's key is eligible for cleanup."""
+    with tempfile.TemporaryDirectory(prefix="teamwork-check-") as raw:
+        folder = Path(raw)
+        work = folder / "sample"
+        work.mkdir(mode=0o700)
+        p = CheckProject(work, folder / "state", agent=agent)
+        try:
+            await p.create("host" if host else None)
+            yield p
+        finally:
+            if p.db:
+                p.db.close()
+            profile = getattr(p, "profile", {})
+            if ref := profile.get("key_ref"):
+                vault.access("delete_password", "project", ref)
+                check(
+                    vault.access("get_password", "project", ref) is None,
+                    "Проверьте удаление временного ключа",
+                )
+
+
+async def endpoint(p, listen=None):
+    options = {"secret_key": p.key.to_bytes(), "alpns": [PAIRING, ALPN]}
+    if listen:
+        bind = address(listen)
+        check(bind.startswith("127.0.0.1:"), "Локальный тест только на loopback")
+        options.update(
+            preset=iroh.preset_minimal(),
+            bind_addr=bind,
+            relay_mode=iroh.RelayMode.disabled(),
+        )
+    else:
+        options.update(preset=iroh.preset_n0())
+    return await iroh.Endpoint.bind(iroh.EndpointOptions(**options))
+
+
+async def offer_project(ep, p, peer, attempts, route=None):
+    """The host connects only to a key the local operator has supplied."""
+    offer = p.invite(peer, attempts)
+    destination = iroh.EndpointAddr(
+        iroh.EndpointId.from_bytes(bytes.fromhex(peer)),
+        None,
+        [] if route is None else [address(route)],
+    )
+    while True:
+        maintenance.ready()
+        try:
+            async with asyncio.timeout(35):
+                conn = await ep.connect(destination, PAIRING)
+            break
+        except (iroh.IrohError, TimeoutError):
+            await asyncio.sleep(2)
+    try:
+        check(
+            conn.alpn() == PAIRING and conn.remote_id().to_bytes().hex() == peer,
+            "Идентификатор не совпадает",
+        )
+        await p.verify()
+        async with asyncio.timeout(60):
+            stream = await conn.open_bi()
+            await synchronization.write(stream, encode(offer))
+            response = synchronization.decode(await stream.recv().read_to_end(512))
+        check(
+            set(response) == {"build", "attempts"}
+            and type(response["attempts"]) is int
+            and 0 <= response["attempts"] <= attempts,
+            "Неожиданный лимит",
+        )
+        check_build(response["build"])
+        p.same_build = response["build"] == offer["build"]
+        p.limit = response["attempts"] if p.same_build else 0
+        return response["build"]
+    finally:
+        conn.close(0, b"done")
+
+
+async def accept_project(ep, p, owner, attempts):
+    while incoming := await ep.accept_next():
+        maintenance.ready()
+        conn = None
+        try:
+            try:
+                async with asyncio.timeout(8):
+                    conn = await (await incoming.accept()).connect()
+            except (TimeoutError, iroh.IrohError):
+                continue
+            if conn.alpn() != PAIRING or conn.remote_id().to_bytes().hex() != owner:
+                continue
+            async with asyncio.timeout(60):
+                await p.verify()
+                stream = await conn.accept_bi()
+                offer = synchronization.decode(await stream.recv().read_to_end(4096))
+                reply = p.join(owner, offer, attempts)
+                writer = stream.send()
+                await writer.write_all(encode(reply))
+                await writer.finish()
+                await writer.stopped()
+                return offer["build"]
+        finally:
+            if conn:
+                conn.close(0, b"done")
+    raise ValueError("Связь закрыта")
+
+
+class PairedLink(Link):
+    async def bind(self):
+        if self.initial:
+            ep, self.initial = self.initial, None
+            return ep
+        return await super().bind()
+
+
+@asynccontextmanager
+async def online(ep, p, peer, *, listen=None, route=None):
+    """After authenticated pairing, use the standard worker, queue and iroh protocol."""
+    count = p.limit if p.doc["owner"] == peer else 0
+    link = PairedLink(p, count, report_stops=bool(count))
+    link.initial = ep
+    await link.start(
+        internet=listen is None,
+        listen=listen,
+        routes={peer: route} if listen else {},
+        presence=True,
+    )
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(fn())
+                for fn in (
+                    link.listen,
+                    link.outgoing,
+                    link.worker,
+                    link.health,
+                    link.monitor,
+                )
+            ]
+            try:
+                yield link
+            finally:
+                for task in tasks:
+                    task.cancel()
+    finally:
+        await link.close()
+
+
+def messages(p):
+    rows = p.db.execute(
+        "SELECT id,data FROM q WHERE kind='message' AND side='in' ORDER BY rowid"
+    )
+    return [(key, p.visible(json.loads(raw))["text"]) for key, raw in rows]
+
+
+def notify(p, text):
+    name = "guest" if p.code == p.doc["owner"] else "host"
+    return p.send("message", text, to=name, file=INPUT if text == HELLO else None)[0][
+        "id"
+    ]
+
+
+def denied_file(p):
+    (p.root / "excluded.txt").write_text("private fixture", encoding="utf-8")
+    try:
+        p.send("message", HELLO, to="guest", file="excluded.txt")
+    except ValueError:
+        return
+    raise ValueError("Нарушена изоляция тестовых файлов")
+
+
+async def confirm_delivery(p, key):
+    async with asyncio.timeout(12):
+        while True:
+            status = p.db.execute("SELECT status FROM q WHERE id=?", (key,)).fetchone()[
+                0
+            ]
+            if status == "delivered":
+                return
+            check(status == "queued", "Уведомление отклонено")
+            await asyncio.sleep(0.2)
+
+
+async def guest_session(p, log):
+    seen = set()
+    used = 0
+    while True:
+        maintenance.ready()
+        for key, text in messages(p):
+            if key in seen:
+                continue
+            seen.add(key)
+            if text == HELLO:
+                notify(p, RECEIPT)
+                log(
+                    "Получен только разрешённый пример sum.txt. Отправлено подтверждение."
+                )
+            elif text == "finish":
+                log("Владелец завершил проверку.")
+                # Allow the peer to receive the transport acknowledgement.
+                await asyncio.sleep(0.6)
+                return
+            elif match := UPDATE.fullmatch(text):
+                log(
+                    "Предложено обновление. Сначала остановите тест и проверьте сборку. "
+                    "Программа ничего не загрузит и не установит без вас.\n"
+                    "https://github.com/AlexVinu/agent-teamwork/commit/"
+                    + match.group(1)
+                )
+        count = p.auto_usage()["used"]
+        if used != count:
+            log(f"Попыток Codex · {count} из {p.limit}")
+            used = count
+        await asyncio.sleep(0.3)
+
+
+async def host_session(p, link, read, log):
+    confirmed = False
+    if p.same_build:
+        denied_file(p)
+        log("Запрещённое вложение осталось на устройстве.")
+        notify(p, HELLO)
+    log(
+        "Команды · test для одной задачи, update <SHA> для запроса обновления, stop для выхода."
+    )
+    pending = None
+    index = 0
+    notices = {}
+    while True:
+        maintenance.ready()
+        if not confirmed and any(text == RECEIPT for _, text in messages(p)):
+            confirmed = True
+            log("Тестовый файл подтверждён. Маршрут · " + link.last)
+        if pending:
+            report = await p.collect(pending, 0)
+            if report["status"] != "pending":
+                part = report["parts"][0]
+                result = part.get("reason", part.get("text", "stopped"))
+                check(
+                    result
+                    in ("correct", "incorrect", "limit", "unavailable", "stopped"),
+                    "Неожиданный итог",
+                )
+                log(f"Тест {index} · {result}. Маршрут · {link.last}")
+                pending = None
+        for key in list(notices):
+            row = p.db.execute("SELECT status FROM q WHERE id=?", (key,)).fetchone()
+            if row and row[0] in ("rejected", "delivered"):
+                log("Запрос обновления · " + row[0])
+                del notices[key]
+        cmd = await read()
+        if cmd is None:
+            continue
+        if cmd == "stop":
+            await confirm_delivery(p, notify(p, "finish"))
+            return
+        if UPDATE.fullmatch(cmd):
+            notices[notify(p, cmd)] = True
+        elif cmd == "test":
+            if not confirmed or index >= p.limit or pending:
+                log(
+                    "Нужны совпадающие версии, подтверждение файла и свободная попытка."
+                )
+                continue
+            pending = p.assign(index)
+            index += 1
+            log(f"Отправлено тестовое задание {index} из {p.limit}.")
+        else:
+            log("Доступны только test, update <SHA> и stop.")
+
+
+def terminal():
+    """Poll an interactive terminal without leaving an input thread at shutdown."""
+    line = []
+
+    async def read():
+        await asyncio.sleep(0.2)
+        if sys.platform != "win32":
+            import select
+
+            if select.select([sys.stdin], [], [], 0)[0]:
+                value = sys.stdin.readline(128)
+                return value.strip() if value else "stop"
+            return None
+        import msvcrt
+
+        while msvcrt.kbhit():
+            char = msvcrt.getwch()
+            if char in ("\r", "\n"):
+                print()
+                value = "".join(line)
+                line.clear()
+                return value.strip()
+            if char in ("\x00", "\xe0"):
+                msvcrt.getwch()
+            elif char == "\b" and line:
+                line.pop()
+                print("\b \b", end="", flush=True)
+            elif char.isprintable() and len(line) < 120:
+                line.append(char)
+                print(char, end="", flush=True)
+        return None
+
+    return read
+
+
+async def wait_peer(p, read):
+    while True:
+        maintenance.ready()
+        value = await read()
+        if value is not None:
+            return peer_key(value, p.code)
+
+
+async def run(host_key, minutes, attempts):
+    check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
+    check(1 <= minutes <= 60 and 0 <= attempts <= len(CASES), "Проверьте время и лимит")
+    host = host_key is None
+
+    def log(text):
+        print(text, flush=True)
+
+    log(
+        f"Временная проверка Agent Teamwork · до {minutes} мин. Остановка Ctrl+C.\n"
+        "Вход проверит Codex CLI. Временный ключ хранится в системном хранилище. "
+        "Службы iroh/n0 увидят сетевой адрес и открытый идентификатор. "
+        "Второе устройство получит номер версии, отпечаток программы и открытый идентификатор.\n"
+        "Только тестовый проект, одно вложение sum.txt с выражением 12 + 19, "
+        "результаты проверки и предложения обновления. Установка по сети запрещена."
+    )
+    if host:
+        log("Ваш Codex не запускает модель. Подтвердите ключ второго Mac отдельно.")
+    else:
+        peer_key(host_key)
+        log(
+            "Проект неравноправный. Глава host может выдавать только фиксированные задачи. "
+            "Ваш агент guest — исполнитель qa. Состав и права пары нельзя менять.\n"
+            "Открытый ключ главы для сверки\n" + host_key
+        )
+        if attempts:
+            log(
+                f"Разрешаете до {attempts} обращений к OpenAI через подписку вашего Codex? "
+                "Будут переданы инструкция, тестовые выражения и пример sum.txt. "
+                "Возможен расход лимита. Второй участник получит только итог проверки."
+            )
+            for text, _ in CASES[:attempts]:
+                log("· " + text)
+        else:
+            log("Задачи моделей отключены.")
+    check(input("Для согласия введите yes · ").strip() == "yes", "Проверка отменена")
+    agent = None
+    if not host and attempts:
+        agent = await Agent.connect("codex")
+        if not codex_profile.enabled(agent.base):
+            check(
+                input(codex_profile.LOGIN + " [yes/N] ").strip() == "yes",
+                "Вход отменён",
+            )
+            await codex_profile.manage(agent.base, login=True, agent=agent)
+        await codex_profile.preflight(agent)
+    async with temporary_project(host=host, agent=agent) as p:
+        log("Ваш временный открытый идентификатор для второго устройства\n" + p.code)
+
+        async def interact():
+            read = terminal()
+            if host:
+                log("Вставьте открытый идентификатор второго Mac")
+                peer = await wait_peer(p, read)
+            else:
+                peer = peer_key(host_key, p.code)
+            maintenance.ready()
+            ep = await endpoint(p)
+            try:
+                log("Ожидание подтверждения пары…")
+                if host:
+                    other = await offer_project(ep, p, peer, attempts)
+                else:
+                    other = await accept_project(ep, p, peer, attempts)
+                log(
+                    "Версия собеседника · "
+                    + other["version"]
+                    + " · "
+                    + other["source"][:12]
+                )
+                log(
+                    f"Доступно тестовых заданий · {p.limit}"
+                    if p.same_build
+                    else "Программы различаются. Доступны только запрос обновления и остановка."
+                )
+                async with online(ep, p, peer) as link:
+                    if host:
+                        await host_session(p, link, read, log)
+                    else:
+                        await guest_session(p, log)
+            finally:
+                if not ep.is_closed():
+                    await ep.close()
+
+        try:
+            async with asyncio.timeout(minutes * 60), asyncio.TaskGroup() as group:
+                watch = group.create_task(maintenance.watch())
+                try:
+                    await interact()
+                finally:
+                    watch.cancel()
+        except TimeoutError:
+            log("Время проверки истекло.")
+    log("Связь закрыта. Временный проект и его ключ удалены.")

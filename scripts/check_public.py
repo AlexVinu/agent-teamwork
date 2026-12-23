@@ -10,6 +10,8 @@ PLUGIN = "plugins/codex-pair/"
 EXPECTED = {
     PLUGIN + "src/codex_pair/model_cli.py",
     PLUGIN + "src/codex_pair/codex_profile.py",
+    PLUGIN + "src/codex_pair/device_check.py",
+    "tests/test_device_check.py",
     "tests/codex_loopback.py",
     "tests/test_model_cli.py",
     "tests/check_clients.py",

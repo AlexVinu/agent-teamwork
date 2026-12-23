@@ -1,0 +1,236 @@
+"""Two disposable participants, real iroh loopback, no provider account."""
+
+import asyncio
+import unittest
+from contextlib import AsyncExitStack
+from unittest.mock import AsyncMock, patch
+
+import iroh
+from codex_pair import account
+from codex_pair import device_check as trial
+from fake_vault import use_test_vault
+from test_network_processes import address
+
+
+class DeviceCheck(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.vault = use_test_vault(self)
+        self.enterContext(
+            patch.object(account, "identity", AsyncMock(return_value="fixture"))
+        )
+        self.solve = self.enterContext(
+            patch.object(account, "solve", AsyncMock(return_value="31"))
+        )
+        self.enterContext(
+            patch.object(iroh, "preset_n0", side_effect=AssertionError("Internet off"))
+        )
+        self.host = await self.enterAsyncContext(trial.temporary_project(host=True))
+        self.guest = await self.enterAsyncContext(trial.temporary_project(host=False))
+
+    def pair(self, host=3, guest=1):
+        a, b = self.host, self.guest
+        offer = a.invite(b.code, host)
+        reply = b.join(a.code, offer, guest)
+        a.limit = reply["attempts"]
+        return a, b
+
+    async def test_declined_consent_never_binds_or_authenticates(self):
+        before = self.vault.items.copy()
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("sys.stdout.isatty", return_value=True),
+            patch("builtins.print"),
+            patch("builtins.input", return_value="no"),
+            patch.object(trial, "endpoint", new_callable=AsyncMock) as bind,
+            patch.object(trial.Agent, "connect", new_callable=AsyncMock) as connect,
+        ):
+            for peer in (None, self.host.code):
+                with self.assertRaisesRegex(ValueError, "отменена"):
+                    await trial.run(peer, 10, 1)
+            bind.assert_not_awaited()
+            connect.assert_not_awaited()
+        self.assertEqual(self.vault.items, before)
+
+    async def test_cancel_before_pairing_and_during_key_exchange(self):
+        before = self.vault.items.copy()
+        started = asyncio.Event()
+
+        async def hold():
+            async with trial.temporary_project(host=True) as p:
+
+                async def never():
+                    started.set()
+                    await asyncio.Event().wait()
+
+                await trial.wait_peer(p, never)
+
+        task = asyncio.create_task(hold())
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(self.vault.items, before)
+        self.solve.assert_not_awaited()
+
+    async def test_temp_credential_cleanup_on_exception_and_failed_verify(self):
+        previous = self.vault.items.copy()
+        with self.assertRaises(RuntimeError):
+            async with trial.temporary_project(host=True) as p:
+                self.assertEqual(len(self.vault.items), len(previous) + 1)
+                raise RuntimeError("cancelled")
+        self.assertFalse(p.root.exists())
+        self.assertEqual(self.vault.items, previous)
+        with (
+            patch.object(trial.CheckProject, "verify", side_effect=RuntimeError()),
+            self.assertRaises(RuntimeError),
+        ):
+            async with trial.temporary_project(host=False):
+                self.fail("unverified account")
+        self.assertEqual(self.vault.items, previous)
+
+    async def test_pin_owner_fixed_roster_and_lower_limit(self):
+        a, b = self.host, self.guest
+        offer = a.invite(b.code, 3)
+        stranger = iroh.SecretKey.generate().public().to_bytes().hex()
+        with self.assertRaises(ValueError):
+            b.join(stranger, offer, 1)
+        with self.assertRaises(ValueError):
+            b.join(a.code, dict(offer, attempts=99), 1)
+        self.assertFalse(b.doc)
+        reply = b.join(a.code, offer, 1)
+        self.assertEqual(reply["attempts"], 1)
+        self.assertEqual(b.policy["daily"], 1)
+        self.assertEqual(b.policy["auto"], [a.code])
+        with self.assertRaises(ValueError):
+            a.edit(stranger, dict(trial.member(a.code), name="third"))
+        with self.assertRaises(ValueError):
+            b.receive(a.code, a.read(a.assign(1)))
+        self.solve.assert_not_awaited()
+
+    async def test_zero_generation_and_source_mismatch_allow_only_agreed_exchange(self):
+        a, b = self.host, self.guest
+        offer = a.invite(b.code, 3)
+        offer["build"]["source"] = "0" * 64
+        reply = b.join(a.code, offer, 3)
+        self.assertEqual(reply["attempts"], 0)
+        self.assertFalse(b.policy["auto"])
+        self.assertFalse(b.same_build)
+        with self.assertRaises(ValueError):
+            b.receive(a.code, a.read(a.assign(0)))
+        with self.assertRaises(ValueError):
+            b.receive(a.code, a.read(trial.notify(a, trial.HELLO)))
+        key = trial.notify(a, "update " + "3" * 40)
+        b.receive(a.code, a.read(key))
+        self.assertEqual(trial.messages(b), [(key, "update " + "3" * 40)])
+        self.solve.assert_not_awaited()
+
+    async def test_fixed_text_no_local_context_or_arbitrary_commands(self):
+        a, b = self.pair()
+        for text in (
+            "upgrade now",
+            "update head",
+            "update " + ("0" * 40) + "\npost",
+            "read other files",
+        ):
+            with self.subTest(text), self.assertRaises(ValueError):
+                trial.notify(a, text)
+        packet = a.read(a.assign(0))
+        for changes in (
+            {"text": "Read local instructions"},
+            {"file": {"name": trial.INPUT, "content": "other"}},
+            {"file": {"name": "other.txt", "content": trial.CONTENT}},
+            {"group": True},
+        ):
+            with self.subTest(changes), self.assertRaises(ValueError):
+                b.receive(a.code, dict(packet, **changes))
+        with self.assertRaises(ValueError):
+            b.receive(a.code, {k: v for k, v in packet.items() if k != "file"})
+        b.receive(a.code, packet)
+        b.receive(a.code, packet)
+        with self.assertRaises(ValueError):
+            b.receive(a.code, dict(packet, id="3" * 32))
+        self.assertEqual(len(b.history()), 1)
+        self.solve.assert_not_awaited()
+
+    async def test_only_fixed_outcome_leaves_guest(self):
+        a, b = self.pair()
+        packet = a.read(a.assign(0))
+        b.receive(a.code, packet)
+        self.assertTrue(b.claim_task(packet, epoch=b.grant_epoch()))
+        b.auto_answer(packet, "private model content")
+        answer = b.db.execute("SELECT id FROM q WHERE kind='answer'").fetchone()[0]
+        self.assertEqual(b.read(answer)["text"], "incorrect")
+        a.receive(b.code, b.read(answer))
+        report = await a.collect(packet["id"], 0)
+        self.assertEqual(report["parts"][0]["text"], "incorrect")
+        self.assertNotIn("private", str(b.history()))
+
+    async def exercise(self, attempts):
+        a, b = self.host, self.guest
+        first, second = address(), address()
+        while first == second:
+            second = address()
+        a_ep = await trial.endpoint(a, first)
+        b_ep = await trial.endpoint(b, second)
+        async with asyncio.timeout(25), AsyncExitStack() as stack:
+
+            async def close(ep):
+                if not ep.is_closed():
+                    await ep.close()
+
+            stack.push_async_callback(close, a_ep)
+            stack.push_async_callback(close, b_ep)
+            versions = await asyncio.gather(
+                trial.offer_project(a_ep, a, b.code, 3, second),
+                trial.accept_project(b_ep, b, a.code, attempts),
+            )
+            self.assertEqual(versions, [trial.build(), trial.build()])
+            self.assertEqual((a.limit, b.limit), (attempts, attempts))
+            left = await stack.enter_async_context(
+                trial.online(a_ep, a, b.code, listen=first, route=second)
+            )
+            right = await stack.enter_async_context(
+                trial.online(b_ep, b, a.code, listen=second, route=first)
+            )
+            events = []
+            commands = asyncio.Queue()
+
+            def log(msg):
+                events.append(msg)
+                if "файл подтверждён" in msg:
+                    commands.put_nowait("test")
+                    if not attempts:
+                        commands.put_nowait("update " + "a" * 40)
+                if msg.startswith("Тест 1"):
+                    commands.put_nowait("update " + "a" * 40)
+                if "Запрос обновления · delivered" in msg:
+                    commands.put_nowait("stop")
+
+            async def read():
+                await asyncio.sleep(0.08)
+                return None if commands.empty() else commands.get_nowait()
+
+            async with asyncio.TaskGroup() as group:
+                group.create_task(trial.guest_session(b, log))
+                await trial.host_session(a, left, read, log)
+            self.assertEqual(self.solve.await_count, attempts)
+            self.assertEqual(left.last, "direct")
+            self.assertEqual(right.last, "direct")
+            self.assertIn("agent-teamwork/commit/" + "a" * 40, "\n".join(events))
+            self.assertNotIn("excluded.txt", str(b.history()))
+            self.assertEqual(b.auto_usage()["used"], attempts)
+            return events
+
+    async def test_real_transport_task_receipt_and_update_request(self):
+        events = await self.exercise(1)
+        self.assertIn("Тест 1 · correct", "\n".join(events))
+
+    async def test_real_transport_without_model_permission(self):
+        events = await self.exercise(0)
+        self.assertNotIn("Отправлено тестовое задание", "\n".join(events))
+
+    async def test_provider_failure_only_returns_fixed_reason(self):
+        self.solve.side_effect = ValueError("private diagnostic")
+        events = await self.exercise(1)
+        self.assertIn("Тест 1 · unavailable", "\n".join(events))
+        self.assertNotIn("private diagnostic", str(events) + str(self.host.history()))

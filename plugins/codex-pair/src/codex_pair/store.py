@@ -135,7 +135,7 @@ class Project:
             private(self.state),
             "Нужна приватная папка",
         )
-        vault.install_profile(self.config, profile)
+        self.profile = vault.install_profile(self.config, profile)
         await self.verify()
         if doc:
             self.adopt(doc, doc["owner"], imported=imported, restored=backup is not None)
