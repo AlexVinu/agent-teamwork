@@ -7,10 +7,12 @@ from pathlib import Path
 from codex_pair.agents import Agent
 from codex_pair.inference import Model
 from codex_pair.store import Project
+from fake_vault import use_test_vault
 
 
 class Inference(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        use_test_vault(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)

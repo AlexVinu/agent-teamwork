@@ -12,10 +12,12 @@ from urllib.request import Request, urlopen
 
 from codex_pair import account, dashboard
 from codex_pair.store import Project
+from fake_vault import use_test_vault
 
 
 class PanelTests(unittest.TestCase):
     def setUp(self):
+        use_test_vault(self)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)

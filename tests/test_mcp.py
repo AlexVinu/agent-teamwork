@@ -13,6 +13,7 @@ from codex_pair import agents, maintenance
 from codex_pair.agents import Agent
 from codex_pair.mcp_server import create_server
 from codex_pair.store import Project
+from fake_vault import use_test_vault
 
 with patch.dict(os.environ, FASTMCP_ENV_FILE=os.devnull, FASTMCP_TELEMETRY_MODE="off"):
     from fastmcp import Client
@@ -37,6 +38,7 @@ PUBLIC = {
 
 class MCP(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        use_test_vault(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)

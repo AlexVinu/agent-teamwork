@@ -490,7 +490,7 @@ def launch():
         url = f"http://127.0.0.1:{srv.server_port}/#{token}"
         print("Agent Teamwork · Ctrl+C остановит панель и её подключения.", flush=True)
         if not webbrowser.open(url):
-            print(url)
+            raise ValueError("Не удалось открыть браузер. Используйте pair desktop.")
         try:
             srv.timeout = 0.3
             while not maintenance.stopping():

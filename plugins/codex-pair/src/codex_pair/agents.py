@@ -4,14 +4,13 @@ import asyncio
 import hashlib
 import hmac
 import json
-import secrets
-import sqlite3
 import tempfile
 from pathlib import Path
 
-from . import account
+from . import account, vault
 from .files import check, project_dir
 from .inference import Model
+from .native import private
 
 PROVIDERS = ("codex", "claude", "gemini", "local")
 
@@ -73,19 +72,7 @@ class Agent:
         self.base = base
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         check(not base.is_symlink(), "Небезопасный каталог")
-        db = sqlite3.connect(base / "agents.sqlite")
-        try:
-            with db:
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY,salt BLOB)"
-                )
-                db.execute(
-                    "INSERT OR IGNORE INTO device VALUES(1,?)",
-                    (secrets.token_bytes(32),),
-                )
-                salt = db.execute("SELECT salt FROM device WHERE id=1").fetchone()[0]
-        finally:
-            db.close()
+        salt = vault.device_key(base)
         self.id = binding(provider, email, salt)
         self.home = base / "agents" / self.id
 
@@ -122,12 +109,13 @@ class Agent:
         config = state / "profile.json"
         if not config.is_file() or config.is_symlink():
             return False
+        check(private(state) and private(config) and config.stat().st_nlink == 1, "Небезопасный профиль")
         profile = json.loads(config.read_bytes())
         return profile.get(
             "provider", "codex"
         ) == self.provider and hmac.compare_digest(
             profile["account"],
-            binding(self.provider, self._email, bytes.fromhex(profile["secret"])),
+            binding(self.provider, self._email, vault.profile_key(profile)),
         )
 
     async def solve(self, task):

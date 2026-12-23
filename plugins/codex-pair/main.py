@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from codex_pair import __version__, changes, maintenance, review
 from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
-from codex_pair.membership import encode, join_notice, private_file, wrap
+from codex_pair.membership import encode, join_notice, private_file
 from codex_pair.native import worker_lock
 from codex_pair.store import Project, check
 from codex_pair.tools import action
@@ -237,7 +237,7 @@ async def execute(args):
             )
             pw = getpass.getpass("Пароль (от 14 символов): ")
             check(pw == getpass.getpass("Повторите пароль: "), "Пароли различаются")
-            private_file(args["path"], wrap(p.profile, p.doc, pw))
+            private_file(args["path"], p.backup(pw))
         elif op == "run":
             check(0 <= args["auto"] <= 100, "Лимит от 0 до 100")
             routes = {}

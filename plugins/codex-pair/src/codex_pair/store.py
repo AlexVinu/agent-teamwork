@@ -12,9 +12,9 @@ from pathlib import Path
 
 import iroh
 
-from . import account
+from . import account, vault
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
-from .membership import LABEL, eligible, encode, private_file, sign, unwrap, validate
+from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import private, status_io, worker_lock
 
 
@@ -64,11 +64,13 @@ class Project:
         )
         if backup is not None:
             profile, doc = unwrap(backup, password)
+            check(isinstance(profile, dict) and "secret" in profile
+                  and set(profile) <= {"provider", "account", "secret"}, "Неверная резервная копия")
             check(profile.get("provider", "codex") == self.provider, "Другой провайдер")
             check(
                 hmac.compare_digest(
                     profile["account"],
-                    await self.identity(bytes.fromhex(profile["secret"])),
+                    await self.identity(vault.profile_key(profile)),
                 ),
                 "Другой аккаунт",
             )
@@ -100,10 +102,18 @@ class Project:
             private(self.state),
             "Нужна приватная папка",
         )
-        private_file(self.config, encode(profile))
+        vault.install_profile(self.config, profile)
         await self.verify()
         if doc:
             self.adopt(doc, doc["owner"])
+
+    def backup(self, password):
+        check(self.doc, "Сначала войдите в команду")
+        payload = {
+            "provider": self.provider, "account": self.profile["account"],
+            "secret": self.key.to_bytes().hex(),
+        }
+        return wrap(payload, self.doc, password)
 
     async def verify(self):
         check(
@@ -111,24 +121,27 @@ class Project:
             "Сначала выполните init в папке проекта",
         )
         check(
-            private(self.state) and private(self.config),
+            private(self.state) and private(self.config) and self.config.stat().st_nlink == 1,
             "Нужны права 700/600",
         )
         profile = json.loads(self.config.read_bytes())
         check(profile.get("provider", "codex") == self.provider, "Другой провайдер")
-        raw = bytes.fromhex(profile["secret"])
+        raw = vault.profile_key(profile)
         check(
             hmac.compare_digest(await self.identity(raw), profile["account"]),
             "Сменился аккаунт Codex",
         )
+        if "secret" in profile:
+            profile = vault.install_profile(self.config, profile, migrate=True)
         if self.db:
-            check(profile == self.profile, "Профиль изменён")
+            check(profile == self.profile and hmac.compare_digest(self.key.to_bytes(), raw), "Профиль изменён")
             return
         self.profile = profile
         self.key = iroh.SecretKey.from_bytes(raw)
         self.code = self.key.public().to_bytes().hex()
         self.db = sqlite3.connect(self.state / "team.sqlite", timeout=6)
         self.db.executescript("""
+        PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS edits(id TEXT PRIMARY KEY,path TEXT,base TEXT,state TEXT,detail TEXT);
         CREATE TABLE IF NOT EXISTS results(id TEXT PRIMARY KEY, sha TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v BLOB);
@@ -193,6 +206,10 @@ class Project:
         CREATE INDEX IF NOT EXISTS timeline ON q(kind);
         CREATE INDEX IF NOT EXISTS pending ON q(side,status,peer,kind);
         """)
+
+        from .invites import migrate
+
+        migrate(self)
 
     def get(self, k, default=None):
         row = self.db.execute("SELECT v FROM state WHERE k=?", (k,)).fetchone()

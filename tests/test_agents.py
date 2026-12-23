@@ -8,12 +8,13 @@ from codex_pair import account, agents
 from codex_pair.agents import Agent
 from codex_pair.files import project_dir
 from codex_pair.link import Link
-from codex_pair.membership import wrap
 from codex_pair.store import Project
+from fake_vault import use_test_vault
 
 
 class Accounts(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        use_test_vault(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -83,7 +84,7 @@ class Accounts(unittest.IsolatedAsyncioTestCase):
         await p.verify()
         self.assertEqual(p.code, old.code)
         password = "demo local profile only"
-        archive = wrap(profile, p.doc, password)
+        archive = p.backup(password)
         with self.assertRaises(ValueError):
             await self.project(await Agent.connect("claude", self.home)).create(
                 backup=archive, password=password
@@ -94,6 +95,9 @@ class Accounts(unittest.IsolatedAsyncioTestCase):
 
 
 class Providers(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        use_test_vault(self)
+
     async def test_claude(self):
         with patch.object(agents, "claude_cli", AsyncMock()) as cli:
             cli.return_value = json.dumps(

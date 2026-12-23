@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import iroh
-from codex_pair import account
+from codex_pair import account, vault
 from codex_pair.membership import sign
 from codex_pair.store import Project
 
@@ -134,7 +134,12 @@ async def concurrent_writes(writers=4, batches=12):
 
 
 if __name__ == "__main__":
-    print("peers tasks median_ms max_ms peak_KiB")
-    for size in (2, 16, 64):
-        asyncio.run(measure(size))
-    asyncio.run(concurrent_writes())
+    # Do not persist synthetic benchmark credentials in the user's OS vault.
+    items = {}
+    with patch.object(vault, "backend") as factory:
+        factory.return_value.get_password.side_effect = lambda name, user: items.get(name)
+        factory.return_value.set_password.side_effect = lambda name, user, value: items.update({name: value})
+        print("peers tasks median_ms max_ms peak_KiB")
+        for size in (2, 16, 64):
+            asyncio.run(measure(size))
+        asyncio.run(concurrent_writes())

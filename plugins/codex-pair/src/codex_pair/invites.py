@@ -5,14 +5,61 @@ import secrets
 import time
 
 import iroh
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .files import check
-from .membership import sign
+from .membership import encode, sign
 
 PREFIX = "teamwork://invite/"
 REPLY = "teamwork://request/"
 DOMAIN = b"agent-teamwork:join-request:1:"
 ACTIVE = "invitation-v1"
+
+
+def _cipher(p):
+    key = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=b"agent-teamwork:local-invitation:v1",
+    ).derive(p.key.to_bytes())
+    return AESGCM(key)
+
+
+def _context(p, data):
+    return encode([ACTIVE, p.code, data["revision"], data["expires"]])
+
+
+def _sealed(p, data):
+    token = data["token"]
+    check(
+        isinstance(token, str) and re.fullmatch("[a-f0-9]{48}", token),
+        "Неверное приглашение",
+    )
+    nonce = secrets.token_bytes(12)
+    protected = _cipher(p).encrypt(nonce, bytes.fromhex(token), _context(p, data))
+    return {
+        "sealed": (nonce + protected).hex(),
+        "revision": data["revision"],
+        "expires": data["expires"],
+    }
+
+
+def migrate(p):
+    data = p.get(ACTIVE)
+    if not data or "token" not in data:
+        return
+    with p.db:
+        p.db.execute("BEGIN IMMEDIATE")
+        data = p.get(ACTIVE)
+        if data and "token" in data:
+            active = data["expires"] > time.time() and data["revision"] == p.doc.get(
+                "revision"
+            )
+            p.save(ACTIVE, _sealed(p, data) if active else None)
 
 
 def issue(p, minutes):
@@ -23,7 +70,10 @@ def issue(p, minutes):
         token = secrets.token_hex(24)
         expires = int(time.time()) + minutes * 60
         p.save(
-            ACTIVE, {"token": token, "expires": expires, "revision": p.doc["revision"]}
+            ACTIVE,
+            _sealed(
+                p, {"token": token, "expires": expires, "revision": p.doc["revision"]}
+            ),
         )
         return link(p)
 
@@ -36,7 +86,12 @@ def link(p):
         or data["revision"] != p.doc.get("revision")
     ):
         return None
-    return PREFIX + p.code + "/" + data["token"] + "/" + str(data["expires"])
+    try:
+        protected = bytes.fromhex(data["sealed"])
+        token = _cipher(p).decrypt(protected[:12], protected[12:], _context(p, data))
+    except (InvalidTag, ValueError, KeyError, TypeError):
+        raise ValueError("Повреждено приглашение. Создайте новое.") from None
+    return PREFIX + p.code + "/" + token.hex() + "/" + str(data["expires"])
 
 
 def revoke(p, expected):

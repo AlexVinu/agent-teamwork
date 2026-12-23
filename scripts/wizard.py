@@ -124,7 +124,7 @@ def launch(install, preflight, scan, python, entry, intel, bundled=False):
         url = origin + "/#" + token
         print("Оставьте терминал открытым до завершения установки.", flush=True)
         if not webbrowser.open(url):
-            print(url, flush=True)
+            raise ValueError("Не удалось открыть браузер. Используйте графический установщик.")
         deadline = time.monotonic() + 1800
         while state["phase"] not in ("opening", "closed") and (
             state["phase"] == "running" or time.monotonic() < deadline

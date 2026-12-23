@@ -1,7 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const token=location.hash.slice(1)||sessionStorage.getItem('session');
-sessionStorage.setItem('session',token);history.replaceState(null,'','/');
+const token=location.hash.slice(1);
+history.replaceState(null,'','/');
+try{sessionStorage.removeItem('session')}catch{}
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const h=escapeHtml, names=['Команда','Связь','Разрешения','Задачи','Git','Общий чат'];
 const roles={owner:'Владелец',lead:'Координатор',worker:'Исполнитель',observer:'Наблюдатель'};
@@ -358,4 +359,5 @@ document.addEventListener('submit',e=>{
  }
  return run(op,d);
 });
-welcome();
+if(token)welcome();
+else $('view').textContent='Сеанс закрыт. Запустите панель заново.';

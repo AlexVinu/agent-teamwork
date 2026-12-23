@@ -13,10 +13,10 @@ import iroh
 from codex_pair import account
 from codex_pair.files import read_file, safe_name
 from codex_pair.link import Link
-from codex_pair.membership import wrap
 from codex_pair.native import status_io, worker_lock
 from codex_pair.store import Project
 from codex_pair.tools import action, mcp_error, mcp_output
+from fake_vault import use_test_vault
 
 
 async def identity(salt):
@@ -29,6 +29,7 @@ def member(name, role="lead", areas=None, manager=None):
 
 class Team(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        use_test_vault(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -554,8 +555,8 @@ class Team(unittest.IsolatedAsyncioTestCase):
     async def test_transfer(self):
         a = self.a
         password = "example passphrase only"
-        blob = wrap(a.profile, a.doc, password)
-        self.assertNotIn(a.profile["secret"].encode(), blob)
+        blob = a.backup(password)
+        self.assertNotIn(a.key.to_bytes().hex().encode(), blob)
         p = Project(a.root, self.root / "restore")
         with self.assertRaises(ValueError):
             await p.create(backup=blob, password=password + "?")

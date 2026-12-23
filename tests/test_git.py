@@ -7,10 +7,12 @@ from unittest.mock import AsyncMock, patch
 import iroh
 from codex_pair import account, changes, review
 from codex_pair.store import Project
+from fake_vault import use_test_vault
 
 
 class GitChanges(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        use_test_vault(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name) / "project"
