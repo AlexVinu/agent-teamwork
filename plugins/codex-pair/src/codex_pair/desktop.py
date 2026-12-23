@@ -7,7 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import __version__, appearance, invites, language, maintenance, presets
+from . import __version__, appearance, invites, language, maintenance, presets, transfer
 from . import controls as dialogs
 from .dashboard import ENTRY, Workspace
 from .directory import card, hierarchy
@@ -78,6 +78,55 @@ def launch():
     agent = None
     state = None
     busy = False
+
+    def move(mode, fields=None, approved=None):
+        nonlocal busy
+        if busy or not agent:
+            notice.set(tr("Сначала подключите профиль"))
+            return
+        if fields is None:
+            fields = transfer.choose(window, mode, state)
+        if fields is None:
+            return
+        busy = True
+        notice.set(tr("Подождите…"))
+        task = transfer.native_operation(
+            workspace.panels[agent].agent, mode, **fields, approved=approved
+        )
+        future = executor.submit(asyncio.run, task)
+
+        def finish():
+            nonlocal busy, state
+            if not future.done():
+                window.after(50, finish)
+                return
+            busy = False
+            try:
+                result = future.result()
+            except Exception as exc:  # noqa: BLE001 - conceal private errors
+                notice.set(tr(safe_error(exc)))
+                return
+            if approved is None:
+                notice.set(tr("Проверьте параметры"))
+                dialogs.confirm(
+                    window,
+                    tr("Перенос профиля"),
+                    transfer.consent(mode, result),
+                    lambda: move(mode, fields, result),
+                )
+            elif mode == "export":
+                state = None
+                folders.set("")
+                render()
+                notice.set(
+                    tr(
+                        "Профиль приостановлен. Храните зашифрованный файл отдельно от пароля."
+                    )
+                )
+            else:
+                request("open", root=fields["root"], mode="existing")
+
+        finish()
 
     def request(op, *, exit_panel=False, **fields):
         nonlocal busy
@@ -1128,7 +1177,7 @@ def launch():
         render()
 
     settings = appearance.Appearance(
-        window, header, notice, workspace, lambda: request("stop_all"), redraw
+        window, header, notice, workspace, lambda: request("stop_all"), redraw, move
     )
     window.after(10000, refresh)
 

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from codex_pair import __version__, changes, maintenance, review
+from codex_pair import __version__, changes, maintenance, review, transfer
 from codex_pair.agents import PROVIDERS, Agent
 from codex_pair.link import Link
 from codex_pair.membership import encode, join_notice, private_file
@@ -92,7 +92,8 @@ def parse():
     edit.add_argument("text")
     edit.add_argument("--area")
     edit.add_argument("--to")
-    for name in ("backup", "restore"):
+    sub.add_parser("cancel-move")
+    for name in ("backup", "restore", "move", "import-move"):
         sub.add_parser(name).add_argument("path", type=Path)
     for name in ("send", "delegate", "answer"):
         cmd = sub.add_parser(name)
@@ -162,10 +163,29 @@ async def execute(args):
             await p.create(args["owner"])
             print(p.code)
             return
-        if op == "restore":
-            await p.create(
-                backup=args["path"].read_bytes(), password=getpass.getpass("Пароль: ")
-            )
+        if op == "cancel-move":
+            await p.verify(allow_moved=True)
+            stamp = p.get("moved")
+            check(stamp, "Нет активного переноса")
+            print(p.code, root, stamp)
+            check(sys.stdin.isatty() and input(
+                "Сначала отключите другие копии и удалите неиспользованный архив. Для возврата введите ID переноса: "
+            ).strip()==stamp, "Возврат отменён")
+            await p.verify(allow_moved=True)
+            transfer.resume(p,stamp)
+            print("Профиль снова доступен. Связь выключена.")
+            return
+        if op in ("restore","import-move"):
+            check(sys.stdin.isatty(), "Вводите пароль в терминале")
+            blob=transfer.read_archive(args["path"])
+            password=getpass.getpass("Пароль: ")
+            approved=None
+            if op=="import-move":
+                approved=await transfer.inspect_archive(p,blob,password)
+                print(transfer.summary(approved))
+                check(input("Сверьте профиль, права и карантин. Введите ID переноса: ").strip()==approved["id"],
+                      "Перенос отменён")
+            await p.create(backup=blob,password=password,approved=approved)
             print(p.code)
             return
         if op == "revoke":
@@ -230,7 +250,18 @@ async def execute(args):
                 shares=args["share"],
                 accept_from=args["accept_from"],
             )
+        elif op == "move":
+            plan = transfer.export_plan(p,args["path"])
+            print(transfer.summary(plan))
+            check(sys.stdin.isatty() and input(
+                "Сохранить зашифрованный ключ, права и состав. Эта копия профиля будет приостановлена. Введите открытый ключ профиля: "
+            ).strip()==p.code, "Перенос отменён")
+            password=getpass.getpass("Пароль от 14 символов: ")
+            check(password == getpass.getpass("Повторите пароль: "), "Пароли различаются")
+            await p.verify()
+            print(transfer.export(p,args["path"],password,plan))
         elif op == "backup":
+            check(sys.stdin.isatty(), "Вводите пароль в терминале")
             check(p.doc, "Сначала войдите в команду")
             check(
                 not args["path"].resolve().is_relative_to(root),

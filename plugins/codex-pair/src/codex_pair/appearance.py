@@ -178,13 +178,14 @@ def inbox_ids(state):
 
 
 class Appearance:
-    def __init__(self, window, header, notice, workspace, stop, redraw):
+    def __init__(self, window, header, notice, workspace, stop, redraw, move):
         import tkinter as tk
         from tkinter import ttk
 
         self.window = window
         self.workspace = workspace
         self.stop = stop
+        self.move = move
         self.notice = notice
         self.redraw = redraw
         self.path = Path.home() / ".local/share/codex-teamwork/appearance.json"
@@ -230,6 +231,15 @@ class Appearance:
             command=self.allow_alerts,
         )
         self.menu.add_command(label=tr("Свернуть панель"), command=self.minimize)
+        self.menu.add_separator()
+        for key, label in (
+            ("export", "Перенести профиль…"),
+            ("import", "Импортировать профиль…"),
+            ("resume", "Отменить перенос…"),
+        ):
+            self.menu.add_command(
+                label=tr(label), command=lambda mode=key: self.move(mode)
+            )
         self.redraw()
         self.update()
         if save:

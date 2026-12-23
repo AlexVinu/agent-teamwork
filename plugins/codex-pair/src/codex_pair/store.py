@@ -7,6 +7,7 @@ import json
 import secrets
 import sqlite3
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import iroh
@@ -42,14 +43,38 @@ class Project:
         identify = self.agent.identity if self.agent else account.identity
         return await identify(secret)
 
-    async def create(self, name=None, backup=None, password=None):
+    def connection_lock(self):
+        """Guard both the state directory and duplicate restores of the same identity."""
+        base = self.agent.base if self.agent else self.state.parent
+        leases = base / "connection-locks"
+        leases.mkdir(mode=0o700, exist_ok=True)
+        check(private(leases), "Небезопасный каталог блокировок")
+        folder = leases / hashlib.sha256(self.code.encode()).hexdigest()
+        folder.mkdir(mode=0o700, exist_ok=True)
+        check(private(folder), "Небезопасная блокировка")
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(worker_lock(folder))
+                locks.enter_context(worker_lock(self.state))
+            except OSError as exc:
+                raise ValueError("Копия этого профиля уже работает. Сначала остановите связь") from exc
+            self.ensure_active()
+            return locks.pop_all()
+
+    def ensure_active(self):
+        check(not self.get("moved"), "Профиль перенесён. Для отмены используйте возврат профиля")
+
+    async def create(self, name=None, backup=None, password=None, *, approved=None):
         check(
             self.root.is_dir()
             and self.root != Path.home().resolve()
             and self.root != self.root.parent,
             "Выберите папку проекта",
         )
+        imported = None
         if backup is not None:
+            check(not self.config.exists() and not (self.state / "team.sqlite").exists(), "Профиль уже существует")
+            check(isinstance(backup, bytes) and 28 < len(backup) <= 2 * 1024 * 1024, "Размер резервной копии")
             profile, doc = unwrap(backup, password)
             check(isinstance(profile, dict) and "secret" in profile
                   and set(profile) <= {"provider", "account", "secret"}, "Неверная резервная копия")
@@ -61,7 +86,16 @@ class Project:
                 ),
                 "Другой аккаунт",
             )
-            validate(doc, doc["owner"])
+            if isinstance(doc, dict) and doc.get("format") == "teamwork-move-1":
+                from .transfer import import_plan
+                imported = import_plan(self, profile, doc)
+                check(imported == approved, "Проверьте права переноса заново")
+                doc = doc["roster"]
+            else:
+                check(approved is None, "Изменён формат копии")
+            team = validate(doc, doc["owner"])
+            code = iroh.SecretKey.from_bytes(vault.profile_key(profile)).public().to_bytes().hex()
+            check(code in team, "Профиль не входит в состав")
         else:
             key = iroh.SecretKey.generate()
             profile = {
@@ -92,7 +126,7 @@ class Project:
         vault.install_profile(self.config, profile)
         await self.verify()
         if doc:
-            self.adopt(doc, doc["owner"])
+            self.adopt(doc, doc["owner"], imported=imported, restored=backup is not None)
 
     def backup(self, password):
         check(self.doc, "Сначала войдите в команду")
@@ -102,7 +136,7 @@ class Project:
         }
         return wrap(payload, self.doc, password)
 
-    async def verify(self):
+    async def verify(self, *, allow_moved=False):
         check(
             self.config.is_file() and not self.config.is_symlink(),
             "Сначала выполните init в папке проекта",
@@ -121,11 +155,17 @@ class Project:
         if "secret" in profile:
             profile = vault.install_profile(self.config, profile, migrate=True)
         if self.db:
+            if not allow_moved:
+                self.ensure_active()
             check(profile == self.profile and hmac.compare_digest(self.key.to_bytes(), raw), "Профиль изменён")
             return
         self.profile = profile
         self.key = iroh.SecretKey.from_bytes(raw)
         self.code = self.key.public().to_bytes().hex()
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            file = self.state / ("team.sqlite" + suffix)
+            check(not file.is_symlink() and (not file.exists() or file.is_file() and file.stat().st_nlink == 1),
+                  "Небезопасный файл проекта")
         self.db = sqlite3.connect(self.state / "team.sqlite", timeout=6)
         self.db.executescript("""
         PRAGMA secure_delete=ON;
@@ -157,6 +197,10 @@ class Project:
             item TEXT PRIMARY KEY, ts INTEGER, fingerprint TEXT
         );
         CREATE INDEX IF NOT EXISTS recent_attempts ON attempts(ts);
+        CREATE TABLE IF NOT EXISTS migrated_attempts(ts INTEGER, peer TEXT, fingerprint TEXT);
+        CREATE VIEW IF NOT EXISTS all_attempts AS
+            SELECT a.ts,q.peer,a.fingerprint FROM attempts a JOIN q ON a.item=q.id
+            UNION ALL SELECT ts,peer,fingerprint FROM migrated_attempts;
         CREATE TABLE IF NOT EXISTS audit(
             seq INTEGER PRIMARY KEY, ts INTEGER, event TEXT, item TEXT,
             side TEXT, kind TEXT, attachment INTEGER
@@ -196,6 +240,8 @@ class Project:
 
         from .invites import migrate
 
+        if not allow_moved:
+            self.ensure_active()
         migrate(self)
 
     def get(self, k, default=None):
@@ -207,6 +253,7 @@ class Project:
 
     @property
     def doc(self):
+        self.ensure_active()
         row = self.db.execute("SELECT v FROM state WHERE k='roster'").fetchone()
         if not row:
             check(self._owner is None, "Состав команды отсутствует")
@@ -344,7 +391,7 @@ class Project:
                 "UPDATE q SET status='cancelled' WHERE side='out' AND status IN ('queued','waiting') AND kind!='roster'"
             )
 
-    def adopt(self, doc, owner, *, invitation=None):
+    def adopt(self, doc, owner, *, invitation=None, imported=None, restored=False):
         team = validate(doc, owner)
         check(self.code in team, "Вы не приглашены")
         with self.db:
@@ -361,6 +408,18 @@ class Project:
             self.save("roster", doc)
             self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
             policy = self.policy
+            if restored:
+                check(not prev, "Восстанавливать можно только в новый профиль")
+                policy = {"types": [], "peers": [], "auto": [], "files": []}
+                if imported is not None:
+                    policy = imported["policy"]
+                    self.save("accept_files", imported["accept_files"])
+                    self.save("move_id", imported["id"])
+                    self.db.executemany("INSERT INTO migrated_attempts VALUES(?,?,?)",
+                                        imported["attempts"])
+                    self.db.executemany("INSERT INTO quarantine VALUES(?)",
+                                        [(key,) for key in imported["quarantine"]])
+                    self.db.execute("INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'import')")
             policy["fallback"] = [k for k in policy.get("fallback", []) if k in team]
             for path, recipients in policy.get("file_peers", {}).items():
                 policy["file_peers"][path] = [k for k in recipients if k in team]
@@ -381,7 +440,7 @@ class Project:
                         "UPDATE q SET status='revoked' WHERE peer=? AND status IN ('queued','waiting','received','running','delivered')",
                         (key,),
                     )
-            if self.code == owner:
+            if self.code == owner and not restored:
                 self.db.execute("DELETE FROM q WHERE kind='roster'")
                 check(
                     len(encode(doc)) + 256 <= MAX_WIRE, "Состав превышает размер пакета"
@@ -1030,11 +1089,16 @@ class Project:
             )
         ]
 
+    def recent_attempts(self):
+        return [list(row) for row in self.db.execute(
+            "SELECT ts,peer,fingerprint FROM all_attempts WHERE ts>? ORDER BY ts,peer,fingerprint",
+            (int(time.time()) - 86400,),
+        )]
+
     def auto_usage(self):
         """Count attempts across restarts without exposing task content."""
         counts = dict(self.db.execute(
-            "SELECT q.peer,count(*) FROM attempts a JOIN q ON a.item=q.id "
-            "WHERE a.ts>? GROUP BY q.peer",
+            "SELECT peer,count(*) FROM all_attempts WHERE ts>? GROUP BY peer",
             (int(time.time()) - 86400,),
         ))
         team = self.team
@@ -1072,10 +1136,10 @@ class Project:
                 key: item.get(key) for key in ("sender", "text", "area", "file")
             })).hexdigest()
             self.db.execute("DELETE FROM attempts WHERE ts<=?", (now - 86400,))
+            self.db.execute("DELETE FROM migrated_attempts WHERE ts<=?", (now - 86400,))
             total, same, sender_count = self.db.execute(
-                "SELECT count(*),count(CASE WHEN a.fingerprint=? THEN 1 END),"
-                "count(CASE WHEN q.peer=? THEN 1 END) "
-                "FROM attempts a LEFT JOIN q ON a.item=q.id",
+                "SELECT count(*),count(CASE WHEN fingerprint=? THEN 1 END),"
+                "count(CASE WHEN peer=? THEN 1 END) FROM all_attempts",
                 (fingerprint, item["sender"]),
             ).fetchone()
             status = "running"

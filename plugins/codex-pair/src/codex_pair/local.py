@@ -9,7 +9,7 @@ import time
 from . import maintenance
 from .files import check
 from .link import Link
-from .native import status_io, worker_lock
+from .native import status_io
 from .store import Project
 
 
@@ -41,7 +41,7 @@ class LocalLink(Link):
             return
         self.presence = presence
         maintenance.ready()
-        self.lock = worker_lock(self.p.state)
+        self.lock = self.p.connection_lock()
         try:
             with self.p.db:
                 self.p.db.execute(

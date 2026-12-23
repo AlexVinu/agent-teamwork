@@ -81,7 +81,7 @@ class Link:
                 relay_mode=iroh.RelayMode.disabled(),
             )
         self.options = opts
-        self.lock = worker_lock(self.p.state)
+        self.lock = self.p.connection_lock()
         self.closing = False
         try:
             self.endpoint = await self.bind()

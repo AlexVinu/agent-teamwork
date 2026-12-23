@@ -2,6 +2,21 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Перенос профиля": "Move profile",
+    "Перенести профиль…": "Move profile…",
+    "Импортировать профиль…": "Import profile…",
+    "Отменить перенос…": "Cancel move…",
+    "Откройте проект и остановите связь.": "Open the project and stop all connections.",
+    "Новый файл вне папки проекта": "New file outside the project folder",
+    "Файл переноса": "Profile transfer file",
+    "Пароль от 14 символов": "Passphrase of at least 14 characters",
+    "Повторите пароль": "Repeat passphrase",
+    "Проверьте длину и совпадение паролей.": "Check the passphrase length and that both entries match.",
+    "Отключите другие копии и удалите неиспользованный архив до возврата профиля. Удалённые устройства не проверяются.": "Disable other copies and delete unused archives before resuming this profile. Remote devices cannot be checked.",
+    "Зашифрованный файл содержит ключ профиля, состав, права, карантин и сведения о лимитах. Эта копия профиля будет приостановлена, ссылка приглашения отозвана. Файлы и сообщения остаются здесь.": "The encrypted file includes the profile key, roster, permissions, quarantine and recent budget usage. This profile will be suspended and the active invitation revoked. Files and messages stay here.",
+    "Проверьте ключ и разрешения. Отсутствующие и изменённые файлы исключены. Импортируйте архив только один раз. Связь и автоматизация останутся выключены.": "Verify the key and permissions. Missing or modified files are excluded. Import this archive once. Connections and automation will stay off.",
+    "Профиль приостановлен. Храните зашифрованный файл отдельно от пароля.": "Profile suspended. Store the encrypted file separately from its passphrase.",
+    "Профиль перенесён. Для отмены используйте возврат профиля": "Profile moved. Choose Cancel move to resume it.",
     "Светлая тема": "Light theme",
     "Тёмная тема": "Dark theme",
     "Значок в трее до выхода": "Tray icon until quit",
