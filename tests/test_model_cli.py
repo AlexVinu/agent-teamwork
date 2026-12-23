@@ -80,7 +80,10 @@ def provider(name, mode, trace, args):
             return
         assert args[0] == "exec" and args[-1] == "-"
         assert "--ignore-user-config" in args and "--ignore-rules" in args
-        assert "--no-subagents" in args and "--no-read-memories" in args
+        assert "--no-subagents" in args and "memories.use_memories=false" in args
+        assert "memories.generate_memories=false" in args
+        assert 'web_search="disabled"' in args
+        assert 'forced_login_method="chatgpt"' in args
         assert "--ephemeral" in args and "--json" in args
         assert "--output-last-message" not in args
         assert 'default_permissions="teamwork-text"' in args

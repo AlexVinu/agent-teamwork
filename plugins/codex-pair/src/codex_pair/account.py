@@ -61,16 +61,7 @@ async def codex_login():
     with tempfile.TemporaryDirectory(prefix="teamwork-login-") as tmp:
         async with cli_process.child(
             executable("codex"),
-            "app-server",
-            "--stdio",
-            "--forced-login-method",
-            "chatgpt",
-            "--disable",
-            "plugins",
-            "--disable",
-            "hooks",
-            "--log-dir",
-            tmp,
+            *model_cli.login_args(tmp),
             cwd=tmp,
             env=child_env(),
         ) as proc:

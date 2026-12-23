@@ -1,12 +1,56 @@
 """Verify installed client capabilities in a disposable home, without login or input."""
 
 import asyncio
+import json
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/codex-pair/src"))
 from codex_pair import account, cli_process, model_cli
+
+
+class Diagnostics:
+    """Only log public protocol labels from an unauthenticated CI process."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    async def readline(self):
+        data = await self.stream.readline()
+        if not data:
+            return data
+        event = json.loads(data)
+        allowed = {
+            "system",
+            "init",
+            "status",
+            "keep_alive",
+            "control_request",
+            "auth_status",
+            "control_response",
+            "result",
+            "error",
+            "success",
+            "error_during_execution",
+            "rate_limit_event",
+            "user",
+            "assistant",
+            "hook_started",
+            "hook_response",
+        }
+        labels = [event.get("type"), event.get("subtype")]
+        print(
+            "Claude startup",
+            [name if name in allowed else "other" for name in labels],
+            "empty tools",
+            event.get("tools") == [],
+            "empty MCP",
+            event.get("mcp_servers") == [],
+            flush=True,
+        )
+        return data
 
 
 async def preflight(provider):
@@ -28,27 +72,26 @@ async def preflight(provider):
         )
         if provider == "codex":
             await model_cli.check_codex(executable, tmp, env)
-            for args in (
-                model_cli.codex_args()[:-1],
-                [
-                    "app-server",
-                    "--stdio",
-                    "--forced-login-method",
-                    "chatgpt",
-                    "--log-dir",
-                    tmp,
-                ],
-            ):
+            for args in (model_cli.codex_args()[:-1], model_cli.login_args(tmp)):
+                print("Checking Codex", args[0], "flags", flush=True)
                 async with cli_process.child(
                     executable, *args, "--help", cwd=tmp, env=env
                 ) as proc:
                     text = await cli_process.exchange(proc)
                     assert "Usage:" in text
         else:
+            # Satisfy the CLI's non-interactive startup check without signing in.
+            # Do not let it use a real API endpoint or a stored credential.
+            env.update(
+                ANTHROPIC_BASE_URL="http://127.0.0.1:1", ANTHROPIC_API_KEY="fixture"
+            )
             async with cli_process.child(
                 executable, *model_cli.claude_args(), cwd=tmp, env=env
             ) as proc:
-                init = await model_cli.claude_session(proc)
+                control = SimpleNamespace(
+                    stdin=proc.stdin, stdout=Diagnostics(proc.stdout)
+                )
+                init = await model_cli.claude_session(control)
                 assert isinstance(init.get("account"), dict)
         print(provider, "preflight passed without a task")
 

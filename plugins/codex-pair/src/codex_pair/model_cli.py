@@ -72,23 +72,38 @@ async def check_codex(executable, cwd, env):
     )
 
 
+def login_args(tmp):
+    return [
+        "app-server",
+        "--stdio",
+        "-c",
+        'forced_login_method="chatgpt"',
+        "--disable",
+        "plugins",
+        "--disable",
+        "hooks",
+        "--log-dir",
+        tmp,
+    ]
+
+
 def codex_args():
     args = [
         "exec",
         "--ignore-user-config",
         "--ignore-rules",
-        "--no-read-memories",
         "--skip-git-repo-check",
         "--ephemeral",
         "--strict-config",
         "--no-subagents",
-        "--web-search",
-        "disabled",
         "--json",
     ]
     for setting in (
         'approval_policy="never"',
         'forced_login_method="chatgpt"',
+        'web_search="disabled"',
+        "memories.use_memories=false",
+        "memories.generate_memories=false",
         'model_provider="openai"',
         'history.persistence="none"',
         'shell_environment_policy.inherit="none"',
