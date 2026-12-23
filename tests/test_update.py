@@ -66,6 +66,53 @@ class Update(unittest.TestCase):
             update.install(self.base, self.package, OLD, self.fail)
         self.assertFalse((self.base / "maintenance").exists())
 
+    def test_dependency_mismatch_before_shutdown(self):
+        changed = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        changed = changed.replace("fastmcp==" + update.metadata.version("fastmcp"), "fastmcp==0.0.1")
+        self.package.write_bytes(BUILD(self.files, OLD, self.key, lock=changed))
+        with (
+            patch.object(maintenance, "shutdown") as stop,
+            self.assertRaisesRegex(ValueError, "fastmcp"),
+        ):
+            update.install(self.base, self.package, OLD, self.fail)
+        stop.assert_not_called()
+
+    def test_tampering_after_preview_never_stops_workers(self):
+        for kind in ("key", "descriptor", "candidate"):
+
+            def confirm(kind=kind):
+                if kind == "key":
+                    (self.base / "publisher.pub").write_bytes(bytes(32))
+                elif kind == "descriptor":
+                    (self.plugin / ".mcp.json").write_text(self.config + " ")
+                else:
+                    next(self.base.glob("*/candidate/main.py")).write_text("changed")
+                return True
+
+            (self.base / "publisher.pub").write_bytes(self.public)
+            (self.plugin / ".mcp.json").write_text(self.config)
+            with (
+                self.subTest(kind=kind),
+                patch.object(update, "probe"),
+                patch.object(maintenance, "shutdown") as stop,
+                self.assertRaises(ValueError),
+            ):
+                update.install(self.base, self.package, OLD, confirm)
+            stop.assert_not_called()
+            self.assertEqual(json.loads(self.manifest.read_bytes())["version"], OLD)
+
+    def test_client_command_options_checked(self):
+        for key in ("env", "args"):
+            config = json.loads(self.config)
+            server = config["mcpServers"]["codex_pair"]
+            if key == "args":
+                server[key].insert(0, "-c")
+            else:
+                server[key] = {"PYTHONPATH": "untrusted"}
+            (self.plugin / ".mcp.json").write_text(json.dumps(config))
+            with self.assertRaisesRegex(ValueError, "codex"):
+                update.check_clients(self.base)
+
     def test_upgrade(self):
         data = self.base / "agents.sqlite"
         data.write_bytes(b"untouched")

@@ -13,9 +13,24 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "plugins/codex-pair/"
 
 
-def build(files, previous, key):
+def runtime_pins(lock):
+    return [
+        line.split("--hash=", 1)[0].strip()
+        for line in lock.splitlines()
+        if line.strip() and not line.startswith(("#", "maturin==", "setuptools=="))
+    ]
+
+
+def build(files, previous, key, *, lock=None):
+    if lock is None:
+        lock = (ROOT / "requirements.txt").read_text(encoding="utf-8")
     raw = json.dumps(
-        {"format": "teamwork-app-1", "from": previous, "files": files},
+        {
+            "format": "teamwork-app-2",
+            "from": previous,
+            "files": files,
+            "runtime": runtime_pins(lock),
+        },
         sort_keys=True,
         ensure_ascii=False,
     ).encode()
@@ -44,7 +59,7 @@ def main():
     )
     if not isinstance(key, Ed25519PrivateKey):
         parser.error("Expected an encrypted Ed25519 PEM key")
-    data = build(files, args.previous, key)
+    data = build(files, args.previous, key, lock=git("show", ":requirements.txt"))
     with args.output.open("xb") as stream:
         stream.write(data)
 

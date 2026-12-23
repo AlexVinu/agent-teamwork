@@ -1,11 +1,14 @@
+import asyncio
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import iroh
 from codex_pair import account, changes, review
+from codex_pair.link import Link
 from codex_pair.store import Project
 from fake_vault import use_test_vault
 
@@ -73,6 +76,29 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
             changes.assign(self.p, "example.py", "again")
         changes.release(self.p, key)
         self.assertEqual(changes.reservations(self.p), {})
+
+    async def test_background_integration_finishes_before_stop(self):
+        link = Link(self.p)
+        key = self.answer()
+        started, finish = threading.Event(), threading.Event()
+        apply = changes.integrate
+
+        def pause(project):
+            started.set()
+            if not finish.wait(5):
+                raise TimeoutError
+            return apply(project)
+
+        with patch.object(link, "verify", AsyncMock()), patch.object(changes, "integrate", pause):
+            worker = asyncio.create_task(link.integrate())
+            self.assertTrue(await asyncio.to_thread(started.wait, 3))
+            worker.cancel()
+            await asyncio.sleep(0)
+            self.assertFalse(worker.done())
+            finish.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await worker
+        self.assertEqual(changes.git(self.p, "show", "teamwork/" + key + ":example.py"), b"a=2\n")
 
     async def test_branch(self):
         key = self.answer()

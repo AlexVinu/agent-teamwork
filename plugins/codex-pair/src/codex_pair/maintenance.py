@@ -53,6 +53,11 @@ def session(mode):
 def sessions(base):
     active = []
     for folder in (base / "maintenance").glob("*-*"):
+        check(
+            not folder.is_symlink()
+            and not getattr(folder, "is_junction", lambda: False)(),
+            "Небезопасный каталог процесса",
+        )
         if not folder.is_dir():
             continue
         try:
@@ -72,6 +77,12 @@ def connections(base):
         for state in base.glob(pattern):
             if not (state / "team.sqlite").is_file():
                 continue
+            check(
+                state.resolve().is_relative_to(base.resolve())
+                and not state.is_symlink()
+                and not (state / "team.sqlite").is_symlink(),
+                "Небезопасный каталог проекта",
+            )
             try:
                 worker_lock(state).close()
             except OSError:
@@ -80,14 +91,14 @@ def connections(base):
                 db = sqlite3.connect(state.as_uri() + "/team.sqlite?mode=ro", uri=True)
                 try:
                     running = [
-                        r[0][:10]
+                        r[0]
                         for r in db.execute(
                             "SELECT id FROM q WHERE status='running' ORDER BY id"
                         )
                     ]
                 finally:
                     db.close()
-                result.append((state.name[:10], mode, running))
+                result.append((state.relative_to(base).as_posix(), mode, running))
     return sorted(result)
 
 
@@ -95,7 +106,12 @@ def connections(base):
 def shutdown(base, timeout=30):
     """Caller owns the gate throughout preview, shutdown and replacement."""
     marker = base / "maintenance/stop"
-    marker.touch(exist_ok=True)
+    check(
+        not (base / "pending-plugin").exists(),
+        "Сначала восстановите прерванное обновление",
+    )
+    check(not marker.exists() and not marker.is_symlink(), "Обновление уже выполняется")
+    marker.touch(exist_ok=False)
     try:
         deadline = time.monotonic() + timeout
         while sessions(base) or connections(base):

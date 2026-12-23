@@ -656,6 +656,36 @@ class Team(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x["status"] for x in a.history()], ["cancelled"] * 2)
         self.assertEqual((await a.collect(job["batch"], 0))["status"], "partial")
 
+    async def test_global_stop_closes_local_profiles_and_long_waits(self):
+        from codex_pair import maintenance
+        from codex_pair.local import LocalHub, LocalLink
+
+        base = self.root / "installed"
+        project = Project(self.a.root, base / "projects" / "unit")
+        await project.create("owner")
+        hub = LocalHub()
+        local = LocalLink(project, 0, hub)
+        with patch.object(maintenance, "BASE", base):
+            await local.start()
+            task = asyncio.create_task(local.serve())
+            folder = base / "maintenance/mcp-1"
+            folder.mkdir(parents=True)
+            async def long_wait():
+                with worker_lock(folder):
+                    return await self.a.wait("a" * 32, 90)
+            waiting = asyncio.create_task(long_wait())
+            await asyncio.sleep(0)
+            self.assertEqual(len(maintenance.connections(base)), 1)
+            def stop():
+                with maintenance.gate(base), maintenance.shutdown(base, timeout=5):
+                    self.assertFalse(maintenance.connections(base))
+                    self.assertFalse(hub.links)
+            await asyncio.to_thread(stop)
+            await asyncio.wait_for(task, 2)
+            with self.assertRaisesRegex(ValueError, "Обновление"):
+                await asyncio.wait_for(waiting, 2)
+            self.assertFalse((project.state / "status.json").exists())
+
     async def test_update_stops_endpoint_and_preserves_task(self):
         from codex_pair import maintenance
 

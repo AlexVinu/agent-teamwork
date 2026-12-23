@@ -11,7 +11,7 @@ from pathlib import Path
 
 import iroh
 
-from . import account, vault
+from . import account, maintenance, vault
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import private, status_io, worker_lock
@@ -867,6 +867,7 @@ class Project:
         deadline = time.monotonic() + seconds
         waited = False
         while True:
+            maintenance.ready()
             parts = self.progress(batch)
             pending = sum(item["status"] in ("queued", "waiting", "delivered") for item in parts)
             left = deadline - time.monotonic()
@@ -1063,10 +1064,13 @@ class Project:
     async def wait(self, key, seconds):
         check(type(seconds) is int and 0 <= seconds <= 90, "Тайм-аут 0–90")
         for n in range(seconds + 1):
+            maintenance.ready()
             row = self.db.execute(
                 "SELECT data FROM q WHERE parent=? AND side='in'", (key,)
             ).fetchone()
             if row:
+                if n:
+                    await self.verify()
                 return json.loads(row[0])
             if n < seconds:
                 await asyncio.sleep(1)

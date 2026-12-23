@@ -60,6 +60,7 @@ def create_server(root, provider="codex", expected=None):
                         check(not expected or expected == agent.id, "Сменился аккаунт")
                     project = Project(root, agent=agent)
                     await project.verify()
+                    maintenance.ready()
                     value = await action(project, op, kwargs)
                     return mcp_output(project, op, value)
             except (ValueError, RuntimeError) as exc:

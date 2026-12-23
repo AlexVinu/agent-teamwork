@@ -410,6 +410,7 @@ class Link:
         def apply_next():
             local = Project(self.p.root, self.p.state)
             local.code = self.p.code
+            local.key = self.p.key
             local.db = sqlite3.connect(local.state / "team.sqlite", timeout=6)
             try:
                 return integrate(local)
@@ -421,7 +422,15 @@ class Link:
                 "SELECT 1 FROM edits JOIN q ON q.parent=edits.id WHERE edits.state='pending' LIMIT 1"
             ).fetchone():
                 await self.verify()
-                await asyncio.to_thread(apply_next)
+                maintenance.ready()
+                # Cancelling to_thread does not stop Git. Hold the connection lock
+                # until the SQLite transaction and the subprocess have both ended.
+                applying = asyncio.create_task(asyncio.to_thread(apply_next))
+                try:
+                    await asyncio.shield(applying)
+                except asyncio.CancelledError:
+                    await applying
+                    raise
             await asyncio.sleep(2)
 
     async def health(self):

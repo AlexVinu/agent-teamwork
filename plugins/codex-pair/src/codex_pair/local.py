@@ -40,6 +40,7 @@ class LocalLink(Link):
                 raise
             return
         self.presence = presence
+        maintenance.ready()
         self.lock = worker_lock(self.p.state)
         try:
             with self.p.db:
@@ -119,6 +120,7 @@ class LocalLink(Link):
                 if self.endpoint:
                     group.create_task(self.listen())
                 for fn in (
+                    maintenance.watch,
                     self.outgoing,
                     self.worker,
                     self.health,
@@ -126,6 +128,8 @@ class LocalLink(Link):
                     self.integrate,
                 ):
                     group.create_task(fn())
+        except* maintenance.StopRequested:
+            pass
         finally:
             self.hub.links.pop(self.p.code, None)
             try:
