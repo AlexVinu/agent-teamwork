@@ -7,6 +7,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -47,6 +48,31 @@ def verify_paths(embedded, site_dir, upstream, home):
             ) in upstream:
                 continue
             raise ValueError(f"Local home path in runtime: {path.name}")
+
+
+def check_macos_load_paths(output):
+    for line in output.splitlines():
+        if not line.startswith("\t"):
+            continue
+        path = line.strip().split(" (compatibility version", 1)[0]
+        if path.startswith("/") and not path.startswith(("/System/Library/", "/usr/lib/")):
+            raise ValueError("Unexpected external macOS library: " + Path(path).name)
+
+
+def macos_libraries(embedded, site_dir):
+    # Upstream iroh embeds its builder's absolute LC_ID_DYLIB.
+    for path in [*embedded.glob("lib/libpython*.dylib"), site_dir / "iroh/libiroh_ffi.dylib"]:
+        if path.is_symlink():
+            continue
+        subprocess.run(["/usr/bin/install_name_tool", "-id", "@rpath/" + path.name, path],
+                       check=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", path], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", path], check=True)
+    files = [p for p in embedded.rglob("*") if not p.is_symlink() and p.is_file()
+             and (p.suffix in (".so", ".dylib") or p.name == "python3.13")]
+    for start in range(0,len(files),64):
+        data = subprocess.check_output(["/usr/bin/otool", "-L", *files[start:start+64]], text=True)
+        check_macos_load_paths(data)
 
 
 def build(runtime, output):
@@ -112,6 +138,8 @@ def build(runtime, output):
                     for package in site.glob(pattern):
                         if package.is_dir():
                             shutil.copytree(package, target / package.name)
+                            if package.name.endswith(".dist-info"):
+                                (target / package.name / "direct_url.json").unlink(missing_ok=True)
     # uv rewrites build metadata to absolute paths. Keep the image relocatable.
     for path in embedded.rglob("__pycache__"):
         if not path.is_symlink():
@@ -124,13 +152,9 @@ def build(runtime, output):
         if wrappers.is_dir() and not wrappers.is_symlink():
             shutil.rmtree(wrappers)
     if platform.system() == "Darwin":
-        for path in embedded.glob("lib/libpython*.dylib"):
-            subprocess.run(["install_name_tool", "-id", "@rpath/" + path.name, path],
-                           check=True)
-            subprocess.run(["codesign", "--force", "-s", "-", path], check=True)
+        macos_libraries(embedded, site_dir)
     verify_paths(embedded, site_dir, upstream, home)
-    if not intel:
-        subprocess.run([python, "-IB", "-m", "pip", "check"], check=True)
+    subprocess.run([python, "-IB", "-m", "pip", "check"], check=True)
     subprocess.run([python, "-IB", "-c",
                     "import iroh, cryptography, sqlite3, segno; iroh.SecretKey.generate()"], check=True)
     # Exercise relocation and the installed launcher in a fresh temporary home.
@@ -150,6 +174,7 @@ if __name__ == "__main__":
     parser.add_argument("--dmg", action="store_true")
     args = parser.parse_args()
     if args.dmg:
+        sys.path.insert(0, str(ROOT / "scripts"))
         from graphical import mac_app
         args.output.mkdir(parents=True)
         build(args.runtime, mac_app(args.output.resolve(), setup=True))

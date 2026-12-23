@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
 from pathlib import Path
 
@@ -68,6 +69,36 @@ def prepare_tools(allowed):
         raise SystemExit("Не удалось подготовить Rust и OpenSSL 3")
 
 
+def build_signature():
+    digest = hashlib.sha256((ROOT / "requirements.txt").read_bytes())
+    digest.update(Path(__file__).read_bytes())
+    digest.update(sys.implementation.cache_tag.encode())
+    return digest.hexdigest()
+
+
+def install_iroh_metadata(repo, site):
+    """Keep the native binding visible to installer and signed update checks."""
+    data = tomllib.loads((repo / "Cargo.toml").read_text())["package"]
+    version = data["version"]
+    if data["name"] != "iroh-ffi" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Unexpected iroh source metadata")
+    if not any(line.startswith(f"iroh=={version} ") for line in (ROOT / "requirements.txt").read_text().splitlines()):
+        raise ValueError("Mismatched iroh version")
+    metadata = site / f"iroh-{version}.dist-info"
+    if metadata.is_symlink() or (metadata / "licenses").is_symlink():
+        raise ValueError("Unexpected iroh metadata link")
+    metadata.mkdir(exist_ok=True)
+    licenses = metadata / "licenses"
+    licenses.mkdir(exist_ok=True)
+    for name in ("LICENSE-APACHE", "LICENSE-MIT"):
+        shutil.copyfile(repo / name, licenses / name)
+    (metadata / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: iroh\n"
+        f"Version: {version}\nLicense-File: LICENSE-APACHE\nLicense-File: LICENSE-MIT\n\n"
+    )
+    (metadata / "INSTALLER").write_text("agent-teamwork\n")
+
+
 def build():
     if (
         sys.platform != "darwin"
@@ -76,11 +107,12 @@ def build():
     ):
         raise SystemExit("Требуется отдельная среда Intel Mac")
     marker = Path(sys.prefix) / ".teamwork-intel"
-    signature = hashlib.sha256((ROOT / "requirements.txt").read_bytes()).hexdigest()
+    signature = build_signature()
     if marker.is_file() and marker.read_text() == signature:
         probe = subprocess.run([
             sys.executable, "-IB", "-c",
-            "import iroh, caio; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; iroh.SecretKey.generate()",
+            ("import iroh, caio; from importlib.metadata import version; version('iroh'); "
+             "from cryptography.hazmat.primitives.ciphers.aead import AESGCM; iroh.SecretKey.generate()"),
         ], check=False)
         if probe.returncode == 0:
             return
@@ -88,6 +120,7 @@ def build():
     env = dict(
         os.environ,
         VIRTUAL_ENV=sys.prefix,
+        OPENSSL_STATIC="1",
         PATH=sys.prefix + "/bin:" + os.environ["PATH"],
     )
     if "OPENSSL_DIR" not in env and Path("/usr/local/opt/openssl@3").is_dir():
@@ -179,9 +212,9 @@ def build():
         shutil.copy2(library, package)
         import sysconfig
 
-        shutil.copytree(
-            package, Path(sysconfig.get_path("purelib")) / "iroh", dirs_exist_ok=True
-        )
+        site = Path(sysconfig.get_path("purelib"))
+        shutil.copytree(package, site / "iroh", dirs_exist_ok=True)
+        install_iroh_metadata(repo, site)
     marker.write_text(signature)
 
 

@@ -127,10 +127,9 @@ class Install(unittest.TestCase):
 
     def test_intel_uses_checked_build(self):
         app = runpy.run_path(str(ROOT / "scripts/intel.py"), run_name="test")
-        import hashlib
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / ".teamwork-intel"
-            marker.write_text(hashlib.sha256((ROOT / "requirements.txt").read_bytes()).hexdigest())
+            marker.write_text(app["build_signature"]())
             with (
                 patch("sys.platform", "darwin"),
                 patch("sys.prefix", tmp),
@@ -139,6 +138,31 @@ class Install(unittest.TestCase):
             ):
                 app["build"]()
                 run.assert_called_once()
+
+    def test_intel_metadata_matches_locked_sources(self):
+        from importlib.metadata import distributions
+
+        app = runpy.run_path(str(ROOT / "scripts/intel.py"), run_name="test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("LICENSE-MIT", "LICENSE-APACHE"):
+                (root / name).write_text("fixture")
+            manifest = root / "Cargo.toml"
+            manifest.write_text('[package]\nname = "iroh-ffi"\nversion = "1.2.0"\n')
+            app["install_iroh_metadata"](root, root)
+            dist, = distributions(path=[tmp])
+            self.assertEqual((dist.name, dist.version), ("iroh","1.2.0"))
+            self.assertEqual(len(dist.metadata.get_all("License-File")),2)
+            manifest.write_text('[package]\nname = "iroh-ffi"\nversion = "0.1.0"\n')
+            with self.assertRaises(ValueError):
+                app["install_iroh_metadata"](root, root)
+
+    def test_offline_macos_requires_self_contained_native_libraries(self):
+        check = runpy.run_path(str(ROOT / "scripts/bundle.py"))["check_macos_load_paths"]
+        check("app:\n\t@rpath/x.dylib\n\t/System/Library/Frameworks/X\n\t/usr/lib/libx.dylib")
+        for path in ("/usr/local/opt/openssl/libcrypto.dylib","/opt/homebrew/lib/x.dylib","/tmp/scratch/libx.dylib"):
+            with self.assertRaises(ValueError):
+                check("lib:\n\t"+path+" (compatibility version 1.0.0)")
 
     def test_repair_native_library(self):
         app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")

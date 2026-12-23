@@ -3,6 +3,12 @@ on:
   push:
     branches: [main, 'codex/*-release']
   workflow_dispatch:
+    inputs:
+      internet_test:
+        description: "Use public iroh discovery and relays for two synthetic Linux peers"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -19,7 +25,7 @@ jobs:
     timeout-minutes: 50
     env:
       PYTHONUTF8: '1'
-      TEAMWORK_CI_KEYRING_TEST: ${{ !startsWith(matrix.os, 'ubuntu') && '1' || '0' }}
+      TEAMWORK_CI_KEYRING_TEST: '1'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -46,11 +52,31 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:PYTHONPATH = "plugins/codex-pair/src"
           & "$HOME/.local/share/codex-teamwork/venv/Scripts/python.exe" -B -m unittest discover -s tests
-      - name: Exercise Unix launcher and tests
-        if: runner.os != 'Windows'
+      - name: Exercise macOS launcher, native keychain and tests
+        if: runner.os == 'macOS'
         run: |
           ./pair --help
           PYTHONPATH=plugins/codex-pair/src "$HOME/.local/share/codex-teamwork/venv/bin/python" -B -m unittest discover -s tests
+      - name: Exercise Linux launcher and tests with a disposable Secret Service
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          ./pair --help
+          if ! command -v gnome-keyring-daemon || ! command -v dbus-run-session; then
+            sources=/etc/apt/sources.list.d/ubuntu.sources
+            if ! test -s "$sources"; then sources=/etc/apt/sources.list; fi
+            options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+            sudo apt-get "${options[@]}" update
+            sudo apt-get "${options[@]}" install -y --no-install-recommends dbus gnome-keyring
+          fi
+          export RUNTIME="$HOME/.local/share/codex-teamwork/venv/bin/python"
+          export HOME="$RUNNER_TEMP/keyring-home" XDG_RUNTIME_DIR="$RUNNER_TEMP/keyring-session"
+          export XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config"
+          mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euo pipefail <<'SH'
+          "$RUNTIME" -I -c 'import secrets,sys; sys.stdout.write(secrets.token_urlsafe())' | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+          PYTHONPATH=plugins/codex-pair/src "$RUNTIME" -B -m unittest discover -s tests
+          SH
       - name: Exercise setup and panel windows without user accounts
         shell: bash
         run: |
@@ -76,7 +102,7 @@ jobs:
       - name: Build and verify offline DMG without publishing
         if: runner.os == 'macOS'
         run: |
-          python scripts/bundle.py "$HOME"/.local/share/codex-teamwork/cpython-3.13.18-* .work/Teamwork --dmg
+          python -IB scripts/bundle.py "$HOME"/.local/share/codex-teamwork/cpython-3.13.18-* .work/Teamwork --dmg
           hdiutil verify .work/Teamwork.dmg
       - name: Build and verify offline DEB, AppImage or EXE without publishing
         if: runner.os == 'Linux' || runner.os == 'Windows'
@@ -86,7 +112,7 @@ jobs:
           import subprocess, sys
           from pathlib import Path
           runtime, = (Path.home() / ".local/share/codex-teamwork").glob("cpython-3.13.18-*")
-          subprocess.run([sys.executable, "scripts/package.py", runtime, ".work/packages"], check=True)
+          subprocess.run([sys.executable, "-IB", "scripts/package.py", runtime, ".work/packages"], check=True)
           PYTHON
       - uses: actions/setup-node@v6
         id: node
@@ -179,12 +205,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-  # One opt-in acceptance run on this branch. No fork, retry or later push can enable public discovery.
+  # Internet testing needs an explicit manual opt-in. The regular suite uses loopback.
   interop:
-    if: >-
-      github.repository == 'AlexVinu/agent-teamwork' &&
-      github.event_name == 'push' && github.ref == 'refs/heads/codex/fastmcp-release' &&
-      github.event.before == 'ce671e2615802c661732e4a367f0a3362731fca1' && github.run_attempt == 1
+    if: github.event_name == 'workflow_dispatch' && inputs.internet_test && github.run_attempt == 1
     permissions:
       contents: read
       actions: read

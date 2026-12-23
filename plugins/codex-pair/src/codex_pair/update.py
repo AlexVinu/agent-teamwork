@@ -31,7 +31,7 @@ def version(value):
 def check_runtime(pins):
     """App-only upgrades cannot silently change interpreter dependencies."""
     check(isinstance(pins, list) and 1 <= len(pins) <= 500, "Нет описания среды")
-    required = {"fastmcp", "fastmcp-slim", "keyring", "pydantic", "mcp"}
+    required = {"fastmcp", "fastmcp-slim", "keyring", "pydantic", "mcp", "iroh", "caio", "cryptography"}
     for pin in pins:
         requirement = Requirement(pin)
         check(
