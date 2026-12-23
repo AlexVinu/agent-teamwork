@@ -111,6 +111,49 @@ async def receiver():
 
 
 class Processes(unittest.IsolatedAsyncioTestCase):
+    async def test_hosted_scenario_locally_without_public_discovery(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        env = {
+            k: os.environ[k]
+            for k in ("PATH", "SYSTEMROOT", "SystemRoot", "TEMP", "TMP", "TMPDIR")
+            if k in os.environ
+        }
+        procs = []
+        try:
+            for role in ("owner", "worker"):
+                home = root / role
+                home.mkdir()
+                proc = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-IB",
+                    "-X",
+                    "utf8",
+                    str(Path(__file__).resolve().with_name("network_acceptance.py")),
+                    role,
+                    str(root),
+                    cwd=home,
+                    env=dict(env, HOME=str(home), USERPROFILE=str(home)),
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                )
+                procs.append(proc)
+            outputs = await asyncio.wait_for(
+                asyncio.gather(*(proc.communicate() for proc in procs)), 65
+            )
+            for proc, (out, _) in zip(procs, outputs, strict=True):
+                self.assertEqual(proc.returncode, 0)
+                result = json.loads(out)
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["paths"], ["direct"])
+                self.assertEqual(result["duplicates"], 0)
+            self.assertEqual(json.loads(outputs[0][0])["denied_files"], 1)
+            self.assertEqual(json.loads(outputs[1][0])["restarts"], 2)
+        finally:
+            for proc in procs:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+
     async def test_lost_ack_rebind_and_duplicate_across_processes(self):
         use_test_vault(self)
         self.enterContext(

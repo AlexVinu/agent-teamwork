@@ -179,3 +179,106 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+  # One opt-in acceptance run on this branch. No fork, retry or later push can enable public discovery.
+  interop:
+    if: >-
+      github.repository == 'AlexVinu/agent-teamwork' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/codex/fastmcp-release' &&
+      github.event.before == 'ce671e2615802c661732e4a367f0a3362731fca1' && github.run_attempt == 1
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            role: owner
+            peer: worker
+          - os: ubuntu-24.04-arm
+            role: worker
+            peer: owner
+    runs-on: ${{ matrix.os }}
+    env:
+      ROLE: ${{ matrix.role }}
+      OTHER: ${{ matrix.peer }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Prepare disposable runtime and public exchange
+        run: |
+          set -euo pipefail
+          python -I -m venv "$RUNNER_TEMP/env"
+          "$RUNNER_TEMP/env/bin/python" -I -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes --no-deps -r requirements.txt
+          mkdir -m 700 "$RUNNER_TEMP/fixture-home" "$RUNNER_TEMP/public" "$RUNNER_TEMP/identity-exchange"
+          cat > "$RUNNER_TEMP/receive.sh" <<'SH'
+          set -euo pipefail
+          for _ in {1..100}; do
+            if gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "test-identity-$OTHER" --dir "$RUNNER_TEMP/identity-exchange" >/dev/null 2>&1; then
+              path="$RUNNER_TEMP/identity-exchange/$OTHER.json"
+              test -f "$path" && test ! -L "$path" && test "$(wc -c < "$path")" -le 2048 || exit 1
+              mv "$path" "$RUNNER_TEMP/public/$OTHER.json"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Timed out waiting for the peer's public identity"
+          exit 1
+          SH
+      - name: Receive temporary worker ID
+        if: matrix.role == 'owner'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUNNER_TEMP/receive.sh"
+      - name: Start isolated peer and keep its disposable keys in memory
+        run: |
+          set -euo pipefail
+          umask 077
+          env -i HOME="$RUNNER_TEMP/fixture-home" PATH="$PATH" RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" \
+            LD_LIBRARY_PATH="$pythonLocation/lib" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" TEAMWORK_HOSTED_TEST=one-run \
+            "$RUNNER_TEMP/env/bin/python" -IB -X utf8 tests/network_acceptance.py \
+            "$ROLE" "$RUNNER_TEMP/public" --internet </dev/null >"$RUNNER_TEMP/peer.log" 2>&1 &
+          peer_pid=$!
+          for _ in {1..60}; do
+            if test -s "$RUNNER_TEMP/public/$ROLE.json"; then exit 0; fi
+            kill -0 "$peer_pid" || exit 1
+            sleep 1
+          done
+          exit 1
+      - name: Exchange only the public identity or signed synthetic roster
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-identity-${{ matrix.role }}
+          path: ${{ runner.temp }}/public/${{ matrix.role }}.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Receive public invitation from this run
+        if: matrix.role == 'worker'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUNNER_TEMP/receive.sh"
+      - name: Check delivery, offline queue, restart and deduplication
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/public/$ROLE.result"
+          for _ in {1..360}; do
+            if test -s "$result"; then
+              python -I - "$result" <<'PYTHON'
+          import json, sys
+          from pathlib import Path
+          metrics = json.loads(Path(sys.argv[1]).read_bytes())
+          print(json.dumps(metrics, sort_keys=True))
+          if metrics.get("ok") is not True:
+              sys.exit(1)
+          PYTHON
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
