@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .files import check
 from .membership import encode
-from .native import private, worker_lock
+from .native import check_database, private, worker_lock
 
 UNAVAILABLE = (
     "Системное хранилище ключей недоступно. Разблокируйте Связку ключей, "
@@ -84,10 +84,7 @@ def new_key(kind, raw):
 
 def device_key(base):
     path = base / "agents.sqlite"
-    check(
-        not path.is_symlink() and (not path.exists() or path.stat().st_nlink == 1),
-        "Небезопасный файл профилей",
-    )
+    check_database(path)
     db = sqlite3.connect(path)
     try:
         db.execute("PRAGMA secure_delete=ON")

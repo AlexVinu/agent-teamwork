@@ -35,6 +35,22 @@ def worker_lock(state):
     return stream
 
 
+def check_database(path):
+    """Inspect SQLite and its transient sidecars without following links."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        try:
+            info = path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            # A writer can legitimately remove its journal during a commit.
+            continue
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError("Небезопасный файл базы данных")
+
+
 def private(path):
     info = path.lstat()
     if os.name == "nt":

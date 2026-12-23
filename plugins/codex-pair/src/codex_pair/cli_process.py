@@ -3,6 +3,7 @@
 import asyncio
 import os
 import signal
+import sys
 from contextlib import asynccontextmanager, suppress
 
 from .files import check
@@ -49,6 +50,34 @@ def windows_job(pid):
     return finish
 
 
+async def signal_group(pid, sig):
+    """Retry a transient macOS EPERM during process-group teardown only."""
+    for attempt in range(5):
+        try:
+            os.killpg(pid, sig)
+            return
+        except PermissionError:
+            if sys.platform != "darwin" or attempt == 4:
+                raise
+            # The last exiting member may not yet have been reaped. A retry
+            # must either succeed or report that the group is already gone.
+            await asyncio.sleep(0.02 * 2**attempt)
+
+
+async def finish(proc):
+    if proc.returncode is None:
+        with suppress(ProcessLookupError):
+            proc.kill()
+    proc.stdin.close()
+    if proc.stdout:
+        # Release asyncio's flow control even if the limit was exceeded.
+        with suppress(TimeoutError, OSError):
+            async with asyncio.timeout(2):
+                while await proc.stdout.read(65536):
+                    pass
+    await asyncio.wait_for(proc.wait(), 4)
+
+
 @asynccontextmanager
 async def child(*args, cwd, env, capture=True):
     proc = await asyncio.create_subprocess_exec(
@@ -67,30 +96,21 @@ async def child(*args, cwd, env, capture=True):
             close_job = windows_job(proc.pid)
         yield proc
     finally:
-        if close_job:
-            close_job()
-        if os.name != "nt":
-            # The CLI can exit before a helper. Its private session still owns
-            # that group even when the group leader has already been reaped.
-            with suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGTERM)
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(proc.wait(), .4)
-                # On macOS an exiting orphan can briefly report EPERM while
-                # being reaped. Give helpers a chance to release their handles.
-                await asyncio.sleep(.075)
-                os.killpg(proc.pid, signal.SIGKILL)
-        if proc.returncode is None:
-            with suppress(ProcessLookupError):
-                proc.kill()
-        proc.stdin.close()
-        if proc.stdout:
-            # Release asyncio's flow control even if the limit was exceeded.
-            with suppress(TimeoutError, OSError):
-                async with asyncio.timeout(2):
-                    while await proc.stdout.read(65536):
-                        pass
-        await asyncio.wait_for(proc.wait(), 4)
+        try:
+            if close_job:
+                close_job()
+            if os.name != "nt":
+                # The CLI can exit before a helper. Its private session still owns
+                # that group even when the group leader has already been reaped.
+                with suppress(ProcessLookupError):
+                    await signal_group(proc.pid, signal.SIGTERM)
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(proc.wait(), 0.4)
+                    await asyncio.sleep(0.075)
+                    await signal_group(proc.pid, signal.SIGKILL)
+        finally:
+            # A signal error must not leave the direct child and pipes behind.
+            await finish(proc)
 
 
 async def exchange(proc, payload=b"", *, limit=1024**2):

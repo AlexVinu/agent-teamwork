@@ -184,6 +184,7 @@ def credentials(base):
                 refs.add(("project", profile["key_ref"]))
     path = owned(base, "agents.sqlite")
     if path.exists():
+        NATIVE["check_database"](path)
         db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
         try:
             if "key_ref" in {r[1] for r in db.execute("PRAGMA table_info(device)")}:

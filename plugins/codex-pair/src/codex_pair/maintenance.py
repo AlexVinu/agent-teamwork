@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from .files import check
-from .native import worker_lock
+from .native import check_database, worker_lock
 
 BASE = Path.home() / ".local/share/codex-teamwork"
 PLUGIN = BASE / "market/plugins/codex-pair"
@@ -88,6 +88,7 @@ def connections(base):
             except OSError:
                 info = state / "status.json"
                 mode = json.loads(info.read_bytes())["mode"] if info.exists() else "?"
+                check_database(state / "team.sqlite")
                 db = sqlite3.connect(state.as_uri() + "/team.sqlite?mode=ro", uri=True)
                 try:
                     running = [

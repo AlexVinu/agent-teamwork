@@ -356,6 +356,23 @@ class ProviderSafety(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 model_cli.claude_result(stream(*events))
 
+    async def test_macos_retries_reaping_race_but_reports_persistent_denials(self):
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.object(os, "killpg", create=True) as send,
+            patch.object(asyncio, "sleep", AsyncMock()),
+        ):
+            send.side_effect = [PermissionError(), ProcessLookupError()]
+            with self.assertRaises(ProcessLookupError):
+                await cli_process.signal_group(123, 15)
+            self.assertEqual(send.call_count, 2)
+            send.reset_mock()
+            send.side_effect = PermissionError()
+            with self.assertRaises(PermissionError):
+                await cli_process.signal_group(123, 15)
+            self.assertEqual(send.call_count, 5)
+            self.assertTrue(all(call.args == (123, 15) for call in send.call_args_list))
+
     @unittest.skipIf(os.name == "nt", "Windows uses a Job object")
     async def test_exited_provider_cannot_leave_running_helpers(self):
         import fcntl

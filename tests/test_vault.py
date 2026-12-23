@@ -49,6 +49,26 @@ class VaultTests(unittest.IsolatedAsyncioTestCase):
         )
         return raw
 
+    async def test_sqlite_sidecars_are_checked_for_each_database(self):
+        project = self.project()
+        await project.create("owner")
+        project.db.close()
+        other = self.root / "unrelated"
+        other.write_bytes(b"untouched")
+        for suffix in ("-wal", "-journal", "-shm"):
+            for name in ("team.sqlite", "agents.sqlite"):
+                with self.subTest(name=name, suffix=suffix):
+                    link = self.state / (name + suffix)
+                    os.link(other, link)
+                    with self.assertRaisesRegex(ValueError, "Небезопасный"):
+                        if name == "team.sqlite":
+                            await self.project().verify()
+                        else:
+                            vault.device_key(self.state)
+                    link.unlink()
+                    self.assertEqual(other.read_bytes(), b"untouched")
+        await self.project().verify()
+
     async def test_project_reference_only_and_loss_is_not_reset(self):
         p = self.project()
         await p.create("owner")

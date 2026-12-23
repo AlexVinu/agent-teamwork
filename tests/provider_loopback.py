@@ -202,6 +202,22 @@ async def claude(home, server, prompt, *, legacy=False):
             }
         )
         output = await cli_process.exchange(proc, payload)
+        # Report only the names of protocol fields and their sizes, never
+        # identifiers, user settings, prompt contents or response text.
+        for event in model_cli.events(output):
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                print(
+                    "Claude init",
+                    {
+                        field: len(event[field])
+                        if isinstance(event.get(field), list)
+                        else "missing"
+                        if field not in event
+                        else "other"
+                        for field in ("tools", "mcp_servers", "plugins", "skills")
+                    },
+                    flush=True,
+                )
         return model_cli.claude_result(output)
 
 

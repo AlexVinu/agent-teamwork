@@ -12,7 +12,7 @@ import iroh
 from . import account, gemini, maintenance, synchronization
 from .files import MAX_WIRE, check
 from .inference import LowMemory
-from .native import status_io, worker_lock
+from .native import check_database, status_io, worker_lock
 
 PING = b'{"kind":"presence"}'
 PONG = b"available"
@@ -504,6 +504,7 @@ class Link:
             local = Project(self.p.root, self.p.state)
             local.code = self.p.code
             local.key = self.p.key
+            check_database(local.state / "team.sqlite")
             local.db = sqlite3.connect(local.state / "team.sqlite", timeout=6)
             try:
                 return integrate(local)

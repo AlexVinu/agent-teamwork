@@ -16,7 +16,7 @@ import iroh
 from . import account, maintenance, reassignment, vault
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
-from .native import private, status_io, worker_lock
+from .native import check_database, private, status_io, worker_lock
 from .privacy import secret_check
 
 STOP_REASONS = {
@@ -174,10 +174,7 @@ class Project:
         self.profile = profile
         self.key = iroh.SecretKey.from_bytes(raw)
         self.code = self.key.public().to_bytes().hex()
-        for suffix in ("", "-journal", "-wal", "-shm"):
-            file = self.state / ("team.sqlite" + suffix)
-            check(not file.is_symlink() and (not file.exists() or file.is_file() and file.stat().st_nlink == 1),
-                  "Небезопасный файл проекта")
+        check_database(self.state / "team.sqlite")
         self.db = sqlite3.connect(self.state / "team.sqlite", timeout=6)
         self.db.executescript("""
         PRAGMA secure_delete=ON;
