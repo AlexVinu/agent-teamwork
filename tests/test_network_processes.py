@@ -1,0 +1,201 @@
+"""Independent app processes on loopback. No login, public discovery or relay."""
+
+import asyncio
+import json
+import os
+import socket
+import sys
+import tempfile
+import unittest
+from contextlib import asynccontextmanager
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+if __name__ == "__main__":
+    sys.path[:0] = [
+        str(Path(__file__).parent),
+        str(Path(__file__).resolve().parents[1] / "plugins/codex-pair/src"),
+    ]
+
+from codex_pair import account, vault
+from codex_pair.link import Link
+from codex_pair.store import Project
+from fake_vault import MemoryVault, use_test_vault
+
+
+def address():
+    with socket.socket(type=socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{sock.getsockname()[1]}"
+
+
+@asynccontextmanager
+async def listening(project, here, routes):
+    link = Link(project)
+    await link.start(listen=here, routes=routes, presence=True)
+    job = asyncio.create_task(link.listen())
+    try:
+        yield link
+    finally:
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+        await link.close()
+
+
+async def receiver():
+    async def read():
+        raw = await asyncio.to_thread(sys.stdin.readline)
+        if not raw:
+            raise EOFError
+        return json.loads(raw)
+
+    def report(value):
+        print(json.dumps(value), flush=True)
+
+    home = Path.home()
+    (home / "work").mkdir()
+    project = Project(home / "work", home / "state")
+    with (
+        patch.object(vault, "backend", return_value=MemoryVault()),
+        patch.object(account, "identity", AsyncMock(return_value="synthetic-receiver")),
+    ):
+        await project.create()
+        try:
+            report(project.code)
+            roster, origin = await read()
+            owner = roster["owner"]
+            project.adopt(roster, owner)
+            project.configure(
+                ["task", "answer"],
+                [],
+                [],
+                peers=["owner"],
+                accept_from=["owner"],
+                daily=3,
+            )
+            for phase in range(2):
+                here = address()
+                async with listening(project, here, {owner: origin}) as link:
+                    report(here)
+                    request = await read()
+                    records = project.history()
+                    assert len(records) == 1 and records[0]["id"] == request
+                    packet = project.visible(project.read(request))
+                    assert packet["file"] == {
+                        "name": "approved.txt",
+                        "content": "2 + 3",
+                    }
+                    if phase:
+                        answer = project.send("answer", "5", parent=request)[0]["id"]
+                        await link.deliver(owner, answer)
+                        report(
+                            {
+                                "answers": sum(
+                                    r["kind"] == "answer" for r in project.history()
+                                ),
+                                "tasks": sum(
+                                    r["kind"] == "task" for r in project.history()
+                                ),
+                                "limit": project.policy["daily"],
+                                "route": link.last,
+                            }
+                        )
+                    else:
+                        report({"status": records[0]["status"]})
+                if not phase:
+                    project.db.close()
+                    project = Project(home / "work", home / "state")
+                    await project.verify()
+        finally:
+            project.db.close()
+
+
+class Processes(unittest.IsolatedAsyncioTestCase):
+    async def test_lost_ack_rebind_and_duplicate_across_processes(self):
+        use_test_vault(self)
+        self.enterContext(
+            patch.object(account, "identity", AsyncMock(return_value="synthetic-owner"))
+        )
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        target = root / "peer"
+        target.mkdir()
+        # Exclude provider and credential environment variables from the child.
+        env = {
+            k: os.environ[k]
+            for k in ("PATH", "SYSTEMROOT", "SystemRoot", "TEMP", "TMP", "TMPDIR")
+            if k in os.environ
+        }
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-IB",
+            "-X",
+            "utf8",
+            str(Path(__file__).resolve()),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            cwd=target,
+            env=dict(env, HOME=str(target), USERPROFILE=str(target)),
+        )
+        self.assertNotEqual(os.getpid(), proc.pid)
+
+        async def receive():
+            data = await asyncio.wait_for(proc.stdout.readline(), 20)
+            self.assertTrue(data, "Receiver stopped before finishing")
+            return json.loads(data)
+
+        async def send(value):
+            proc.stdin.write(json.dumps(value).encode() + b"\n")
+            await proc.stdin.drain()
+
+        try:
+            (root / "work").mkdir()
+            p = Project(root / "work", root / "state")
+            await p.create("owner")
+            self.addCleanup(p.db.close)
+            peer = await receive()
+            p.edit(
+                peer,
+                {"name": "reviewer", "role": "worker", "manager": None, "areas": []},
+            )
+            for name in ("approved.txt", "blocked.txt"):
+                (p.root / name).write_bytes(b"2 + 3")
+            p.configure(
+                ["task", "answer"], [], [], shares=[("approved.txt", "reviewer")]
+            )
+            with self.assertRaises(ValueError):
+                p.distribute(
+                    [{"file": "blocked.txt", "text": "read", "to": "reviewer"}]
+                )
+            job = p.distribute(
+                [{"file": "approved.txt", "text": "sum", "to": "reviewer"}]
+            )[0]
+            here = address()
+            async with listening(p, here, {}) as link:
+                await send([p.doc, here])
+                link.routes[peer] = await receive()
+                # Suppress the local ACK commit after the peer persisted the task.
+                with patch.object(p, "change", return_value=0):
+                    await asyncio.wait_for(link.deliver(peer, job["id"]), 15)
+                await send(job["id"])
+                self.assertEqual(await receive(), {"status": "received"})
+                self.assertEqual(p.history()[0]["status"], "queued")
+                link.routes[peer] = await receive()
+                await asyncio.wait_for(link.deliver(peer, job["id"]), 15)
+                await send(job["id"])
+                self.assertEqual(
+                    await receive(),
+                    {"tasks": 1, "answers": 1, "limit": 3, "route": "direct"},
+                )
+                done = await p.collect(job["batch"], 0)
+                self.assertEqual(done["status"], "complete")
+                self.assertEqual([part["text"] for part in done["parts"]], ["5"])
+                self.assertEqual(await asyncio.wait_for(proc.wait(), 10), 0)
+        finally:
+            proc.stdin.close()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+
+if __name__ == "__main__":
+    asyncio.run(receiver())

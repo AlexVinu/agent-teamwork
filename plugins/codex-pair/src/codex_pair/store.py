@@ -193,6 +193,9 @@ class Project:
         CREATE TABLE IF NOT EXISTS batches(batch TEXT,task TEXT UNIQUE,PRIMARY KEY(batch,task));
         CREATE TABLE IF NOT EXISTS fallback(task TEXT PRIMARY KEY,original TEXT,active INTEGER);
         CREATE TABLE IF NOT EXISTS quarantine(peer TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS roster_sync(
+            peer TEXT PRIMARY KEY,revision INTEGER,digest TEXT,state TEXT
+        );
         CREATE TABLE IF NOT EXISTS attempts(
             item TEXT PRIMARY KEY, ts INTEGER, fingerprint TEXT
         );
@@ -406,6 +409,7 @@ class Project:
                 return
             check(doc["revision"] > prev.get("revision", 0), "Устаревший состав")
             self.save("roster", doc)
+            self.db.execute("DELETE FROM roster_sync WHERE revision<?", (doc["revision"],))
             self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
             policy = self.policy
             if restored:
@@ -488,9 +492,19 @@ class Project:
                             (int(time.time()), "quarantine" if enabled else "resume",
                              hashlib.sha256(peer.encode()).hexdigest()[:16]))
 
+    def conflict(self, peer):
+        return self.db.execute("SELECT 1 FROM roster_sync WHERE peer=? AND state='conflict'",
+                               (peer,)).fetchone() is not None
+
+    def sync_status(self):
+        team=self.team
+        return {key:{"state":state,"revision":version}
+                for key,state,version in self.db.execute("SELECT peer,state,revision FROM roster_sync")
+                if key in team}
+
     def allowed(self, key):
         peers = self.policy.get("peers")
-        return not self.isolated(key) and (peers is None or key in peers)
+        return not self.isolated(key) and not self.conflict(key) and (peers is None or key in peers)
 
     def authorize(self, sender, target, d):
         team = self.team
@@ -607,7 +621,7 @@ class Project:
         if "parent" in d:
             self.db.execute("UPDATE q SET status='answered' WHERE id=?", (d["parent"],))
 
-    def receive(self, peer, d):
+    def receive(self, peer, d, *, expected=None):
         check(peer in self.team and not self.isolated(peer), "Обмен запрещён")
         if d["kind"] == "roster":
             check(
@@ -618,6 +632,7 @@ class Project:
             return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            check(expected is None or self.doc == expected, "Состав изменился до получения")
             self.authorize(peer, self.code, d)
             old = self.db.execute(
                 "SELECT data FROM q WHERE id=?", (d["id"],)
@@ -660,6 +675,7 @@ class Project:
             if (pool is None or k in pool)
             and (permitted is None or k in permitted)
             and not self.isolated(k)
+            and not self.conflict(k)
             and eligible(team, self.code, k, area)
         ]
         check(candidates, "Нет доступного исполнителя в этой области")
@@ -784,7 +800,7 @@ class Project:
             result.append({"id": d["id"], "to": team[key]["name"], "status": "queued"})
         return result
 
-    def prepare_delivery(self, peer, item):
+    def prepare_delivery(self, peer, item, *, expected=None):
         """Freeze destination durably before any application bytes can leave."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -792,8 +808,9 @@ class Project:
                 "SELECT data FROM q WHERE id=? AND status='queued' AND peer=? AND side='out'",
                 (item, peer),
             ).fetchone()
-            if not row or self.isolated(peer):
+            if not row or self.isolated(peer) or self.conflict(peer):
                 return None
+            check(expected is None or self.doc == expected, "Состав изменился до отправки")
             data = json.loads(row[0])
             if data["kind"] == "roster":
                 return encode(dict(data, roster=self.doc))

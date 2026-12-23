@@ -9,6 +9,8 @@ def contact(state, key):
         return tr("Мой профиль")
     if key in state["isolated"]:
         return tr("Карантин")
+    if state.get("sync", {}).get(key, {}).get("state") == "conflict":
+        return tr("Конфликт состава")
     if peers is not None and key not in peers:
         return tr("Запрещён")
     if not state["policy"]["types"]:
@@ -60,10 +62,21 @@ def card(state, key):
         + (", ".join(member["areas"]) or tr("без ограничения по области")),
         tr("Контакт · ") + contact(state, key),
     ]
+    sync = state.get("sync", {}).get(key)
+    if sync:
+        lines.append(
+            tr("Сверка состава")
+            + " · "
+            + str(sync["revision"])
+            + " · "
+            + tr("Конфликт состава" if sync["state"] == "conflict" else "Согласовано")
+        )
     if key == state["public_id"]:
         lines.append(tr("Для просмотра разрешений выберите другого участника."))
     elif (
         key in state["isolated"]
+        or sync
+        and sync["state"] == "conflict"
         or policy.get("peers") is not None
         and key not in policy["peers"]
     ):

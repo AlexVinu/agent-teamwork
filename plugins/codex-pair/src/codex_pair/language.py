@@ -2,6 +2,9 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Конфликт состава": "Roster conflict",
+    "Сверка состава": "Roster sync",
+    "Согласовано": "Agreed",
     "Перенос профиля": "Move profile",
     "Перенести профиль…": "Move profile…",
     "Импортировать профиль…": "Import profile…",

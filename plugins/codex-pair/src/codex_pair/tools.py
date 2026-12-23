@@ -31,6 +31,7 @@ def status(p):
     return {
         "git": p.get("git", {"mode": "off"}),
         "reservations": changes.reservations(p),
+        "sync": p.sync_status(),
         "project": str(p.root),
         "provider": p.provider,
         "public_id": p.code,

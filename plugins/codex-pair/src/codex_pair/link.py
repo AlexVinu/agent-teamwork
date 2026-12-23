@@ -9,14 +9,14 @@ from contextlib import nullcontext
 
 import iroh
 
-from . import account, maintenance
+from . import account, maintenance, synchronization
 from .files import MAX_WIRE, check
 from .native import status_io, worker_lock
 
 PING = b'{"kind":"presence"}'
 PONG = b"available"
 SLOT = b"available:slot"
-ALPN = b"codex-teamwork/2"
+ALPN = b"codex-teamwork/3"
 
 
 def route(conn):
@@ -115,19 +115,26 @@ class Link:
                     "Неизвестный участник",
                 )
                 check(self.network_peer(peer) and not self.p.isolated(peer), "Нет доступа")
+                await self.verify()
+                purpose, agreement = await synchronization.incoming(self, conn, peer)
                 stream = await conn.accept_bi()
                 raw = await stream.recv().read_to_end(MAX_WIRE)
                 if not self.network_peer(peer) or (raw == PING and not self.can_probe(peer)):
                     return
+                if agreement != self.p.doc:
+                    return
                 await self.verify()
                 try:
                     if raw == PING:
+                        check(purpose == "probe", "Неверная цель")
                         check(self.can_probe(peer), "Нет доступа")
                         ack = SLOT if self.offers_slot(peer) else PONG
                     else:
                         d = json.loads(raw)
+                        check(isinstance(d, dict) and purpose == ("roster" if d["kind"] == "roster" else "data"),
+                              "Неверная цель")
                         check(self.network_peer(peer), "Маршрут изменился")
-                        self.p.receive(peer, d)
+                        self.p.receive(peer, d, expected=agreement)
                         ack = d["id"].encode()
                     self.seen(peer, conn)
                 except (
@@ -145,6 +152,9 @@ class Link:
                 await send.stopped()
         except (
             iroh.IrohError,
+            KeyError,
+            TypeError,
+            RecursionError,
             TimeoutError,
             ValueError,
             RuntimeError,
@@ -279,6 +289,8 @@ class Link:
                 await self.verify()
                 if item is None:
                     check(self.can_probe(peer), "Нет доступа")
+                    await synchronization.outgoing(self, conn, peer, "probe")
+                    check(self.can_probe(peer), "Нет доступа")
                     stream = await conn.open_bi()
                     send = stream.send()
                     check(self.network_peer(peer), "Маршрут изменился")
@@ -288,9 +300,16 @@ class Link:
                     if ack in (PONG, SLOT):
                         self.seen(peer, conn, free=ack == SLOT)
                     return
+                row = self.p.db.execute("SELECT kind FROM q WHERE id=? AND peer=? AND status='queued' AND side='out'",
+                                        (item,peer)).fetchone()
+                if not row:
+                    return
+                purpose = "roster" if row[0] == "roster" else "data"
+                agreement = await synchronization.outgoing(self, conn, peer, purpose)
+                await self.verify()
                 stream = await conn.open_bi()
                 check(self.network_peer(peer), "Маршрут изменился")
-                wire = self.p.prepare_delivery(peer, item)
+                wire = self.p.prepare_delivery(peer, item, expected=agreement)
                 if wire is None:
                     return
                 send = stream.send()

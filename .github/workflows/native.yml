@@ -9,7 +9,8 @@ jobs:
   test:
     concurrency:
       group: bootstrap-${{ github.ref }}-${{ matrix.os }}
-      cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/codex/') }}
+      # Let a running build finish. GitHub retains the newest pending push per OS.
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:

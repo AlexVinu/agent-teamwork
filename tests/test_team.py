@@ -338,6 +338,90 @@ class Team(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             b.choose(None)
 
+    async def test_conflicting_signed_versions_hold_delivery_across_restart(self):
+        from codex_pair import synchronization
+        from codex_pair.membership import sign
+
+        a,b,c=self.a,self.b,self.c
+        outstanding=b.send("message","waiting",to="gamma")[0]["id"]
+        fork=copy.deepcopy(a.team)
+        fork[c.code]["name"]="alternate"
+        genuine=sign(a.key,fork,a.doc["revision"])
+        fake=dict(genuine,revision=genuine["revision"]+1)
+        with self.assertRaises(ValueError):
+            synchronization.reconcile(b,c.code,fake)
+        self.assertFalse(b.conflict(c.code))
+        with self.assertRaisesRegex(ValueError,"Конфликт"):
+            synchronization.reconcile(b,c.code,genuine)
+        self.assertEqual(b.sync_status()[c.code]["state"],"conflict")
+        reopened=Project(b.root,b.state)
+        self.addCleanup(lambda: reopened.db.close())
+        await reopened.verify()
+        with self.assertRaises(ValueError):
+            reopened.send("message","blocked",to="gamma")
+        self.assertIsNone(reopened.prepare_delivery(c.code,outstanding))
+        self.assertEqual(reopened.history()[0]["status"],"queued")
+        a.edit(c.code,member("gamma", areas=["api"]))
+        reopened.adopt(a.doc,a.code)
+        self.assertFalse(reopened.conflict(c.code))
+        self.assertIsNotNone(reopened.prepare_delivery(c.code,outstanding))
+
+    async def test_signed_sync_rechecks_both_sides_within_transactions(self):
+        a,b,c=self.a,self.b,self.c
+        old=a.doc
+        job=b.send("message","hold",to="gamma")[0]["id"]
+        a.edit(c.code,member("gamma",areas=["api"]))
+        for p in (b,c):
+            p.adopt(a.doc,a.code)
+        with self.assertRaisesRegex(ValueError,"Состав"):
+            b.prepare_delivery(c.code,job,expected=old)
+        with self.assertRaisesRegex(ValueError,"Состав"):
+            c.receive(b.code,b.read(job),expected=old)
+        self.assertFalse(c.history())
+        self.assertEqual(b.history()[0]["status"],"queued")
+
+    async def test_network_sync_via_member_before_payload_with_offline_owner(self):
+        a,b,c=self.a,self.b,self.c
+        b.configure(["task","answer","message"],[],[],peers=["gamma"],daily=6)
+        c.configure(["task","answer","message"],[],[],peers=["beta"])
+        links=[Link(b),Link(c)]
+        sockets=[socket.socket(type=socket.SOCK_DGRAM) for _ in links]
+        routes={}
+        for link,sock in zip(links,sockets,strict=True):
+            sock.bind(("127.0.0.1",0))
+            routes[link.p.code]="127.0.0.1:"+str(sock.getsockname()[1])
+        for sock in sockets:
+            sock.close()
+        jobs=[]
+        for link in links:
+            await link.start(listen=routes[link.p.code],routes=routes.copy())
+            self.addAsyncCleanup(link.close)
+            jobs.append(asyncio.create_task(link.listen()))
+        try:
+            # The receiver has the owner's newer signature. The old task is no longer authorized.
+            blocked=b.send("task","do not send",to="gamma")[0]["id"]
+            a.edit(b.code,member("beta",areas=["api"]))
+            c.adopt(a.doc,a.code)
+            await asyncio.wait_for(links[0].deliver(c.code,blocked),8)
+            self.assertEqual(b.doc,c.doc)
+            self.assertEqual(b.history()[0]["status"],"cancelled")
+            self.assertFalse(c.history())
+            self.assertEqual(b.policy["daily"],6)
+            # Reverse direction. The sender now carries a newer roster signed by the absent owner.
+            a.edit(c.code,member("gamma",areas=["api"]))
+            b.adopt(a.doc,a.code)
+            job=b.send("task","authorized",to="gamma",area="api")[0]["id"]
+            await asyncio.wait_for(links[0].deliver(c.code,job),8)
+            self.assertEqual(c.doc,b.doc)
+            self.assertEqual(c.history()[0]["text"],"authorized")
+            self.assertEqual(c.sync_status()[b.code],{"state":"current","revision":a.doc["revision"]})
+            self.assertEqual(b.sync_status()[c.code],c.sync_status()[b.code])
+            self.assertEqual(c.policy["peers"],[b.code])
+        finally:
+            for task in jobs:
+                task.cancel()
+            await asyncio.gather(*jobs,return_exceptions=True)
+
     async def test_local_sync_holds_queue_until_owner_returns(self):
         from codex_pair.local import LocalHub, LocalLink
 
