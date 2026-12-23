@@ -40,6 +40,8 @@ def route_label(state):
     }.get(worker.get("last_path"))
     if worker.get("model_error") == "memory":
         return mode + tr(" · проверьте доступную память")
+    if worker.get("model_error") == "policy":
+        return mode + tr(" · права изменились, автоответы остановлены")
     if worker.get("model_error") == "unavailable":
         return mode + tr(" · проверьте модель и разрешения")
     if worker.get("reconnecting"):
@@ -50,12 +52,16 @@ def route_label(state):
 def messages(state, key):
     for item in state[key]:
         direction = "←" if item["side"] == "in" else "→"
+        reason = {
+            "limit": tr("Исчерпан лимит"),
+            "unavailable": tr("Нет результата"),
+        }.get(item.get("reason"))
         yield (
             item["id"],
             (
                 direction + " " + item["peer"],
                 item.get("kind", "message"),
-                item["status"],
+                reason or item["status"],
                 " ".join(item["text"].splitlines()),
             ),
         )
@@ -245,6 +251,7 @@ def launch():
                 search.set("")
                 presence.set(False)
                 share_slot.set(False)
+                report_stops.set(False)
             if op == "connect":
                 state = None
                 agent = result["id"]
@@ -546,6 +553,7 @@ def launch():
     ttk.Label(info, textvariable=stats).pack(side="right")
     presence = tk.BooleanVar(value=False)
     share_slot = tk.BooleanVar(value=False)
+    report_stops = tk.BooleanVar(value=False)
     options = ttk.Frame(window)
     options.pack(fill="x", padx=18)
     ttk.Checkbutton(
@@ -559,6 +567,9 @@ def launch():
         text=tr("Сообщать о свободном месте для автоответа"),
         variable=share_slot,
         command=lambda: presence.set(True) if share_slot.get() else None,
+    ).pack(side="left")
+    ttk.Checkbutton(
+        options, text=tr("Сообщать об остановке"), variable=report_stops
     ).pack(side="left")
 
     def start_network(kind):
@@ -586,6 +597,7 @@ def launch():
             if count is None:
                 return
         share = bool(count and presence.get() and share_slot.get())
+        report = bool(count and report_stops.get())
         if kind != "local" or count:
             summary = [
                 state["project"],
@@ -604,6 +616,12 @@ def launch():
             ]
             if count:
                 summary.append(tr("Отправители") + " · " + ", ".join(senders))
+                if report:
+                    summary.append(
+                        tr(
+                            "Сообщать только отправителю задания о лимите или сбое без подробностей. До 50 уведомлений за запуск. Уведомление закрывает задание без ответа."
+                        )
+                    )
                 if state["provider"] == "gemini":
                     summary.append(
                         tr(
@@ -630,6 +648,7 @@ def launch():
             gemini_text=bool(count and state["provider"] == "gemini"),
             presence="yes" if presence.get() else "no",
             share_slot=share,
+            report_stops=report,
             revision=state["revision"],
             expected=state["policy_state"],
         )

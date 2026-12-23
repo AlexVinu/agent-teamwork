@@ -228,6 +228,10 @@ class Panel:
                 )
                 maintenance.ready()
                 count = int(d["count"])
+                epoch = d["expected"]["epoch"] if "expected" in d else p.grant_epoch()
+                report_stops = d.get("report_stops") is True
+                check(not report_stops or (count > 0 and "expected" in d),
+                      "Подтвердите уведомления об остановке")
                 gemini_text = bool(count and p.provider == "gemini" and d.get("gemini_text") is True)
                 if count and p.provider == "gemini":
                     check(gemini_text and "expected" in d, "Подтвердите передачу текста в Gemini CLI")
@@ -236,7 +240,7 @@ class Panel:
                 if d.get("network") in ("local", "mixed"):
                     self.hub.start(self.agent, root, count, d.get("presence") == "yes",
                                    mixed=d["network"] == "mixed", share_slot=d.get("share_slot") is True,
-                                   gemini_text=gemini_text)
+                                   gemini_text=gemini_text, report_stops=report_stops,epoch=epoch)
                 else:
                     check(d.get("network") == "internet", "Выберите способ связи")
                     self.jobs[root] = await asyncio.to_thread(
@@ -265,6 +269,9 @@ class Panel:
                             "--internet",
                             "--auto",
                             str(count),
+                            "--grant-epoch",
+                            str(epoch),
+                            *(["--report-stops"] if report_stops else []),
                             *(["--gemini-text"] if gemini_text else []),
                             *(["--share-slot"] if d.get("share_slot") is True else []),
                             *(["--presence"] if d.get("presence") == "yes" else []),
@@ -512,7 +519,7 @@ def server(panel, token):
                 return self.send_error(403)
             try:
                 body = json.loads(raw)
-                check(body.get("op") not in ("preview_approval", "approve_request", "dismiss_request"),
+                check(not body.get("report_stops") and body.get("op") not in ("preview_approval", "approve_request", "dismiss_request"),
                       "Используйте настольную панель или терминал")
                 with panel.lock:
                     maintenance.ready()

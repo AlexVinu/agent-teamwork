@@ -7,6 +7,7 @@ import json
 import secrets
 import sqlite3
 import time
+import unicodedata
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -17,6 +18,17 @@ from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, sa
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import private, status_io, worker_lock
 from .privacy import secret_check
+
+STOP_REASONS = {
+    "limit": "Execution stopped. Attempt limit reached.",
+    "unavailable": "Execution stopped. No result available.",
+}
+
+
+def task_text(value):
+    """Collapse superficial variations for repeat limits, never for transmission."""
+    text = unicodedata.normalize("NFKC", value)
+    return " ".join("".join(c for c in text if unicodedata.category(c) != "Cf").split())
 
 
 def check_payload(packet, key=None):
@@ -235,6 +247,11 @@ class Project:
         BEGIN
             DELETE FROM approvals;
         END;
+        CREATE TRIGGER IF NOT EXISTS track_execution_epoch AFTER INSERT ON audit
+        WHEN NEW.event IN ('policy','quarantine','resume','roster')
+        BEGIN
+            INSERT OR REPLACE INTO state(k,v) VALUES('execution_epoch',CAST(NEW.seq AS TEXT));
+        END;
         CREATE TRIGGER IF NOT EXISTS stop_edit AFTER UPDATE OF status ON q
         WHEN NEW.side='out' AND NEW.kind='task' AND NEW.status IN ('cancelled','revoked','rejected')
         BEGIN
@@ -306,6 +323,7 @@ class Project:
 
     def policy_state(self):
         return {
+            "epoch": self.grant_epoch(),
             "public_id": self.code,
             "project": str(self.root),
             "revision": self.doc.get("revision"),
@@ -320,6 +338,9 @@ class Project:
                 "AND kind!='roster' ORDER BY rowid"
             )],
         }
+
+    def grant_epoch(self):
+        return self.get("execution_epoch",0)
 
     def configure(
         self,
@@ -551,6 +572,7 @@ class Project:
                 "group",
                 "trail",
                 "source",
+                "outcome",
             },
             "Лишние поля",
         )
@@ -559,6 +581,10 @@ class Project:
             "Обмен с участником запрещён",
         )
         kind = d["kind"]
+        if "outcome" in d:
+            check(kind == "answer" and "file" not in d and isinstance(d["outcome"],str)
+                  and d["outcome"] in STOP_REASONS and d.get("text") == STOP_REASONS[d["outcome"]],
+                  "Неверное уведомление об остановке")
         check("group" not in d or (kind == "message" and d["group"] is True),
               "Неверная рассылка")
         check("area" not in d or (kind == "task" and isinstance(d["area"], str)
@@ -599,7 +625,13 @@ class Project:
                 state = self.db.execute(
                     "SELECT status FROM q WHERE id=?", (d["parent"],)
                 ).fetchone()[0]
-                check(state in ("queued", "delivered", "answered"), "Задача закрыта")
+                if state in ("rejected","answered"):
+                    stored = self.db.execute(
+                        "SELECT data FROM q WHERE parent=? AND side='in'", (d["parent"],)
+                    ).fetchone()
+                    check(stored and stored[0] == encode(d), "Задача закрыта")
+                else:
+                    check(state in ("queued", "delivered"), "Задача закрыта")
         else:
             check("parent" not in d, "Лишняя ссылка")
         if "file" in d:
@@ -639,7 +671,10 @@ class Project:
                 d.get("parent"),
             ),
         )
-        if "parent" in d:
+        if "outcome" in d:
+            if side == "in":
+                self.db.execute("UPDATE q SET status='rejected' WHERE id=?", (d["parent"],))
+        elif "parent" in d:
             self.db.execute("UPDATE q SET status='answered' WHERE id=?", (d["parent"],))
 
     def receive(self, peer, d, *, expected=None):
@@ -739,11 +774,17 @@ class Project:
         if source is not None:
             check(kind == "task" and not file, "Повторное делегирование только текстом")
             trail = self.delegation_trail(source)
-            check(not self.db.execute(
-                "SELECT 1 FROM q WHERE side='out' AND kind='task' "
-                "AND json_extract(CAST(data AS TEXT),'$.source')=? AND "
-                "json_extract(CAST(data AS TEXT),'$.text')=? LIMIT 1", (source,text)
-            ).fetchone(), "Поручение уже выдано")
+            # At most eight children and four grandchildren per child (40 in total).
+            limit = 8 if len(trail) == 1 else 4
+            previous = self.db.execute(
+                "SELECT json_extract(CAST(data AS TEXT),'$.text') FROM q "
+                "WHERE side='out' AND kind='task' AND json_extract(CAST(data AS TEXT),'$.source')=? "
+                "LIMIT ?", (source,limit)
+            ).fetchall()
+            check(len(previous)<limit,"Достигнут лимит подзадач")
+            normalized = task_text(text)
+            check(normalized and all(task_text(old) != normalized for old, in previous),
+                  "Поручение уже выдано")
         if parent:
             check(kind == "answer", "Нужен ответ")
             targets = [self.read(parent)["sender"]]
@@ -994,6 +1035,12 @@ class Project:
             for key, peer, state, answer, original in rows
         ]
         check(parts, "Группа заданий не найдена")
+        for part in parts:
+            if part["status"] == "rejected" and part["answer"]:
+                part["answer"] = None
+                reason = self.stop_reason(part["id"])
+                if reason:
+                    part["reason"] = reason
         for index, n in self.get("reviews:" + batch, {}).items():
             parts[int(index)]["review_of"] = n
         numbers = {part["id"]: i for i, part in enumerate(parts, 1)}
@@ -1105,7 +1152,7 @@ class Project:
         """
         if kind == "message":
             query += " AND json_type(CAST(data AS TEXT),'$.group')='true'"
-        return [
+        rows = [
             {
                 "id": item,
                 "peer": team.get(peer, {}).get("name", "Бывший участник"),
@@ -1117,6 +1164,25 @@ class Project:
                 query + " ORDER BY rowid DESC LIMIT 100", (kind,)
             )
         ]
+        if kind == "task":
+            for entry in rows:
+                if entry["status"] != "rejected" or entry.get("redacted"):
+                    continue
+                reason = self.stop_reason(entry["id"])
+                if reason:
+                    entry["reason"] = reason
+        return rows
+
+    def stop_reason(self,task):
+        response = self.db.execute(
+            "SELECT data FROM q WHERE parent=? AND side='in'", (task,)
+        ).fetchone()
+        if response:
+            try:
+                return self.visible(json.loads(response[0])).get("outcome")
+            except ValueError:
+                return None
+        return None
 
     def history(self):
         return [
@@ -1152,11 +1218,13 @@ class Project:
             "by_sender": {team[key]["name"]: n for key, n in counts.items() if key in team},
         }
 
-    def claim_task(self, item):
+    def claim_task(self, item, *, exhausted=False, epoch=None):
         """Reserve an attempt atomically. A restart cannot replenish the budget."""
         now = int(time.time())
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if epoch is not None and epoch != self.grant_epoch():
+                return False
             policy = self.policy
             if "trail" in item or "source" in item:
                 return False
@@ -1177,18 +1245,19 @@ class Project:
                     (item["id"], encode(item)),
                 )
                 return False
-            fingerprint = hashlib.sha256(encode({
-                key: item.get(key) for key in ("sender", "text", "area", "file")
-            })).hexdigest()
+            fields = {key: item.get(key) for key in ("sender", "text", "area", "file")}
+            legacy = hashlib.sha256(encode(fields)).hexdigest()
+            fields["text"] = task_text(item["text"])
+            fingerprint = hashlib.sha256(encode(fields)).hexdigest()
             self.db.execute("DELETE FROM attempts WHERE ts<=?", (now - 86400,))
             self.db.execute("DELETE FROM migrated_attempts WHERE ts<=?", (now - 86400,))
             total, same, sender_count = self.db.execute(
-                "SELECT count(*),count(CASE WHEN fingerprint=? THEN 1 END),"
+                "SELECT count(*),count(CASE WHEN fingerprint IN (?,?) THEN 1 END),"
                 "count(CASE WHEN peer=? THEN 1 END) FROM all_attempts",
-                (fingerprint, item["sender"]),
+                (fingerprint, legacy, item["sender"]),
             ).fetchone()
             status = "running"
-            if policy.get("daily") is not None and total >= policy["daily"]:
+            if exhausted or (policy.get("daily") is not None and total >= policy["daily"]):
                 status = "budget"
             elif policy.get("per_sender") is not None and sender_count >= policy["per_sender"]:
                 status = "sender_budget"
@@ -1204,6 +1273,28 @@ class Project:
             self.db.execute(
                 "INSERT INTO attempts VALUES(?,?,?)", (item["id"], now, fingerprint)
             )
+            return True
+
+    def report_stop(self,item,epoch):
+        """Return one fixed outcome to the original sender, never a provider error."""
+        with self.transaction():
+            peer = item["sender"]
+            if (epoch != self.grant_epoch() or peer not in self.policy["auto"]
+                    or "answer" not in self.policy["types"] or "trail" in item):
+                return False
+            row = self.db.execute(
+                "SELECT status FROM q WHERE id=? AND side='in' AND kind='task' AND data=? "
+                "AND NOT EXISTS(SELECT 1 FROM q WHERE parent=?)",
+                (item["id"],encode(item),item["id"]),
+            ).fetchone()
+            if not row or row[0] not in ("budget","sender_budget","duplicate","memory","failed"):
+                return False
+            reason = "unavailable" if row[0] in ("memory","failed") else "limit"
+            self.visible(item)
+            [(target, packet)] = self.prepare_packets("answer", STOP_REASONS[reason], parent=item["id"])
+            packet["outcome"] = reason
+            self.authorize(self.code, target, packet)
+            self.insert(target, "out", packet)
             return True
 
     def running_task(self, item):
@@ -1249,7 +1340,11 @@ class Project:
             if row:
                 if n:
                     await self.verify()
-                return json.loads(row[0])
+                packet = json.loads(row[0])
+                if "outcome" in packet:
+                    self.visible(packet)
+                    return {"status":"rejected", "id":key,"reason":packet["outcome"]}
+                return packet
             terminal = self.db.execute(
                 "SELECT status FROM q WHERE id=? AND side='out' AND kind='task' "
                 "AND status IN ('rejected','cancelled','revoked','blocked')", (key,)

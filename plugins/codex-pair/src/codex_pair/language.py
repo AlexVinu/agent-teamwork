@@ -2,6 +2,14 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Исчерпан лимит": "Attempt limit reached",
+    "Нет результата": "No result",
+    "Сообщать об остановке": "Report stopped tasks",
+    "Сообщать только отправителю задания о лимите или сбое без подробностей. До 50 уведомлений за запуск. Уведомление закрывает задание без ответа.": "Report a limit or failure only to the task sender, without details. Up to 50 reports per run. Reporting closes a task without an answer.",
+    " · права изменились, автоответы остановлены": " · permissions changed, automatic replies stopped",
+    "Подтвердите уведомления об остановке": "Confirm stop notifications",
+    "Права изменились. Проверьте запуск заново": "Permissions changed. Review startup settings again",
+    "Достигнут лимит подзадач": "Subtask limit reached",
     "Запросы MCP": "MCP requests",
     "     Запросы MCP · ": "     MCP requests · ",
     "Нет запросов на подтверждение": "No requests pending approval",

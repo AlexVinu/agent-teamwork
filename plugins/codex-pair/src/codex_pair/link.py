@@ -40,7 +40,13 @@ def address(value):
 
 
 class Link:
-    def __init__(self, project, auto=0, *, share_slot=False, gemini_text=False):
+    def __init__(self, project, auto=0, *, share_slot=False, gemini_text=False,
+                 report_stops=False, epoch=None):
+        check(not report_stops or auto > 0, "Для уведомлений нужны автоответы")
+        self.reports = 50 if report_stops is True else 0
+        self.epoch = epoch
+        if auto and self.epoch is None and project.db is not None:
+            self.epoch = project.grant_epoch()
         self.gemini_text = gemini_text is True
         self.share_slot = share_slot
         self.p = project
@@ -64,6 +70,10 @@ class Link:
             await self.p.verify()
 
     async def check_generation(self):
+        if self.left and self.epoch is None:
+            self.epoch = self.p.grant_epoch()
+        if self.epoch is not None:
+            check(self.epoch == self.p.grant_epoch(), "Права изменились. Проверьте запуск заново")
         if self.left and self.p.provider == "gemini":
             check(self.gemini_text, "Подтвердите передачу текста в Gemini CLI")
             check(self.p.policy.get("daily") is not None, "Задайте суточный лимит для автоответов")
@@ -228,7 +238,8 @@ class Link:
         return worker_lock(folder)
 
     def offers_slot(self, peer):
-        if not self.share_slot or not self.left or not self.can_probe(peer):
+        if (not self.share_slot or not self.left or self.epoch != self.p.grant_epoch()
+                or not self.can_probe(peer)):
             return False
         policy = self.p.policy
         if peer not in policy["auto"] or not {"task","answer"} <= set(policy["types"]):
@@ -375,6 +386,8 @@ class Link:
                 await asyncio.sleep(0.5)
 
     def permitted(self, task):
+        if self.epoch is not None and self.epoch != self.p.grant_epoch():
+            return False
         if "trail" in task or "source" in task:
             return False
         if self.p.provider in ("local", "gemini") and "file" in task:
@@ -412,8 +425,21 @@ class Link:
                 job.cancel()
             await asyncio.gather(job, return_exceptions=True)
 
+    async def report_stop(self,item):
+        if not self.reports or not self.permitted(item):
+            return
+        # A failed identity check or a policy change must not send a notification.
+        await self.verify()
+        maintenance.ready()
+        if self.permitted(item) and self.p.report_stop(item,self.epoch):
+            self.reports -= 1
+
     async def worker(self):
-        while self.left:
+        while self.left or self.reports:
+            if self.epoch != self.p.grant_epoch():
+                self.model_error = "policy"
+                self.left = self.reports = 0
+                return
             rows = self.p.db.execute(
                 "SELECT data FROM q WHERE side='in' AND status='received' AND kind='task' ORDER BY rowid"
             )
@@ -428,12 +454,13 @@ class Link:
             if maintenance.stopping():
                 raise maintenance.StopRequested
             try:
-                slot = self.generation_slot()
+                slot = self.generation_slot() if self.left else nullcontext()
             except (BlockingIOError, PermissionError):
                 await asyncio.sleep(0.7)
                 continue
             with slot:
-                if not self.p.claim_task(item):
+                if not self.p.claim_task(item, exhausted=not self.left, epoch=self.epoch):
+                    await self.report_stop(item)
                     continue
                 self.left -= 1
                 try:
@@ -446,7 +473,8 @@ class Link:
                     self.model_error = None
                 except LowMemory:
                     self.model_error = "memory"
-                    self.p.change(item["id"], "running", "memory")
+                    if self.p.change(item["id"], "running", "memory"):
+                        await self.report_stop(item)
                 except (
                     RuntimeError,
                     ValueError,
@@ -456,6 +484,7 @@ class Link:
                 ):
                     if self.p.change(item["id"], "running", "failed"):
                         self.model_error = "unavailable"
+                        await self.report_stop(item)
                 finally:
                     self.p.change(item["id"], "running", "interrupted")
 

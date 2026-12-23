@@ -172,6 +172,41 @@ class Team(unittest.IsolatedAsyncioTestCase):
         b.send("answer","done",parent=first)
         self.assertIsNone(b.prepare_delivery(c.code,second))
 
+    async def test_bounded_subtasks_survive_restart_and_failed_batch(self):
+        a, b, c, d = self.a, self.b, self.c, self.d
+        a.edit(d.code, member("delta"))
+        for project in (b, c, d):
+            project.adopt(a.doc, a.code)
+        first = a.send("task", "plan", to="beta")[0]["id"]
+        b.receive(a.code, a.read(first))
+        children = b.distribute(
+            [
+                {"text": "check " + str(i), "source": first, "to": "gamma"}
+                for i in range(7)
+            ]
+        )
+        for text in ("check    1", "check\u200b 1", "check １"):
+            with self.assertRaisesRegex(ValueError, "уже выдано"):
+                b.send("task", text, to="gamma", source=first)
+        with self.assertRaisesRegex(ValueError, "лимит"):
+            b.distribute(
+                [
+                    {"text": text, "source": first, "to": "gamma"}
+                    for text in ("last", "extra")
+                ]
+            )
+        self.assertEqual(len(b.policy_state()["outbox"]), 7)
+        b.send("task", "last", to="gamma", source=first)
+        await b.verify()
+        with self.assertRaisesRegex(ValueError, "лимит"):
+            b.send("task", "over", to="gamma", source=first)
+        second = children[0]["id"]
+        c.receive(b.code, b.read(second))
+        for i in range(4):
+            c.send("task", str(i), to="delta", source=second)
+        with self.assertRaisesRegex(ValueError, "лимит"):
+            c.send("task", "over", to="delta", source=second)
+
     async def test_only_tasks_are_delegable(self):
         a,b = self.a,self.b
         incoming = a.send("message","hi",to="beta")[0]["id"]
@@ -682,6 +717,108 @@ class Team(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(b.claim_task(task("same")))
         with self.assertRaises(ValueError):
             b.configure(["task"], [], [], daily=-1)
+
+    async def test_opt_in_budget_reports_block_dependents_with_no_leakage(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer"], [], ["alpha"], daily=0)
+        job, dependent = a.distribute(
+            [
+                {"text": "private task body", "to": "beta"},
+                {"text": "must not run", "to": "gamma", "after": [1]},
+            ]
+        )
+        item = a.read(job["id"])
+        b.receive(a.code, item)
+        self.assertFalse(b.claim_task(item))
+        await Link(b, 1).report_stop(item)
+        self.assertFalse(b.policy_state()["outbox"])
+        link = Link(b, 1, report_stops=True)
+        await link.report_stop(item)
+        await link.report_stop(item)
+        self.assertEqual(link.reports, 49)
+        (report,) = b.policy_state()["outbox"]
+        payload = b.prepare_delivery(a.code, report)
+        packet = json.loads(payload)
+        self.assertEqual(packet["outcome"], "limit")
+        for hidden in ("private task body", "daily", "budget"):
+            self.assertNotIn(hidden, payload.decode())
+        for extra in (
+            {"outcome": "unknown"},
+            {"text": "untrusted"},
+            {"file": {"name": "x.txt", "content": "data"}},
+        ):
+            with self.assertRaises(ValueError):
+                a.receive(b.code, dict(packet, **extra))
+        a.receive(b.code, packet)
+        a.receive(b.code, packet)
+        with self.assertRaises(ValueError):
+            a.receive(b.code, dict(packet, id="e" * 32))
+        self.assertEqual(
+            await a.wait(job["id"], 90),
+            {"status": "rejected", "id": job["id"], "reason": "limit"},
+        )
+        summary = await asyncio.wait_for(a.collect(job["batch"], 90), 1)
+        self.assertEqual(summary["failed"], 2)
+        self.assertEqual(summary["answered"], 0)
+        self.assertEqual(summary["parts"][0]["reason"], "limit")
+        self.assertIsNone(summary["parts"][0]["answer"])
+        self.assertEqual(summary["parts"][1]["status"], "blocked")
+        self.assertIsNone(a.prepare_delivery(self.c.code, dependent["id"]))
+        self.assertEqual(a.timeline("task")[1]["reason"], "limit")
+        self.assertEqual(b.auto_usage()["used"], 0)
+
+    async def test_run_exit_reports_model_failure_and_exhaustion_once(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer"], [], ["alpha"], daily=5)
+        for task in ("first", "second"):
+            (job,) = a.send("task", task, to="beta")
+            b.receive(a.code, a.read(job["id"]))
+        link = Link(b, 1, report_stops=True)
+        with patch.object(
+            account, "solve", AsyncMock(side_effect=RuntimeError("private reason"))
+        ) as solve:
+            worker = asyncio.create_task(link.worker())
+            try:
+                async with asyncio.timeout(4):
+                    while len(b.policy_state()["outbox"]) < 2:
+                        if worker.done():
+                            await worker
+                            self.fail("worker exited early")
+                        await asyncio.sleep(0.02)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            solve.assert_awaited_once()
+        reports = [b.read(key) for key in b.policy_state()["outbox"]]
+        self.assertEqual([r["outcome"] for r in reports], ["unavailable", "limit"])
+        self.assertNotIn("private reason", json.dumps(reports))
+        self.assertEqual(b.auto_usage()["used"], 1)
+
+    async def test_automation_cannot_resume_after_regrant_without_new_launch(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer"], [], ["alpha"], daily=2, repeats=1)
+        original = b.grant_epoch()
+        link = Link(b, 1, report_stops=True)
+        (job,) = a.send("task", "x", to="beta")
+        item = a.read(job["id"])
+        b.receive(a.code, item)
+        b.configure(["task", "answer"], [], [])
+        b.configure(["task", "answer"], [], ["alpha"], daily=2, repeats=1)
+        self.assertNotEqual(b.grant_epoch(), original)
+        self.assertFalse(link.permitted(item))
+        self.assertFalse(b.claim_task(item, epoch=original))
+        with self.assertRaises(ValueError):
+            await link.check_generation()
+        await asyncio.wait_for(link.worker(), 1)
+        self.assertEqual(link.model_error, "policy")
+        self.assertFalse(b.policy_state()["outbox"])
+        self.assertTrue(b.claim_task(item))
+        (repeated,) = a.send("task", "  x\u200b\n", to="beta")
+        copy = a.read(repeated["id"])
+        b.receive(a.code, copy)
+        self.assertFalse(b.claim_task(copy))
+        self.assertEqual(b.history()[0]["status"], "duplicate")
+        self.assertFalse(b.report_stop(copy, original))
 
     async def test_per_sender_budget_is_independent_and_persistent(self):
         a, b, c = self.a, self.b, self.c
@@ -1251,6 +1388,8 @@ class Team(unittest.IsolatedAsyncioTestCase):
 
     async def test_loopback(self):
         a, b, c = self.a, self.b, self.c
+        for p in (b, c):
+            p.configure(["task", "answer", "message"], [], ["alpha"])
         links = [Link(p, 1) for p in (a, b, c)]
         socks = [socket.socket(type=socket.SOCK_DGRAM) for _ in links]
         for s in socks:
@@ -1266,8 +1405,6 @@ class Team(unittest.IsolatedAsyncioTestCase):
             await l.start(listen=routes[l.p.code], routes=routes, presence=l.p is not c)
             self.addAsyncCleanup(l.close)
             jobs.append(asyncio.create_task(l.listen()))
-        for p in (b, c):
-            p.configure(["task", "answer", "message"], [], ["alpha"])
         try:
             await links[0].probe(b.code)
             self.assertEqual(links[0].contacts[b.code]["path"], "direct")

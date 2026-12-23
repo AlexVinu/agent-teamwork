@@ -82,6 +82,8 @@ def parse():
     run.add_argument("--presence", action="store_true")
     run.add_argument("--share-slot", action="store_true", help="Сообщать разрешённым отправителям о свободном месте вместе с --presence")
     run.add_argument("--auto", type=int, default=0)
+    run.add_argument("--report-stops", action="store_true", help="Сообщать отправителям об остановке автоответов. До 50 уведомлений о лимите или сбое за запуск, без подробностей")
+    run.add_argument("--grant-epoch", type=int, help=argparse.SUPPRESS)
     run.add_argument("--gemini-text", action="store_true", help="Разрешить Gemini CLI отвечать в Google на прямые текстовые задания")
     cfg = sub.add_parser("reference")
     cfg.add_argument("mode", choices=["commit", "pr", "off"])
@@ -318,7 +320,8 @@ async def execute(args):
                 "Нужен --internet или --listen с --route",
             )
             check(not args["share_slot"] or args["presence"], "Для --share-slot включите --presence")
-            await Link(p, args["auto"], share_slot=args["share_slot"], gemini_text=args["gemini_text"]).run(
+            await Link(p, args["auto"], share_slot=args["share_slot"], gemini_text=args["gemini_text"],
+                       report_stops=args["report_stops"],epoch=args["grant_epoch"]).run(
                 internet=args["internet"],
                 listen=args["listen"],
                 routes=routes,
