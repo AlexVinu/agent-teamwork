@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from . import permissions as rights
 from .files import check, safe_name
 from .language import tr
 from .privacy import safe_error
@@ -10,6 +11,7 @@ from .privacy import safe_error
 LIMITS = ("daily", "per_sender", "repeats")
 LABELS = {
     "types": "Типы сообщений",
+    "directions": "Разрешения по участникам",
     "peers": "Контакты",
     "auto": "Автоответы",
     "fallback": "Резервные исполнители",
@@ -39,6 +41,7 @@ def policy_form(state):
 
     return dict(
         types=list(policy["types"]),
+        directions=policy.get("directions"),
         peers=None if policy.get("peers") is None else names(policy["peers"]),
         auto=names(policy["auto"]),
         fallback=names(policy.get("fallback")),
@@ -56,6 +59,12 @@ def policy_form(state):
 
 def validate_form(state, fields):
     people = set(participants(state))
+    if fields.get("directions") is not None:
+        rights.validate(fields["directions"], participants(state).values())
+    else:
+        check(
+            "directions" not in state["policy"], tr("Укажите разрешения по участникам")
+        )
     peers = people if fields["peers"] is None else set(fields["peers"])
     needed = set(fields["auto"] + fields["accept_from"] + fields["fallback"])
     needed.update(name for _, name in fields["shares"])
@@ -97,6 +106,8 @@ def policy_diff(state, changed):
             continue
 
         def display(value, key=key):
+            if key == "directions":
+                return rights.summary(value, participants(state))
             if value is None:
                 return (
                     tr("все, включая будущих") if key == "peers" else tr("без лимита")
@@ -131,7 +142,7 @@ def available_files(state, recipients):
         or keys.intersection(state["isolated"])
     ):
         return []
-    if policy.get("peers") is not None and not keys <= set(policy["peers"]):
+    if any(not rights.available(state, key, "out", "file") for key in keys):
         return []
     paths = set(policy["files"])
     paths.update(
@@ -220,6 +231,90 @@ def review_requests(window, state, request):
     ).pack(side="right")
 
 
+def direction_editor(page, people, policy):
+    import tkinter as tk
+    from tkinter import ttk
+
+    previous = policy.get("directions")
+    enabled = tk.BooleanVar(page, value=previous is not None)
+    boxes = []
+    grants = {}
+    selected = tk.StringVar(page)
+
+    def toggle():
+        for box in boxes:
+            box.configure(state="normal" if enabled.get() else "disabled")
+
+    ttk.Checkbutton(
+        page,
+        text=tr("Ограничивать обмен по участникам и направлениям"),
+        variable=enabled,
+        command=toggle,
+        state="disabled" if previous is not None else "normal",
+    ).pack(anchor="w", pady=4)
+    ttk.Label(
+        page,
+        text=tr("Для новых участников обмен закрыт")
+        + ". "
+        + tr(
+            "Продолжают действовать общие ограничения, список файлов и права получателя."
+        ),
+        wraplength=560,
+    ).pack(anchor="w", pady=(0, 10))
+    selector = ttk.Combobox(
+        page, values=list(people), state="readonly", textvariable=selected
+    )
+    selector.pack(fill="x")
+    identity = ttk.Label(page)
+    identity.pack(anchor="w", pady=5)
+    grid = ttk.Frame(page)
+    grid.pack(fill="both", expand=True)
+    for col, label in enumerate(rights.SIDES.values(), start=1):
+        ttk.Label(grid, text=tr(label)).grid(column=col, row=0, padx=12, pady=4)
+    for i, label in enumerate(rights.ACTIONS.values(), start=1):
+        ttk.Label(grid, text=tr(label)).grid(column=0, row=i, sticky="w")
+        for col, _ in enumerate(rights.SIDES, start=1):
+            box = ttk.Checkbutton(grid)
+            box.grid(row=i, column=col, padx=14, pady=3)
+            boxes.append(box)
+    for key in people.values():
+        # Copy into Tk variables. Never mutate the snapshot used for consent.
+        values = rights.CODES if previous is None else previous.get(key, [])
+        grants[key] = {
+            code: tk.BooleanVar(page, value=code in values) for code in rights.CODES
+        }
+
+    def show(*_):
+        key = people.get(selected.get())
+        if key is None:
+            grid.pack_forget()
+            return
+        identity.configure(text=key)
+        for code, box in zip(
+            (f"{side}.{kind}" for kind in rights.ACTIONS for side in rights.SIDES),
+            boxes,
+            strict=True,
+        ):
+            box.configure(variable=grants[key][code])
+        toggle()
+
+    if people:
+        selector.current(0)
+    selector.bind("<<ComboboxSelected>>", show)
+    show()
+
+    def result():
+        if not enabled.get():
+            return None
+        return {
+            key: [code for code, flag in fields.items() if flag.get()]
+            for key, fields in grants.items()
+            if any(flag.get() for flag in fields.values())
+        }
+
+    return result
+
+
 def permissions(window, state, request):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
@@ -233,13 +328,17 @@ def permissions(window, state, request):
     people = participants(state)
     tabs = ttk.Notebook(dialog)
     tabs.pack(fill="both", expand=True, padx=14, pady=12)
-    contacts, files, budget = (ttk.Frame(tabs, padding=12) for _ in range(3))
+    contacts, files, budget, directions = (
+        ttk.Frame(tabs, padding=12) for _ in range(4)
+    )
     for page, title in (
         (contacts, tr("Обмен")),
+        (directions, tr("По участникам")),
         (files, tr("Файлы")),
         (budget, tr("Автоответы")),
     ):
         tabs.add(page, text=title)
+    read_directions = direction_editor(directions, people, policy)
     flags = {}
     bar = ttk.Frame(contacts)
     bar.pack(fill="x")
@@ -387,6 +486,7 @@ def permissions(window, state, request):
             fields["accept_from"] = []
         fields.update(
             types=[key for key, flag in flags.items() if flag.get()],
+            directions=read_directions(),
             files=[path for path, name in grants if name is None],
             shares=[(path, name) for path, name in grants if name is not None],
             accept=all_files.get(),
@@ -423,11 +523,9 @@ def compose(window, state, request, op, incoming=None):
     from tkinter.scrolledtext import ScrolledText
 
     people = participants(state)
-    allowed = state["policy"].get("peers")
+    kind = {"delegate": "task", "edit": "task", "answer": "answer"}.get(op, "message")
     people = {
-        n: k
-        for n, k in people.items()
-        if k not in state["isolated"] and (allowed is None or k in allowed)
+        n: k for n, k in people.items() if rights.available(state, k, "out", kind)
     }
     if not people or incoming and incoming["peer"] not in people:
         messagebox.showinfo(tr("Обмен"), tr("Нет доступных получателей"), parent=window)
@@ -648,12 +746,10 @@ def reassign(window, state, request, item):
     import tkinter as tk
     from tkinter import messagebox, ttk
 
-    allowed = state["policy"].get("peers")
     names = sorted(
         name
         for name, peer in participants(state).items()
-        if peer not in state["isolated"]
-        and (allowed is None or peer in allowed)
+        if rights.available(state, peer, "out", "task")
         and name != item["peer"]
         and state["team"][peer]["role"] != "observer"
     )

@@ -227,6 +227,44 @@ class Interactions(unittest.IsolatedAsyncioTestCase):
             self.identities["claude"] = "changed@localhost"
             self.assertNotIn("private-note", await self.denied("writer", "inbox"))
 
+    async def test_three_agents_with_directional_grants_and_revoked_history(self):
+        o, w, r = self.owner, self.writer, self.reader
+        o.configure(
+            KINDS,
+            [],
+            [],
+            directions={w.code: ["out.task", "in.answer"], r.code: ["out.message"]},
+        )
+        w.configure(KINDS, [], [], directions={o.code: ["in.task", "out.answer"]})
+        r.configure(KINDS, [], [], directions={o.code: ["in.message"]})
+        async with self.team():
+            (notice,) = await self.call("owner", "send", to="*", text="for reader")
+            self.assertEqual(notice["to"], "reader")
+            await self.deliver("owner", notice)
+            self.assertFalse(await self.call("writer", "inbox"))
+            await self.denied("owner", "send", to="writer", text="blocked message")
+            await self.denied(
+                "owner", "delegate", to="reader", area="qa", text="blocked task"
+            )
+            (job,) = await self.call(
+                "owner", "delegate", area="qa", text="private work"
+            )
+            self.assertEqual(job["to"], "writer")
+            await self.deliver("owner", job)
+            await self.denied(
+                "writer", "delegate", to="reader", area="qa", text="blocked forward"
+            )
+            await self.call("writer", "read", id=job["id"])
+            reply = await self.answer("writer", job, "limited response")
+            result = await self.call("owner", "wait", id=job["id"], seconds=0)
+            self.assertEqual(result["text"], "limited response")
+            o.configure(KINDS, [], [], directions={w.code: ["out.task"]})
+            await self.denied("owner", "read", id=reply["id"])
+            self.assertNotIn("limited response", str(await self.call("owner", "inbox")))
+            self.assertNotIn("private work", str(await self.call("reader", "inbox")))
+            self.assertFalse(consent.pending(w))
+            self.assertFalse(w.auto_usage()["used"])
+
     async def test_plain_message_never_grants_rights_or_starts_a_model(self):
         self.writer.configure(KINDS, [], ["owner"], daily=1)
         async with self.team():

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import iroh
 
-from . import account, maintenance, quarantine, reassignment, vault
+from . import account, maintenance, permissions, quarantine, reassignment, vault
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import check_database, private, status_io, worker_lock
@@ -361,6 +361,7 @@ class Project:
         daily=None,
         repeats=None,
         per_sender=None,
+        directions=None,
         expected=None,
     ):
         for value in (daily, repeats, per_sender):
@@ -400,6 +401,13 @@ class Project:
                 return list(dict.fromkeys(self.resolve(n) for n in names))
 
             before = self.policy
+            # A change made by an older UI or CLI must not erase local restrictions.
+            scoped = {}
+            if directions is not None or "directions" in before:
+                scoped["directions"] = permissions.validate(
+                    before["directions"] if directions is None else directions,
+                    set(self.team) - {self.code},
+                )
             for path in files:
                 # A missing or newly sensitive file must never prevent revocation.
                 if (path in before["files"] or path in restricted and
@@ -416,6 +424,7 @@ class Project:
             self.save(
                 "policy",
                 {
+                    **scoped,
                     "types": types,
                     "daily": daily,
                     "repeats": repeats,
@@ -467,6 +476,9 @@ class Project:
                                         [(key,) for key in imported["quarantine"]])
                     self.db.execute("INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'import')")
             quarantine.adopt(self, doc)
+            if "directions" in policy:
+                mask = permissions.validate(policy["directions"], (set(team) | set(prev.get("members", {}))) - {self.code})
+                policy["directions"] = {key: row for key, row in mask.items() if key in team}
             policy["fallback"] = [k for k in policy.get("fallback", []) if k in team]
             for path, recipients in policy.get("file_peers", {}).items():
                 policy["file_peers"][path] = [k for k in recipients if k in team]
@@ -560,14 +572,13 @@ class Project:
                 if key in team}
 
     def allowed(self, key):
-        peers = self.policy.get("peers")
         return (not self.paused() and not self.isolated(key) and not self.conflict(key)
-                and (peers is None or key in peers))
+                and permissions.any_exchange(self.policy, key))
 
     def authorize(self, sender, target, d):
         team = self.team
         check(
-            sender in team and target in team and sender != target,
+            sender in team and target in team and sender != target and self.code in (sender, target),
             "Неизвестный участник",
         )
         check(
@@ -595,10 +606,9 @@ class Project:
             },
             "Лишние поля",
         )
-        check(
-            self.allowed(target if sender == self.code else sender),
-            "Обмен с участником запрещён",
-        )
+        peer = target if sender == self.code else sender
+        side = "out" if sender == self.code else "in"
+        check(self.allowed(peer), "Обмен с участником запрещён")
         kind = d["kind"]
         if "outcome" in d:
             check(kind == "answer" and "file" not in d and isinstance(d["outcome"],str)
@@ -609,8 +619,8 @@ class Project:
         check("area" not in d or (kind == "task" and isinstance(d["area"], str)
                                    and LABEL.fullmatch(d["area"])), "Неверная область")
         check(
-            kind in self.policy["types"] and MSG_ID.fullmatch(d["id"]),
-            "Тип запрещён или неверный ID",
+            permissions.allowed(self.policy, peer, side, kind) and MSG_ID.fullmatch(d["id"]),
+            "Тип или направление запрещены либо неверный ID",
         )
         check(
             isinstance(d["text"], str)
@@ -623,7 +633,8 @@ class Project:
             source = d.get("source")
             check(kind == "task" and isinstance(source, str) and MSG_ID.fullmatch(source)
                   and source != d["id"] and isinstance(trail, list) and 1 <= len(trail) <= 2
-                  and all(isinstance(k, str) and k in team and self.allowed(k) for k in trail)
+                  and all(isinstance(k, str) and k in team and self.allowed(k)
+                          and permissions.allowed(self.policy, k, "in", "task") for k in trail)
                   and len({*trail, sender, target}) == len(trail) + 2,
                   "Недопустимая цепочка делегирования")
             if sender == self.code:
@@ -640,6 +651,9 @@ class Project:
                 else (sender, "out", "task")
             )
             check(row == expected, "Ответ адресован чужой задаче")
+            original = self.read(d["parent"])
+            check(original.get("kind") == "task", "Неверная исходная задача")
+            self.visible(original)
             if target == self.code:
                 state = self.db.execute(
                     "SELECT status FROM q WHERE id=?", (d["parent"],)
@@ -662,6 +676,7 @@ class Project:
                 "Неверное вложение",
             )
             safe_name(f["name"])
+            check(permissions.allowed(self.policy, peer, side, "file"), "Передача файла запрещена")
             check(
                 self.file_allowed(target, f["name"])
                 if sender == self.code
@@ -672,6 +687,8 @@ class Project:
 
     def file_allowed(self, peer, path):
         policy = self.policy
+        if not permissions.allowed(policy, peer, "out", "file"):
+            return False
         recipients = policy.get("file_peers", {}).get(path)
         return path in policy["files"] if recipients is None else peer in recipients
 
@@ -744,16 +761,16 @@ class Project:
         }
         return info
 
-    def choose(self, area, pool=None):
+    def choose(self, area, pool=None, *, file=None):
         check(not self.paused(), quarantine.PAUSED)
         team = self.team
-        peers = self.policy.get("peers")
-        permitted = None if peers is None else set(peers)
+        policy = self.policy
         candidates = [
             k
             for k in team
             if (pool is None or k in pool)
-            and (permitted is None or k in permitted)
+            and permissions.allowed(policy, k, "out", "task")
+            and (not file or self.file_allowed(k, file))
             and not self.isolated(k)
             and not self.conflict(k)
             and eligible(team, self.code, k, area)
@@ -814,12 +831,13 @@ class Project:
             targets = [self.read(parent)["sender"]]
         elif to == "*":
             check(kind == "message", "Групповая рассылка только для сообщений")
-            targets = [k for k in team if k != self.code and self.allowed(k)]
+            targets = [k for k in team if k != self.code and self.allowed(k)
+                       and permissions.allowed(self.policy, k, "out", "message")]
         elif not to and kind == "task":
             pool = self.policy.get("file_peers", {}).get(file) if file else None
             if trail:
                 pool = set(team).difference(trail)
-            targets = [self.choose(area, pool)]
+            targets = [self.choose(area, pool, file=file)]
         else:
             targets = [self.resolve(to)]
         check(targets, "Нет адресатов")
@@ -991,7 +1009,7 @@ class Project:
                         grants = self.policy.get("file_peers", {}).get(args.get("file"))
                         if grants is not None:
                             pool.intersection_update(grants)
-                        args["to"] = self.team[self.choose(args.get("area"), pool)]["name"]
+                        args["to"] = self.team[self.choose(args.get("area"), pool, file=args.get("file"))]["name"]
                     check(self.resolve(args["to"]) != author_key,
                           "Проверяющий должен отличаться от исполнителя")
                     # An automatic fallback must never turn review into self-review.
@@ -1275,7 +1293,7 @@ class Project:
             policy = self.policy
             if "trail" in item or "source" in item:
                 return False
-            if item["sender"] not in policy["auto"] or "answer" not in policy["types"]:
+            if not permissions.auto(policy, item["sender"]):
                 return False
             try:
                 self.authorize(item["sender"], self.code, item)
@@ -1326,8 +1344,8 @@ class Project:
         """Return one fixed outcome to the original sender, never a provider error."""
         with self.transaction():
             peer = item["sender"]
-            if (epoch != self.grant_epoch() or peer not in self.policy["auto"]
-                    or "answer" not in self.policy["types"] or "trail" in item):
+            if (epoch != self.grant_epoch() or not permissions.auto(self.policy, peer)
+                    or "trail" in item):
                 return False
             row = self.db.execute(
                 "SELECT status FROM q WHERE id=? AND side='in' AND kind='task' AND data=? "
@@ -1359,7 +1377,7 @@ class Project:
             self.db.execute("BEGIN IMMEDIATE")
             check(
                 (epoch is None or self.grant_epoch() == epoch)
-                and self.running_task(item) and item["sender"] in self.policy["auto"],
+                and self.running_task(item) and permissions.auto(self.policy, item["sender"]),
                 "Задание или разрешение изменилось",
             )
             self.visible(item)

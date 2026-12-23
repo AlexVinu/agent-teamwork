@@ -231,6 +231,66 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(jobs[1]["review_of"], 1)
         self.assertEqual(jobs[2]["after"], [1, 2])
 
+    def test_directional_permissions_preview_and_routing(self):
+        from codex_pair import controls, directory, planning
+
+        self.call("open", mode="owner", name="alice")
+        b = self.call("open", "work", mode="member")["public_id"]
+        c = self.call("open", "other", mode="member")["public_id"]
+        for key, name in ((b, "bob"), (c, "carol")):
+            self.call("invite", name=name, key=key, role="lead", manager=None, areas=[])
+        (self.root / "demo/note.txt").write_text("only for bob")
+        state = self.call(
+            "policy",
+            types=["message", "task", "answer"],
+            auto=["carol"],
+            files=["note.txt"],
+            daily=1,
+            accept=True,
+            peers=None,
+        )
+        before = controls.policy_form(state)
+        draft = dict(
+            before,
+            directions={
+                b: ["in.answer", "out.task", "out.file"],
+                c: ["in.task", "out.answer"],
+            },
+        )
+        summary = controls.policy_diff(state, draft)
+        for label in (
+            "Входящие",
+            "Исходящие",
+            "bob",
+            "carol",
+            b,
+            c,
+            "новых участников",
+        ):
+            self.assertIn(label, summary)
+        state = self.call("policy", **controls.validate_form(state, draft))
+        self.assertEqual(controls.policy_form(state), draft)
+        self.assertFalse(controls.policy_diff(state, draft))
+        self.assertEqual(planning.candidates(state, ""), {"bob": b})
+        self.assertEqual(controls.available_files(state, [b]), ["note.txt"])
+        self.assertEqual(controls.available_files(state, [c]), [])
+        self.assertIn("note.txt", directory.card(state, b))
+        card = directory.card(state, c)
+        self.assertNotIn("note.txt", card)
+        for label in (
+            "Входящие · Задания",
+            "Исходящие · Ответы",
+            "Автоответы в политике · да",
+            "запрещено для этого направления",
+        ):
+            self.assertIn(label, card)
+        with self.assertRaises(ValueError):
+            controls.validate_form(state, before)
+        self.call("policy", **before)
+        self.assertEqual(
+            self.call("status")["policy"]["directions"], draft["directions"]
+        )
+
     def test_native_policy_roundtrip_and_stale_consent(self):
         from codex_pair.controls import policy_diff, policy_form, validate_form
 
@@ -578,16 +638,22 @@ class PanelTests(unittest.TestCase):
         self.assertFalse(hasattr(dashboard,"server"))
         with patch.object(sys, "path", list(sys.path)):
             main = runpy.run_path(str(dashboard.ENTRY), run_name="test")["execute"]
-        for op in ("desktop", "ui"):
+
+        # Windows builds its asyncio wake-up socket pair using a loopback
+        # listener. Intercept binds only while the application is running.
+        async def open_window(op):
             with (
-                self.subTest(op=op),
                 patch("codex_pair.desktop.launch") as launch,
                 patch("webbrowser.open", side_effect=AssertionError("browser")),
                 patch("socket.socket.bind", side_effect=AssertionError("server")),
                 patch("codex_pair.agents.Agent.connect", side_effect=AssertionError("login")),
             ):
-                asyncio.run(main({"op":op,"project":self.root,"provider":"codex","agent_id":None,"local_settings":None}))
+                await main({"op":op,"project":self.root,"provider":"codex","agent_id":None,"local_settings":None})
                 launch.assert_called_once_with()
+
+        for op in ("desktop", "ui"):
+            with self.subTest(op=op):
+                asyncio.run(open_window(op))
 
 
 class DesktopTests(unittest.TestCase):

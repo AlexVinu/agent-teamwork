@@ -1,6 +1,8 @@
 """Read-only agent directory built from the current local panel snapshot."""
 
+from . import permissions
 from .language import tr
+from .membership import eligible
 
 
 def contact(state, key):
@@ -15,7 +17,7 @@ def contact(state, key):
         return tr("Конфликт состава")
     if peers is not None and key not in peers:
         return tr("Запрещён")
-    if not state["policy"]["types"]:
+    if not permissions.any_exchange(state["policy"], key):
         return tr("Нет обмена")
     worker = state.get("worker") or {}
     info = worker.get("contacts", {}).get(key, {})
@@ -43,6 +45,36 @@ def directory(state, query=""):
         index = " ".join((*labels, key)).casefold()
         if all(term in index for term in terms):
             yield key, (*labels, state["active_tasks"].get(key, 0))
+
+
+def action_view(state, key, side):
+    policy = state["policy"]
+    team = state["team"]
+    user = state["public_id"]
+    sender, target = (user, key) if side == "out" else (key, user)
+    accepted, reasons = [], []
+    for kind, title in permissions.ACTIONS.items():
+        if kind == "file":
+            continue
+        reason = None
+        if kind not in policy["types"]:
+            reason = tr("отключено для проекта")
+        elif not permissions.allowed(policy, key, side, kind):
+            reason = tr("запрещено для этого направления")
+        elif kind == "task" and not any(
+            eligible(team, sender, target, area)
+            for area in [None, *team[target]["areas"], *team[sender]["areas"]]
+        ):
+            reason = tr("ограничение роли или области")
+        elif kind == "answer" and not permissions.allowed(
+            policy, key, "in" if side == "out" else "out", "task"
+        ):
+            reason = tr("исходное задание запрещено")
+        if reason:
+            reasons.append(f"{tr(title)} · {reason}")
+        else:
+            accepted.append(kind)
+    return accepted, reasons
 
 
 def card(state, key):
@@ -93,22 +125,36 @@ def card(state, key):
     ):
         lines.append(tr("Обмен с этим участником остановлен."))
     else:
-        kinds = set(policy["types"])
+        allowed = {}
+        lines += ["", tr("Локальные разрешения выбранного профиля")]
+        for side, title in permissions.SIDES.items():
+            items, reasons = action_view(state, key, side)
+            allowed[side] = set(items)
+            names = [tr(permissions.ACTIONS[kind]) for kind in items]
+            lines += [tr(title) + " · " + (", ".join(names) or tr("нет")), *reasons]
+            if not permissions.allowed(policy, key, side, "file"):
+                lines.append(
+                    tr("Файлы") + " · " + tr("запрещено для этого направления")
+                )
         files = set(policy["files"])
         files.update(
             path for path, peers in policy.get("file_peers", {}).items() if key in peers
         )
-        accept = state["accept_files"] or key in (policy.get("accept_from") or [])
-        auto = key in policy["auto"] and {"task", "answer"} <= kinds
+        accept = (
+            allowed["in"]
+            and permissions.allowed(policy, key, "in", "file")
+            and (state["accept_files"] or key in (policy.get("accept_from") or []))
+        )
+        if not permissions.allowed(policy, key, "out", "file") or not allowed["out"]:
+            files.clear()
+        auto = permissions.auto(policy, key) and "task" in allowed["in"]
         lines.extend(
             [
                 "",
-                tr("Локальные разрешения выбранного профиля"),
-                tr("Типы обмена · ") + (", ".join(sorted(kinds)) or tr("нет")),
-                tr("Приём файлов · ") + (tr("да") if kinds and accept else tr("нет")),
+                tr("Приём файлов · ") + (tr("да") if accept else tr("нет")),
                 tr("Автоответы в политике · ") + (tr("да") if auto else tr("нет")),
                 tr("Файлы для отправки"),
-                *(sorted(files) if kinds and files else ["—"]),
+                *(sorted(files) if files else ["—"]),
                 "",
                 tr(
                     "Назначение задач зависит также от иерархии и области. Для автоответов нужен запущенный обработчик с доступным лимитом. Получатель проверяет свои права отдельно."

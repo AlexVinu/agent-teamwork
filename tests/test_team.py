@@ -1582,3 +1582,187 @@ class Team(unittest.IsolatedAsyncioTestCase):
             for t in jobs:
                 t.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
+
+    async def test_directional_text_worker_only_receives_jobs_and_replies(self):
+        a, b, c = self.a, self.b, self.c
+        kinds = ["message", "task", "answer"]
+        b.configure(
+            kinds,
+            [],
+            ["alpha"],
+            daily=2,
+            directions={a.code: ["in.task", "out.answer"]},
+        )
+        link = Link(b, 1, share_slot=True)
+        link.presence = True
+        self.assertTrue(link.offers_slot(a.code))
+        self.assertFalse(link.can_probe(c.code))
+        item = a.read(a.send("task", "do it", to="beta")[0]["id"])
+        b.receive(a.code, item)
+        self.assertTrue(link.permitted(item))
+        self.assertTrue(b.claim_task(item, epoch=link.epoch))
+        reply = b.auto_answer(item, "done", epoch=link.epoch)[0]["id"]
+        a.receive(b.code, json.loads(b.prepare_delivery(a.code, reply)))
+        self.assertEqual((await a.wait(item["id"], 0))["text"], "done")
+        for peer, kind, recipient in ((a, "message", "beta"), (c, "task", "beta")):
+            packet = peer.read(peer.send(kind, "ignored", to=recipient)[0]["id"])
+            with self.assertRaises(ValueError):
+                b.receive(peer.code, packet)
+        for kind, to in (
+            ("message", "alpha"),
+            ("message", "*"),
+            ("task", "alpha"),
+            ("task", None),
+        ):
+            with self.subTest(kind=kind, to=to), self.assertRaises(ValueError):
+                b.send(kind, "blocked", to=to)
+        self.assertNotIn("directions", json.dumps(b.doc))
+
+    async def test_directional_reply_denial_costs_nothing_and_revocation_interrupts(
+        self,
+    ):
+        a, b = self.a, self.b
+
+        def configure(row):
+            b.configure(
+                ["task", "answer"], [], ["alpha"], directions={a.code: row}, daily=5
+            )
+
+        configure(["in.task"])
+        link = Link(b, 2, share_slot=True, report_stops=True)
+        link.presence = True
+        task = a.read(a.send("task", "manual", to="beta")[0]["id"])
+        b.receive(a.code, task)
+        self.assertFalse(link.offers_slot(a.code))
+        self.assertFalse(link.permitted(task))
+        self.assertFalse(b.claim_task(task))
+        self.assertFalse(b.report_stop(task, b.grant_epoch()))
+        self.assertEqual(b.auto_usage()["used"], 0)
+        with self.assertRaises(ValueError):
+            b.send("answer", "denied", parent=task["id"])
+        configure(["in.task", "out.answer"])
+        self.assertFalse(link.permitted(task))
+        epoch = b.grant_epoch()
+        self.assertTrue(b.claim_task(task, epoch=epoch))
+        configure(["out.answer"])
+        self.assertFalse(b.running_task(task))
+        with self.assertRaises(ValueError):
+            b.auto_answer(task, "late", epoch=epoch)
+        with self.assertRaises(ValueError):
+            b.send("answer", "late", parent=task["id"])
+        self.assertTrue(b.preview(task, 20)["redacted"])
+        self.assertEqual(b.auto_usage()["used"], 1)
+        self.assertFalse(b.policy_state()["outbox"])
+
+    async def test_directional_files_routing_and_archived_results(self):
+        a, b, c = self.a, self.b, self.c
+        kinds = ["message", "task", "answer"]
+        (a.root / "sample.txt").write_text("only for gamma")
+        matrix = {
+            b.code: ["out.message", "out.task"],
+            c.code: ["out.task", "out.file", "in.answer"],
+        }
+        a.configure(kinds, ["sample.txt"], [], directions=matrix)
+        with patch("codex_pair.store.read_file", side_effect=AssertionError("opened")):
+            with self.assertRaises(ValueError):
+                a.send("task", "refused", to="beta", file="sample.txt")
+            with self.assertRaises(ValueError):
+                a.send("message", "refused", to="*", file="sample.txt")
+        self.assertEqual(
+            [x["to"] for x in a.send("message", "hello", to="*")], ["beta"]
+        )
+        sent = a.send("task", "read it", file="sample.txt")[0]
+        self.assertEqual(sent["to"], "gamma")
+        packet = a.read(sent["id"])
+        c.configure(kinds, [], [], True, directions={a.code: ["in.task", "out.answer"]})
+        with self.assertRaises(ValueError):
+            c.receive(a.code, packet)
+        c.configure(
+            kinds,
+            [],
+            [],
+            True,
+            directions={a.code: ["in.task", "in.file", "out.answer"]},
+        )
+        c.receive(a.code, packet)
+        reply = c.read(c.send("answer", "protected", parent=sent["id"])[0]["id"])
+        a.receive(c.code, reply)
+        self.assertEqual(a.visible(reply)["text"], "protected")
+        matrix[c.code].remove("out.file")
+        a.configure(kinds, ["sample.txt"], [], directions=matrix)
+        self.assertTrue(a.preview(reply, 20)["redacted"])
+        self.assertTrue(a.preview(packet, 20)["redacted"])
+        with self.assertRaises(ValueError):
+            a.receive(c.code, reply)
+
+    async def test_directional_no_relay_or_fallback_bypass(self):
+        a, b, c = self.a, self.b, self.c
+        kinds = ["message", "task", "answer"]
+        c.configure(
+            kinds, [], [], directions={a.code: ["in.message"], b.code: ["in.task"]}
+        )
+        original = a.read(a.send("task", "boss", to="beta")[0]["id"])
+        b.receive(a.code, original)
+        child = b.read(
+            b.send("task", "child", to="gamma", source=original["id"])[0]["id"]
+        )
+        with self.assertRaisesRegex(ValueError, "цепочка"):
+            c.receive(b.code, child)
+        a.configure(
+            kinds,
+            [],
+            [],
+            fallback=["gamma"],
+            directions={b.code: ["out.task"], c.code: ["out.message"]},
+        )
+        task = a.send("task", "first pick")[0]
+        self.assertEqual(task["to"], "beta")
+        self.assertEqual(a.reroute(b.code, {c.code}), 0)
+        with self.assertRaises(ValueError):
+            a.distribute(
+                [{"text": "part", "to": "beta"}, {"text": "review", "review_of": 1}]
+            )
+        a.configure(kinds, [], [], directions={c.code: ["out.message"]})
+        self.assertIsNone(a.prepare_delivery(b.code, task["id"]))
+        self.assertFalse(a.allowed(b.code))
+
+    async def test_directional_permissions_survive_reopen_and_never_follow_names(self):
+        from codex_pair.transfer import validate_grants
+
+        a, b, c, d = self.a, self.b, self.c, self.d
+        kinds = ["task", "answer", "message"]
+        mask = {b.code: ["out.task"], c.code: ["in.message"]}
+        a.configure(kinds, [], [], directions=mask)
+        a.configure(["message"], [], [])
+        self.assertFalse(a.allowed(b.code))
+        a.configure(kinds, [], [])
+        self.assertEqual(a.policy["directions"], mask)
+        before = a.policy_state()
+        for invalid in (
+            [],
+            {a.code: []},
+            {d.code: ["out.task"]},
+            {b.code: ["out.shell"]},
+            {b.code: "out.task"},
+            {b.code: ["out.task", "out.task"]},
+        ):
+            with self.assertRaises(ValueError):
+                a.configure(kinds, [], [], directions=invalid)
+            with self.assertRaises(ValueError):
+                validate_grants(
+                    dict(a.policy, directions=invalid), {b.code, c.code}, False
+                )
+            self.assertEqual(a.policy_state(), before)
+        a.edit(b.code, member("new-name"))
+        self.assertEqual(a.send("task", "ok")[0]["to"], "new-name")
+        a.edit(b.code, None)
+        a.edit(d.code, member("new-name"))
+        a.edit(b.code, member("beta"))
+        again = Project(a.root, a.state)
+        await again.verify()
+        self.addCleanup(again.db.close)
+        self.assertEqual(again.policy["directions"], {c.code: ["in.message"]})
+        self.assertFalse(again.allowed(b.code))
+        self.assertFalse(again.allowed(d.code))
+        with self.assertRaises(ValueError):
+            again.choose(None)

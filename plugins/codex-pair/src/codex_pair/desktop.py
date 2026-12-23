@@ -17,6 +17,7 @@ from . import (
     invites,
     language,
     maintenance,
+    permissions,
     planning,
     presets,
     reassignment,
@@ -806,7 +807,8 @@ def launch():
         senders = [
             state["team"][key]["name"]
             for key in state["policy"]["auto"]
-            if key in state["team"]
+            if permissions.available(state, key, "in", "task")
+            and permissions.auto(state["policy"], key)
         ]
         if senders:
             count = simpledialog.askinteger(
@@ -1292,7 +1294,7 @@ def launch():
         ):
             request("quarantine", key=key, enabled=enabled, revision=state["revision"])
 
-    def permissions():
+    def edit_permissions():
         if not busy and state and state["revision"]:
             dialogs.permissions(window, state, request)
 
@@ -1345,7 +1347,7 @@ def launch():
         button(actions, tr("QR / ссылка"), invitation),
         button(actions, tr("Файл…"), join),
         button(actions, tr("Вставить JSON"), paste_invite),
-        button(actions, tr("Права"), permissions),
+        button(actions, tr("Права"), edit_permissions),
     ]
     actions = ttk.Frame(roster)
     actions.pack(fill="x", pady=4)

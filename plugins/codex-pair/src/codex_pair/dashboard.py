@@ -171,6 +171,7 @@ class Panel:
                     daily=d.get("daily"),
                     repeats=d.get("repeats"),
                     per_sender=d.get("per_sender"),
+                    directions=d.get("directions"),
                     expected=d.get("expected"),
                 )
             elif op == "preview_reference":

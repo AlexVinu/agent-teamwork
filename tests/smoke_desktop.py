@@ -42,7 +42,7 @@ async def demo(self, request):
             },
             "gamma": {"name": "gamma", "areas": [], "manager": "alpha", "role": "worker"},
         },
-        "policy": {"types": ["message"], "auto": [], "files": []},
+        "policy": {"types": ["message", "task", "answer"], "auto": [], "files": []},
         "active_tasks": {},
         "isolated": [],
         "running": False,
@@ -177,6 +177,20 @@ def exercise(window):
                 buttons[action].invoke()
                 dialog = window.grab_current()
                 assert isinstance(dialog, tk.Toplevel) and dialog.title() == title
+                if action == "Права":
+                    tabs = next(w for w in widgets(dialog) if w.winfo_class() == "TNotebook")
+                    tabs.select(1)
+                    page = tabs.nametowidget(tabs.select())
+                    checks = [w for w in widgets(page) if w.winfo_class() == "TCheckbutton"]
+                    assert len(checks) == 9 and checks[1].instate(["disabled"])
+                    checks[0].invoke()
+                    checks[1].invoke()
+                    assert not checks[1].instate(["selected"])
+                    choose = next(w for w in widgets(page) if w.winfo_class() == "TCombobox")
+                    for i, enabled in ((1, True), (0, False)):
+                        choose.current(i)
+                        choose.event_generate("<<ComboboxSelected>>")
+                        assert checks[1].instate(["selected"]) == enabled
                 dialog.destroy()
             menu_button = next(w for w in widgets(window) if w.winfo_class() == "TMenubutton")
             menu = menu_button.nametowidget(menu_button.cget("menu"))

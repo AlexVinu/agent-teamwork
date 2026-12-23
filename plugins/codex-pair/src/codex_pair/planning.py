@@ -1,6 +1,6 @@
 """Edit task groups on the desktop. Final routing always runs inside Project."""
 
-from . import activity, consent, controls
+from . import activity, consent, controls, permissions
 from .files import check
 from .language import tr
 from .membership import LABEL, eligible
@@ -8,14 +8,11 @@ from .privacy import safe_error
 
 
 def candidates(state, area):
-    policy = state["policy"]
-    peers = policy.get("peers")
     team = state["team"]
     return {
         name: key
         for name, key in controls.participants(state).items()
-        if (peers is None or key in peers)
-        and key not in state["isolated"]
+        if permissions.available(state, key, "out", "task")
         and eligible(team, state["public_id"], key, area or None)
     }
 

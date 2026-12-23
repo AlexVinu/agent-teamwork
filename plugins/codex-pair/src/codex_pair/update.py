@@ -99,6 +99,7 @@ def verify(package, key, current):
             "src/codex_pair/desktop_export.py",
             "src/codex_pair/controls.py",
             "src/codex_pair/dashboard.py",
+            "src/codex_pair/permissions.py",
             "src/codex_pair/planning.py",
             "src/codex_pair/activity.py",
             "src/codex_pair/submission.py",

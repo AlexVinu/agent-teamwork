@@ -11,7 +11,7 @@ from pathlib import Path
 
 import iroh
 
-from . import vault
+from . import permissions, vault
 from .files import CODE, MSG_ID, check, read_file, safe_name
 from .membership import unwrap, validate, wrap
 from .native import worker_lock
@@ -138,6 +138,7 @@ def validate_grants(policy, keys, accept):
         and set(policy)
         <= {
             "types",
+            "directions",
             "daily",
             "repeats",
             "per_sender",
@@ -162,6 +163,8 @@ def validate_grants(policy, keys, accept):
             value is None or type(value) is int and 0 <= value <= 10000,
             "Неверный лимит",
         )
+    if "directions" in policy:
+        permissions.validate(policy["directions"], keys)
     peers = policy.get("peers")
     check(
         peers is None or isinstance(peers, list) and set(peers) <= keys,

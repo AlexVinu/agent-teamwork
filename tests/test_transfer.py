@@ -39,6 +39,7 @@ class Transfer(unittest.IsolatedAsyncioTestCase):
             daily=4,
             repeats=1,
             per_sender=2,
+            directions={self.peer: ["in.task", "out.answer", "out.file"]},
         )
         p.quarantine(self.blocked, True, p.doc["revision"])
         self.path = self.root / "encrypted.teamwork"
@@ -111,6 +112,9 @@ class Transfer(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(other.isolated(self.blocked))
         self.assertEqual(other.auto_usage()["used"], 1)
         self.assertEqual(other.policy["auto"], [self.peer])
+        self.assertEqual(other.policy["directions"], {self.peer: ["in.task", "out.answer", "out.file"]})
+        with self.assertRaises(ValueError):
+            other.send("message", "unapproved", to="agent")
         self.assertEqual(other.policy["accept_from"], [self.peer])
         self.assertTrue(other.file_allowed(self.peer, "notes.txt"))
         self.assertFalse(other.file_allowed(self.peer, "other.txt"))

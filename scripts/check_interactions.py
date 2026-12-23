@@ -45,10 +45,14 @@ GUARDS = {
     "authorization": (
         (
             "team.personal_file_grants",
+            "team.directional_text_worker_only_receives_jobs_and_replies",
+            "interactions.three_agents_with_directional_grants_and_revoked_history",
             "team.one_provider_submission_per_reserved_task_and_no_late_reuse",
         ),
         (
             "team.restricted_transfers_do_not_open_files",
+            "team.directional_reply_denial_costs_nothing_and_revocation_interrupts",
+            "team.directional_permissions_survive_reopen_and_never_follow_names",
             "team.last_check_at_cli_pipe_rejects_revocation_before_write",
             "inference.revocation_after_probe_prevents_http_submission",
             "git.revoked_answer_access_blocks_commit_and_later_review",
@@ -83,6 +87,7 @@ GUARDS = {
             "interactions.untrusted_attachment_and_answer_cannot_authorize_a_third_party",
             "interactions.untrusted_context_does_not_cross_projects_of_one_login",
             "team.bounded_subtasks_survive_restart_and_failed_batch",
+            "team.directional_no_relay_or_fallback_bypass",
         ),
     ),
     "consent": (

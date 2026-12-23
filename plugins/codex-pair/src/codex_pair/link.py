@@ -9,7 +9,15 @@ from contextlib import nullcontext
 
 import iroh
 
-from . import account, gemini, maintenance, quarantine, submission, synchronization
+from . import (
+    account,
+    gemini,
+    maintenance,
+    permissions,
+    quarantine,
+    submission,
+    synchronization,
+)
 from .agents import DESKTOP_CLIENTS
 from .files import MAX_WIRE, check
 from .inference import LowMemory
@@ -259,7 +267,7 @@ class Link:
                 or not self.can_probe(peer)):
             return False
         policy = self.p.policy
-        if peer not in policy["auto"] or not {"task","answer"} <= set(policy["types"]):
+        if not permissions.auto(policy, peer):
             return False
         usage = self.p.auto_usage()
         limit = policy.get("daily")
@@ -436,10 +444,7 @@ class Link:
             return False
         try:
             self.p.authorize(task["sender"], self.p.code, task)
-            return (
-                task["sender"] in self.p.policy["auto"]
-                and "answer" in self.p.policy["types"]
-            )
+            return permissions.auto(self.p.policy, task["sender"])
         except ValueError:
             return False
 

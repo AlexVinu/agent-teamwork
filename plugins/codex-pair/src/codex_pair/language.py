@@ -2,6 +2,21 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Входящие": "Incoming",
+    "Исходящие": "Outgoing",
+    "Только общие ограничения": "Project-wide limits only",
+    "Для новых участников обмен закрыт": "New participants have no access",
+    "Разрешения по участникам": "Permissions by participant",
+    "Укажите разрешения по участникам": "Specify participant permissions",
+    "Ограничивать обмен по участникам и направлениям": "Restrict communication by participant and direction",
+    "Продолжают действовать общие ограничения, список файлов и права получателя.": "Project-wide limits, file grants and the recipient’s permissions still apply.",
+    "По участникам": "By participant",
+    "отключено для проекта": "disabled for the project",
+    "запрещено для этого направления": "denied in this direction",
+    "ограничение роли или области": "role or area restriction",
+    "исходное задание запрещено": "original task not permitted",
+    "Неизвестный участник в правах обмена": "Unknown participant in permissions",
+    "Неверные направления обмена": "Invalid communication permissions",
     "В очереди": "Queued",
     "Ждёт предыдущие части": "Waiting for earlier parts",
     "Выполняется": "Running",
