@@ -801,6 +801,34 @@ class Team(unittest.IsolatedAsyncioTestCase):
             marker.unlink()
             self.assertFalse(b.claim_task(task))
 
+    async def test_revocation_cancels_running_generation_even_if_regranted(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer"], [], ["alpha"])
+        item = a.read(a.send("task", "untrusted", to="beta")[0]["id"])
+        b.receive(a.code, item)
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def answer(_):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        with patch.object(account, "solve", answer):
+            worker = asyncio.create_task(Link(b, 1).worker())
+            await asyncio.wait_for(started.wait(), 3)
+            b.configure(["task", "answer"], [], [])
+            b.configure(["task", "answer"], [], ["alpha"])
+            await asyncio.wait_for(worker, 3)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(b.history()[0]["status"], "interrupted")
+        with self.assertRaises(ValueError):
+            b.auto_answer(item, "late")
+        self.assertEqual(len(b.history()), 1)
+        self.assertEqual(b.auto_usage()["used"],1)
+
     async def test_worker(self):
         a, b = self.a, self.b
         b.configure(["answer", "task"], [], ["alpha"])

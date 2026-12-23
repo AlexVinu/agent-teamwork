@@ -11,6 +11,7 @@ import iroh
 
 from . import account, maintenance, synchronization
 from .files import MAX_WIRE, check
+from .inference import LowMemory
 from .native import status_io, worker_lock
 
 PING = b'{"kind":"presence"}'
@@ -52,6 +53,7 @@ class Link:
         self.mixed = False
         self.last = "waiting"
         self.error = None
+        self.model_error = None
         self.contacts = {}
         self.presence = False
         self.guard = asyncio.Lock()
@@ -215,7 +217,9 @@ class Link:
     def generation_slot(self):
         if not self.p.agent:
             return nullcontext()
-        folder = self.p.agent.home / "generation"
+        # Multiple loopback services may compete for the same device memory.
+        folder = (self.p.agent.base / "local-generation" if self.p.provider == "local"
+                  else self.p.agent.home / "generation")
         folder.mkdir(parents=True, mode=0o700, exist_ok=True)
         return worker_lock(folder)
 
@@ -382,6 +386,28 @@ class Link:
         except ValueError:
             return False
 
+    async def generate(self, item):
+        solve = self.p.agent.solve if self.p.agent else account.solve
+        check(self.permitted(item) and self.p.running_task(item), "Доступ изменился")
+        job = asyncio.create_task(solve(item))
+        next_login = time.monotonic() + 15
+        try:
+            while not job.done():
+                await asyncio.wait([job], timeout=0.2)
+                if maintenance.stopping():
+                    raise maintenance.StopRequested
+                if not self.p.running_task(item) or not self.permitted(item):
+                    self.p.change(item["id"], "running", "interrupted")
+                    raise ValueError("Разрешение отозвано")
+                if time.monotonic() >= next_login and not job.done():
+                    await self.verify()
+                    next_login = time.monotonic() + 15
+            return job.result()
+        finally:
+            if not job.done():
+                job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
     async def worker(self):
         while self.left:
             rows = self.p.db.execute(
@@ -395,7 +421,8 @@ class Link:
                 await asyncio.sleep(0.7)
                 continue
             await self.verify()
-            maintenance.ready()
+            if maintenance.stopping():
+                raise maintenance.StopRequested
             try:
                 slot = self.generation_slot()
             except (BlockingIOError, PermissionError):
@@ -406,11 +433,16 @@ class Link:
                     continue
                 self.left -= 1
                 try:
-                    solve = self.p.agent.solve if self.p.agent else account.solve
-                    answer = await solve(item)
+                    answer = await self.generate(item)
                     await self.verify()
+                    if maintenance.stopping():
+                        raise maintenance.StopRequested
                     check(self.permitted(item), "Доступ изменился")
-                    self.p.send("answer", answer, parent=item["id"])
+                    self.p.auto_answer(item, answer)
+                    self.model_error = None
+                except LowMemory:
+                    self.model_error = "memory"
+                    self.p.change(item["id"], "running", "memory")
                 except (
                     RuntimeError,
                     ValueError,
@@ -418,7 +450,8 @@ class Link:
                     TimeoutError,
                     sqlite3.IntegrityError,
                 ):
-                    self.p.change(item["id"], "running", "failed")
+                    if self.p.change(item["id"], "running", "failed"):
+                        self.model_error = "unavailable"
                 finally:
                     self.p.change(item["id"], "running", "interrupted")
 
@@ -464,6 +497,7 @@ class Link:
                         "last_path": self.last,
                         "remaining": self.left,
                         "retry": self.error,
+                        "model_error": self.model_error,
                         "reconnecting": self.reconnecting,
                         "presence": self.presence,
                         "contacts": {

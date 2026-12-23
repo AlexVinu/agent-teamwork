@@ -149,10 +149,21 @@ class LocalHub:
         self.loop = None
         self.tasks = {}
 
+    @staticmethod
+    def _run_loop(loop):
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_forever()
+        finally:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.run_until_complete(loop.shutdown_default_executor())
+            loop.close()
+            asyncio.set_event_loop(None)
+
     def start(self, agent, root, count, presence, mixed=False, share_slot=False):
         if self.loop is None:
             self.loop = asyncio.new_event_loop()
-            self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+            self.thread = threading.Thread(target=self._run_loop, args=(self.loop,), daemon=True)
             self.thread.start()
         return asyncio.run_coroutine_threadsafe(
             self._start(agent, root, count, presence, mixed, share_slot), self.loop
@@ -190,6 +201,4 @@ class LocalHub:
                 self.stop(key)
             self.loop.call_soon_threadsafe(self.loop.stop)
             self.thread.join()
-            self.loop.run_until_complete(self.loop.shutdown_default_executor())
-            self.loop.close()
             self.loop = None

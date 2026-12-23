@@ -370,6 +370,7 @@ class Project:
                 "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'policy')"
             )
             self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
+            self.db.execute("UPDATE q SET status='interrupted' WHERE side='in' AND status='running'")
             self.save("accept_files", bool(accept_files))
             self.save(
                 "policy",
@@ -444,6 +445,7 @@ class Project:
                         "UPDATE q SET status='revoked' WHERE peer=? AND status IN ('queued','waiting','received','running','delivered')",
                         (key,),
                     )
+            self.db.execute("UPDATE q SET status='interrupted' WHERE side='in' AND status='running'")
             if self.code == owner and not restored:
                 self.db.execute("DELETE FROM q WHERE kind='roster'")
                 check(
@@ -1177,6 +1179,25 @@ class Project:
                 "INSERT INTO attempts VALUES(?,?,?)", (item["id"], now, fingerprint)
             )
             return True
+
+    def running_task(self, item):
+        return bool(
+            self.db.execute(
+                "SELECT 1 FROM q WHERE id=? AND side='in' AND kind='task' AND status='running' AND data=?",
+                (item["id"], encode(item)),
+            ).fetchone()
+        )
+
+    def auto_answer(self, item, answer):
+        # The model's result and all grants must still refer to the same reserved task.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            check(
+                self.running_task(item) and item["sender"] in self.policy["auto"],
+                "Задание или разрешение изменилось",
+            )
+            self.visible(item)
+            return self.enqueue("answer", answer, parent=item["id"])
 
     def change(self, key, old, new):
         with self.db:

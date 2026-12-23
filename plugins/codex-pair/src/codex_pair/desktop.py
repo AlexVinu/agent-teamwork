@@ -28,6 +28,10 @@ def route_label(state):
         "direct": tr("напрямую"),
         "relay": tr("через ретранслятор"),
     }.get(worker.get("last_path"))
+    if worker.get("model_error") == "memory":
+        return mode + tr(" · проверьте доступную память")
+    if worker.get("model_error") == "unavailable":
+        return mode + tr(" · проверьте модель и разрешения")
     if worker.get("reconnecting"):
         return mode + tr(" · восстановление сети")
     return mode + ((tr(" · последний обмен ") + str(last)) if last else "")
@@ -448,13 +452,21 @@ def launch():
         dialog.title(tr("Модель на этом устройстве"))
         dialog.transient(window)
         dialog.grab_set()
-        ttk.Label(dialog, text=tr("Только 127.0.0.1 · без файлов и инструментов")).pack(
-            padx=16, pady=8
-        )
+        ttk.Label(
+            dialog,
+            text=tr("Профиль на этом устройстве · без файлов, инструментов и облака"),
+        ).pack(padx=16, pady=8)
         entries = {}
         for key, label, default in [
             ("model", tr("Модель из /v1/models"), ""),
+            ("host", tr("Адрес loopback"), "127.0.0.1"),
             ("port", tr("Порт"), "11434"),
+            (
+                "min_free_mib",
+                tr("Минимум доступной памяти в МиБ · 0 без проверки"),
+                "512",
+            ),
+            ("max_tokens", tr("Максимум токенов ответа"), "2048"),
             ("context", tr("Максимум байт на входе"), "16384"),
             ("timeout", tr("Время ответа в секундах"), "120"),
         ]:
@@ -467,7 +479,7 @@ def launch():
         def submit():
             try:
                 settings = {
-                    k: v.get() if k == "model" else int(v.get())
+                    k: v.get() if k in ("model", "host") else int(v.get())
                     for k, v in entries.items()
                 }
             except ValueError:

@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from codex_pair.agents import Agent
 from codex_pair.inference import Model
@@ -13,6 +14,7 @@ from fake_vault import use_test_vault
 class Inference(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         use_test_vault(self)
+        self.enterContext(patch("codex_pair.inference.available_mib", return_value=4096))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
@@ -54,6 +56,71 @@ class Inference(unittest.IsolatedAsyncioTestCase):
         finally:
             writer.close()
             await writer.wait_closed()
+
+    def test_available_memory_accounts_for_container_ceiling(self):
+        from codex_pair.resources import linux_free, mac_free
+
+        proc = self.base / "meminfo"
+        proc.write_text("MemAvailable: 8192 kB")
+        self.assertEqual(linux_free(proc, self.base), 8)
+        (self.base / "memory.max").write_text(str(6 * 1024**2))
+        (self.base / "memory.current").write_text(str(4 * 1024**2))
+        self.assertEqual(linux_free(proc, self.base), 2)
+        self.assertEqual(
+            mac_free("page size of 16384 bytes\nPages free: 32.\nPages inactive: 96."),
+            2,
+        )
+        self.assertIsNone(mac_free("unsupported"))
+
+    async def test_loopback_and_resource_controls(self):
+        from codex_pair.inference import LowMemory
+
+        model = Model(**self.settings, max_tokens=32, min_free_mib=1024)
+        self.assertTrue(Model("a", host="::1").identity.startswith("[::1]:"))
+        for host in (
+            "localhost",
+            "127.0.0.1:8000",
+            "0.0.0.0",
+            "203.0.113.12",
+            "::1%lo",
+            "::",
+            "user@[::1]",
+        ):
+            with self.assertRaises(ValueError):
+                Model("a", host=host)
+        for memory in (None, 128):
+            with (
+                patch("codex_pair.inference.available_mib", return_value=memory),
+                self.assertRaises(LowMemory),
+            ):
+                await model.solve({"text": "test"}, self.base)
+        self.assertFalse(self.posts)
+        with patch("codex_pair.inference.available_mib", return_value=1200):
+            await model.solve({"text": "test"}, self.base)
+        self.assertEqual(self.posts[0]["max_tokens"], 32)
+        with self.assertRaises(ValueError):
+            await Model("gone", model.port, min_free_mib=0).solve(
+                {"text": "no"}, self.base
+            )
+        self.assertEqual(len(self.posts), 1)
+        self.message = {"content": "sk-" + "a" * 40}
+        with self.assertRaisesRegex(ValueError, "секрет"):
+            await model.solve({"text": "test"}, self.base)
+
+    async def test_hub_closes_from_another_event_loop(self):
+        from codex_pair.local import LocalHub
+
+        agent = await Agent.connect("local", self.base, settings=self.settings)
+        project = Project(self.base, agent=agent)
+        await project.create("local")
+        self.addCleanup(project.db.close)
+        hub = LocalHub()
+        for _ in range(2):
+            hub.start(agent, str(self.base), 0, False)
+            loop = hub.loop
+            hub.close()
+            self.assertTrue(loop.is_closed())
+            self.assertFalse(hub.thread.is_alive())
 
     async def test_local_identity_and_response(self):
         agent = await Agent.connect("local", self.base, settings=self.settings)

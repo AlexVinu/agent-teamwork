@@ -2,6 +2,13 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    " · проверьте доступную память": " · check available memory",
+    " · проверьте модель и разрешения": " · check model and permissions",
+    "Текущая генерация будет прервана.": "Any active generation will be interrupted.",
+    "Профиль на этом устройстве · без файлов, инструментов и облака": "Device identity · no files, tools or cloud",
+    "Адрес loopback": "Loopback address",
+    "Минимум доступной памяти в МиБ · 0 без проверки": "Minimum available MiB · 0 skips the check",
+    "Максимум токенов ответа": "Maximum output tokens",
     "Конфликт состава": "Roster conflict",
     "Сверка состава": "Roster sync",
     "Согласовано": "Agreed",

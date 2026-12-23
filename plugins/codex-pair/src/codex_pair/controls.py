@@ -115,6 +115,7 @@ def policy_diff(state, changed):
             *[f"{name} · {key}" for name, key in participants(state).items()],
             tr("Ожидающие отправки будут отменены · ")
             + str(len(state["policy_state"]["outbox"])),
+            tr("Текущая генерация будет прервана."),
             tr("Ранее переданные копии файлов могут остаться у получателей."),
         ]
     )
