@@ -157,11 +157,11 @@ class CheckProject(Project):
             )
         return super().receive(peer, d, expected=expected)
 
-    def auto_answer(self, item, answer):
+    def auto_answer(self, item, answer, *, epoch=None):
         # Even unexpected output from a real provider never crosses the network.
         expected = dict(CASES)[item["text"]]
         result = "correct" if answer.strip() == expected else "incorrect"
-        return super().auto_answer(item, result)
+        return super().auto_answer(item, result, epoch=epoch)
 
     def assign(self, index):
         check(type(index) is int and 0 <= index < self.limit, "Лимит теста")

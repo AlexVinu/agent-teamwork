@@ -13,6 +13,7 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/device_check.py",
     "tests/test_device_check.py",
     "tests/codex_loopback.py",
+    "tests/headless_clients.py",
     "tests/provider_loopback.py",
     "tests/test_interactions.py",
     "tests/bench_delivery.py",

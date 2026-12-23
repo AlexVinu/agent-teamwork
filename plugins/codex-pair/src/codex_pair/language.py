@@ -2,6 +2,15 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Проверка автоответов…": "Checking automatic reply status…",
+    "Автоответы выключены": "Automatic replies are off",
+    "Модель отвечает": "Generating a reply",
+    "Лимит попыток исчерпан": "Attempt limit reached",
+    "Осталось попыток · {n}": "Attempts remaining · {n}",
+    "Уведомления о лимите включены": "Stop reports enabled",
+    "Автоответы отключены до нового запуска связи. Уже переданные ответы отозвать нельзя.": "Automatic replies will stay off until you reconnect. Replies already sent cannot be recalled.",
+    "Остановить автоответы": "Stop automatic replies",
+    "Teamwork сам запускает модель для прямых задач, включая ожидающие. Открытый чат не требуется. Обычные сообщения остаются без автоответа.": "Teamwork runs the model for direct tasks, including queued tasks, without an open chat. Ordinary messages never trigger automatic replies.",
     "Профиль чата привязан к устройству": "This chat profile is tied to this device",
     "Чаты…": "Chats…",
     "Чаты приложений": "Desktop chats",

@@ -213,6 +213,12 @@ class Project:
         CREATE TABLE IF NOT EXISTS roster_sync(
             peer TEXT PRIMARY KEY,revision INTEGER,digest TEXT,state TEXT
         );
+        CREATE TABLE IF NOT EXISTS auto_outbox(id TEXT PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS forget_completed_reply AFTER UPDATE OF status ON q
+        WHEN OLD.status='queued' AND NEW.status!='queued' AND OLD.kind='answer'
+        BEGIN
+            DELETE FROM auto_outbox WHERE id=OLD.id;
+        END;
         CREATE TABLE IF NOT EXISTS attempts(
             item TEXT PRIMARY KEY, ts INTEGER, fingerprint TEXT
         );
@@ -726,6 +732,10 @@ class Project:
         now = time.time()
         if not 0 <= now - info["timestamp"] < 15:
             return None
+        epoch = self.grant_epoch()
+        if info.get("auto") and info.get("auto_epoch") != epoch:
+            info.update(auto=False, generating=False, remaining=0, reports=0,
+                        model_error="stopped" if self.get("auto_stop") == epoch else "policy")
         team = self.team
         info["contacts"] = {
             k: v
@@ -1220,6 +1230,29 @@ class Project:
             (int(time.time()) - 86400,),
         )]
 
+    def stop_auto(self):
+        """End this launch across app processes, without stopping manual delivery."""
+        with self.transaction():
+            event = self.db.execute(
+                "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'auto_stop')"
+            )
+            self.save("execution_epoch", event.lastrowid)
+            self.save("auto_stop", event.lastrowid)
+            self.db.execute(
+                "UPDATE q SET status='interrupted' WHERE side='in' AND kind='task' AND "
+                "(status='running' OR (status='answered' AND id IN "
+                "(SELECT parent FROM q JOIN auto_outbox ON q.id=auto_outbox.id "
+                "WHERE side='out' AND status='queued')))"
+            )
+            # Completed deliveries cannot be recalled. Do not touch manual replies,
+            # even to tasks on which a previous automatic attempt failed. Free the
+            # unique response slot for a human. The packet keeps its original
+            # parent for history, and the receiving peer also enforces uniqueness.
+            self.db.execute(
+                "UPDATE q SET status='cancelled',parent=NULL WHERE side='out' AND kind='answer' "
+                "AND status='queued' AND id IN (SELECT id FROM auto_outbox)"
+            )
+
     def auto_usage(self):
         """Count attempts across restarts without exposing task content."""
         counts = dict(self.db.execute(
@@ -1309,6 +1342,7 @@ class Project:
             packet["outcome"] = reason
             self.authorize(self.code, target, packet)
             self.insert(target, "out", packet)
+            self.db.execute("INSERT INTO auto_outbox VALUES(?)", (packet["id"],))
             return True
 
     def running_task(self, item):
@@ -1319,16 +1353,19 @@ class Project:
             ).fetchone()
         )
 
-    def auto_answer(self, item, answer):
+    def auto_answer(self, item, answer, *, epoch=None):
         # The model's result and all grants must still refer to the same reserved task.
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             check(
-                self.running_task(item) and item["sender"] in self.policy["auto"],
+                (epoch is None or self.grant_epoch() == epoch)
+                and self.running_task(item) and item["sender"] in self.policy["auto"],
                 "Задание или разрешение изменилось",
             )
             self.visible(item)
-            return self.enqueue("answer", answer, parent=item["id"])
+            result = self.enqueue("answer", answer, parent=item["id"])
+            self.db.execute("INSERT INTO auto_outbox VALUES(?)", (result[0]["id"],))
+            return result
 
     def finish_delivery(self, peer, key, *, accepted):
         # A previous recipient may still be responding after a manual replacement.

@@ -940,6 +940,85 @@ class Team(unittest.IsolatedAsyncioTestCase):
             marker.unlink()
             self.assertFalse(b.claim_task(task))
 
+    async def test_stop_auto_interrupts_only_this_launch_from_another_process(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer", "message"], [], ["alpha"], daily=3)
+        p = Project(b.root, b.state)
+        await p.verify()
+        self.addCleanup(p.db.close)
+        link = Link(b, 1, report_stops=True, share_slot=True)
+        started, stopped = asyncio.Event(), asyncio.Event()
+
+        async def generate(_):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        item = a.read(a.send("task", "work", to="beta")[0]["id"])
+        b.receive(a.code, item)
+        with patch.object(account, "solve", generate):
+            job = asyncio.create_task(link.worker())
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                current = link.auto_status()
+                self.assertTrue(current["generating"])
+                self.assertEqual(current["remaining"], 0)
+                (b.state / "status.json").write_text(json.dumps(dict(current, timestamp=time.time())))
+                p.stop_auto()
+                # Health data can be two seconds behind, but the UI must show
+                # stop immediately and the old worker cannot finalize a result.
+                self.assertFalse(p.worker_status()["auto"])
+                with self.assertRaises(ValueError):
+                    b.auto_answer(item, "late", epoch=link.epoch)
+                await asyncio.wait_for(job, 4)
+            finally:
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+        self.assertTrue(stopped.is_set())
+        self.assertEqual(link.auto_status()["model_error"], "stopped")
+        self.assertFalse(link.offers_slot(a.code))
+        self.assertFalse(p.policy_state()["outbox"])
+        self.assertEqual(b.history()[0]["status"], "interrupted")
+        self.assertEqual(b.auto_usage()["used"], 1)
+        self.assertTrue(Link(b, 1).permitted(item))
+        self.assertEqual(b.policy["auto"], [a.code])
+        self.assertTrue(b.send("message", "manual", to="alpha"))
+
+    async def test_stop_auto_cancels_pending_replies_preserves_manual_and_delivered(self):
+        a, b = self.a, self.b
+        b.configure(["task", "answer"], [], ["alpha"], daily=3)
+        link = Link(b, 5, report_stops=True)
+
+        def task(text):
+            packet = a.read(a.send("task", text, to="beta")[0]["id"])
+            b.receive(a.code, packet)
+            return packet
+
+        done, pending, manual, over = [task(str(i)) for i in range(4)]
+        for item in (done, pending, manual):
+            self.assertTrue(b.claim_task(item, epoch=link.epoch))
+        sent = b.auto_answer(done, "finished", epoch=link.epoch)[0]["id"]
+        b.finish_delivery(a.code, sent, accepted=True)
+        cancelled = b.auto_answer(pending, "draft", epoch=link.epoch)[0]["id"]
+        b.change(manual["id"], "running", "failed")
+        keep = b.send("answer", "from human", parent=manual["id"])[0]["id"]
+        self.assertFalse(b.claim_task(over))
+        await link.report_stop(over)
+        report = b.policy_state()["outbox"][-1]
+        b.stop_auto()
+        b.stop_auto()
+        self.assertEqual(b.policy_state()["outbox"], [keep])
+        self.assertIsNone(b.prepare_delivery(a.code, cancelled))
+        self.assertIsNone(b.prepare_delivery(a.code, report))
+        self.assertTrue(b.prepare_delivery(a.code, keep))
+        self.assertEqual(dict(b.db.execute("SELECT id,status FROM q"))[sent], "delivered")
+        self.assertEqual(list(b.db.execute("SELECT * FROM auto_outbox")), [])
+        self.assertTrue(b.send("answer", "instead", parent=pending["id"]))
+        self.assertEqual(b.auto_usage()["used"], 3)
+        self.assertFalse(b.claim_task(task("over daily limit")))
+
     async def test_revocation_cancels_running_generation_even_if_regranted(self):
         a, b = self.a, self.b
         b.configure(["task", "answer"], [], ["alpha"])

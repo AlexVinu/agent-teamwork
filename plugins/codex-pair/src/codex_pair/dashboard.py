@@ -253,6 +253,8 @@ class Panel:
                 result = review.assemble(p, d["ids"])
             elif op == "release":
                 changes.release(p, d["id"], expected=d.get("expected"))
+            elif op == "stop_auto":
+                p.stop_auto()
             elif op == "start":
                 if "expected" in d:
                     check(d["expected"] == p.policy_state(), "Права или очередь изменились. Обновите проект")

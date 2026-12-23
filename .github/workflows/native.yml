@@ -128,6 +128,7 @@ jobs:
           runtime="$HOME/.local/share/codex-teamwork/venv/bin/python"
           if [ "$RUNNER_OS" = Windows ]; then runtime="$HOME/.local/share/codex-teamwork/venv/Scripts/python.exe"; fi
           "$runtime" -IB -X utf8 tests/check_clients.py codex
+          "$runtime" -IB -X utf8 tests/headless_clients.py codex
       - name: Register Claude Code and verify its plugin inventory
         if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
         run: |
@@ -140,6 +141,7 @@ jobs:
           claude plugin list --json | python -c "import json,sys; assert any(p['id']=='agent-teamwork@agent-teamwork' and p['enabled'] for p in json.load(sys.stdin))"
           "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/check_clients.py claude
           "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/provider_loopback.py claude
+          "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/headless_clients.py claude
       - name: Register Gemini CLI in the disposable runner home
         timeout-minutes: 4
         if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}

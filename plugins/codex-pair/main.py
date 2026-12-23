@@ -40,6 +40,7 @@ def parse():
     update = sub.add_parser("update", help="Проверить подписанный пакет")
     update.add_argument("package", type=Path)
     update.add_argument("--apply", action="store_true")
+    sub.add_parser("stop-auto", help="Остановить автоответы профиля и оставить связь включённой")
     sub.add_parser("stop-all", help="Остановить все панели и связь этой установки")
     sub.add_parser("update-window",help="Выбрать подписанный пакет в отдельном окне")
     sub.add_parser("ui")
@@ -241,7 +242,10 @@ async def execute(args):
             print("Проект отключён локально, архив сохранён")
             return
         await p.verify()
-        if op == "reference":
+        if op == "stop-auto":
+            p.stop_auto()
+            print("Автоответы отключены до нового запуска связи")
+        elif op == "reference":
             print(changes.configure(p, args["mode"], args["file"], args["repo"]))
         elif op == "audit":
             print(json.dumps(p.audit(args["limit"])))

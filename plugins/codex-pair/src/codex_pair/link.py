@@ -52,6 +52,8 @@ class Link:
         self.share_slot = share_slot
         self.p = project
         self.left = auto
+        self.auto = bool(auto)
+        self.generating = False
         self.endpoint = None
         self.reconnecting = False
         self.closing = False
@@ -475,7 +477,7 @@ class Link:
     async def worker(self):
         while self.left or self.reports:
             if self.epoch != self.p.grant_epoch():
-                self.model_error = "policy"
+                self.model_error = self.auto_stop_reason()
                 self.left = self.reports = 0
                 return
             rows = self.p.db.execute(
@@ -501,13 +503,14 @@ class Link:
                     await self.report_stop(item)
                     continue
                 self.left -= 1
+                self.generating = True
                 try:
                     answer = await self.generate(item)
                     await self.verify()
                     if maintenance.stopping():
                         raise maintenance.StopRequested
                     check(self.permitted(item), "Доступ изменился")
-                    self.p.auto_answer(item, answer)
+                    self.p.auto_answer(item, answer, epoch=self.epoch)
                     self.model_error = None
                 except LowMemory:
                     self.model_error = "memory"
@@ -524,6 +527,7 @@ class Link:
                         self.model_error = "unavailable"
                         await self.report_stop(item)
                 finally:
+                    self.generating = False
                     self.p.change(item["id"], "running", "interrupted")
 
     async def integrate(self):
@@ -557,6 +561,29 @@ class Link:
                     raise
             await asyncio.sleep(2)
 
+    def auto_stop_reason(self):
+        return (
+            "stopped" if self.p.get("auto_stop") == self.p.grant_epoch() else "policy"
+        )
+
+    def auto_status(self):
+        if self.auto and self.epoch != self.p.grant_epoch():
+            return {
+                "auto": False,
+                "remaining": 0,
+                "reports": 0,
+                "generating": False,
+                "model_error": self.auto_stop_reason(),
+            }
+        return {
+            "auto": self.auto,
+            "auto_epoch": self.epoch,
+            "remaining": self.left,
+            "reports": self.reports,
+            "generating": self.generating,
+            "model_error": self.model_error,
+        }
+
     async def health(self):
         path = self.p.state / "status.json"
         while True:
@@ -567,9 +594,8 @@ class Link:
                         "timestamp": time.time(),
                         "mode": "mixed" if self.mixed else self.network,
                         "last_path": self.last,
-                        "remaining": self.left,
+                        **self.auto_status(),
                         "retry": self.error,
-                        "model_error": self.model_error,
                         "reconnecting": self.reconnecting,
                         "presence": self.presence,
                         "contacts": {

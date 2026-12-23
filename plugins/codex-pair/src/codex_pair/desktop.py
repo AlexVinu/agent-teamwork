@@ -51,6 +51,26 @@ def route_label(state):
     return mode + ((tr(" · последний обмен ") + str(last)) if last else "")
 
 
+def auto_label(state):
+    """Show profile budget separately from any provider-side rate limit."""
+    worker = (state or {}).get("worker") or {}
+    if not worker and state and state.get("running"):
+        return tr("Проверка автоответов…")
+    if not worker.get("auto"):
+        return tr("Автоответы выключены")
+    left = worker["remaining"]
+    daily = state["policy"].get("daily")
+    if daily is not None:
+        left = min(left, max(0, daily - state["auto_usage"]["used"]))
+    title = tr("Модель отвечает") if worker.get("generating") else tr("Автоответы")
+    if not left and not worker.get("generating"):
+        title = tr("Лимит попыток исчерпан")
+    detail = tr("Осталось попыток · {n}").format(n=left)
+    if worker.get("reports"):
+        detail += " · " + tr("Уведомления о лимите включены")
+    return title + " · " + detail
+
+
 def messages(state, key):
     for item in state[key]:
         direction = "←" if item["side"] == "in" else "→"
@@ -205,9 +225,15 @@ def launch():
         nonlocal busy
         if op == "open":
             folders.set(state["project"] if state else "")
-        if busy and op == "stop_all":
+        if busy and op in ("stop_all", "stop", "stop_auto"):
             notice.set(tr("Остановка после текущей операции…"))
-            window.after(100, lambda: request("stop_all", exit_panel=exit_panel))
+            target = (agent, (state or {}).get("project"))
+
+            def retry_stop():
+                if op == "stop_all" or target == (agent, (state or {}).get("project")):
+                    request(op, exit_panel=exit_panel)
+
+            window.after(100, retry_stop)
             return
         if busy or (not state and op not in ("open", "connect", "stop_all")):
             return
@@ -334,6 +360,12 @@ def launch():
                 notice.set(tr("Проект · ") + state["project"])
             render()
             settings.update(previous, state)
+            if op == "stop_auto":
+                notice.set(
+                    tr(
+                        "Автоответы отключены до нового запуска связи. Уже переданные ответы отозвать нельзя."
+                    )
+                )
             if op == "open_chat":
                 tip = (
                     tr(
@@ -492,6 +524,14 @@ def launch():
         )
         totals = (state or {}).get("active_tasks", {})
         usage = (state or {}).get("auto_usage", {}).get("used", 0)
+        auto_summary.set(auto_label(state) if state else "")
+        worker = (state or {}).get("worker") or {}
+        stop_generation.configure(
+            state="normal"
+            if worker.get("auto")
+            or (running and not worker and state["policy"]["auto"])
+            else "disabled"
+        )
         stats.set(
             (
                 tr("В команде · ")
@@ -668,6 +708,13 @@ def launch():
         options, text=tr("Сообщать об остановке"), variable=report_stops
     ).pack(side="left")
 
+    auto_bar = row()
+    auto_summary = tk.StringVar()
+    stop_generation = button(
+        auto_bar, tr("Остановить автоответы"), lambda: request("stop_auto")
+    )
+    ttk.Label(auto_bar, textvariable=auto_summary).pack(side="left", padx=8)
+
     def start_network(kind):
         if not state or busy:
             return
@@ -719,6 +766,11 @@ def launch():
             ]
             if count:
                 summary.append(tr("Отправители") + " · " + ", ".join(senders))
+                summary.append(
+                    tr(
+                        "Teamwork сам запускает модель для прямых задач, включая ожидающие. Открытый чат не требуется. Обычные сообщения остаются без автоответа."
+                    )
+                )
                 if report:
                     summary.append(
                         tr(

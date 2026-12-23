@@ -73,6 +73,41 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"".join(response_events()))
 
 
+def fixture_args(argv, port):
+    assert argv == model_cli.codex_args()
+    args = argv[:-1]
+    args[args.index('model_provider="openai"')] = 'model_provider="fixture"'
+    args[args.index('cli_auth_credentials_store="keyring"')] = (
+        'cli_auth_credentials_store="ephemeral"'
+    )
+    args += [
+        "-c",
+        'model="gpt-5.4"',
+        "-c",
+        'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:'
+        + str(port)
+        + '/v1",wire_api="responses",requires_openai_auth=false,'
+        "supports_websockets=false,request_max_retries=0,stream_max_retries=0}",
+        "-",
+    ]
+    return args
+
+
+def validate(server, root, canary, prompt):
+    assert len(server.payloads) == 1
+    data = server.payloads[0]
+    text = json.dumps(data, ensure_ascii=False)
+    assert canary not in text and str(root) not in text
+    messages = [item for item in data["input"] if item.get("role") == "user"]
+    assert len(messages) == 1
+    assert [x.get("text") for x in messages[0]["content"]] == [prompt]
+    for tool in data.get("tools", []):
+        # Some builds list the noninteractive clarification UI unconditionally.
+        # The output parser rejects any attempt to actually use it.
+        assert tool.get("type") == "namespace" and tool.get("name") == "message_user"
+        assert [fn.get("name") for fn in tool["tools"]] == ["request_user_input"]
+
+
 async def run():
     with (
         tempfile.TemporaryDirectory() as folder,
@@ -100,21 +135,7 @@ async def run():
                     f"---\nname: fixture\ndescription: {canary}\n---\n{canary}\n"
                 )
                 # An entirely synthetic provider with no credential store or retries.
-                args = model_cli.codex_args()[:-1]
-                args[args.index('model_provider="openai"')] = 'model_provider="fixture"'
-                args[args.index('cli_auth_credentials_store="keyring"')] = (
-                    'cli_auth_credentials_store="ephemeral"'
-                )
-                args += [
-                    "-c",
-                    'model="gpt-5.4"',
-                    "-c",
-                    'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:'
-                    + str(server.server_port)
-                    + '/v1",wire_api="responses",requires_openai_auth=false,'
-                    "supports_websockets=false,request_max_retries=0,stream_max_retries=0}",
-                    "-",
-                ]
+                args = fixture_args(model_cli.codex_args(), server.server_port)
                 prompt = account.prompt_for({"text": "Reply with the word OK"})
                 async with cli_process.child(command, *args, cwd=tmp, env=env) as proc:
                     output = await cli_process.exchange(proc, prompt.encode())
@@ -122,20 +143,7 @@ async def run():
         finally:
             server.shutdown()
             server_thread.join()
-        assert len(server.payloads) == 1
-        data = server.payloads[0]
-        text = json.dumps(data, ensure_ascii=False)
-        assert canary not in text and str(root) not in text
-        messages = [item for item in data["input"] if item.get("role") == "user"]
-        assert len(messages) == 1
-        assert [x.get("text") for x in messages[0]["content"]] == [prompt]
-        for tool in data.get("tools", []):
-            # Some builds list the noninteractive clarification UI unconditionally.
-            # The output parser rejects any attempt to actually use it.
-            assert (
-                tool.get("type") == "namespace" and tool.get("name") == "message_user"
-            )
-            assert [fn.get("name") for fn in tool["tools"]] == ["request_user_input"]
+        validate(server, root, canary, prompt)
         print(
             "Codex local fixture passed, one user message, no global instructions, no account"
         )

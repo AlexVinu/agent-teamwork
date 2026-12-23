@@ -38,6 +38,23 @@ class PanelTests(unittest.TestCase):
         path.mkdir(exist_ok=True)
         return asyncio.run(self.panel.call(dict(op=op, root=str(path), **kwargs)))
 
+    def test_manual_stop_does_not_change_permissions(self):
+        from codex_pair.desktop import auto_label
+
+        before = self.call("open", mode="owner", name="demo")
+        after = self.call("stop_auto")
+        self.assertEqual(before["policy"], after["policy"])
+        self.assertGreater(after["policy_state"]["epoch"], before["policy_state"]["epoch"])
+        self.assertIn("выключены", auto_label(after))
+        after["worker"] = {"auto": True, "remaining": 10, "generating": True}
+        after["policy"]["daily"] = 4
+        after["auto_usage"]["used"] = 3
+        self.assertIn("отвечает", auto_label(after))
+        self.assertIn("· 1", auto_label(after))
+        after["worker"].update(generating=False, remaining=0, reports=2)
+        self.assertIn("исчерпан", auto_label(after))
+        self.assertIn("Уведомления", auto_label(after))
+
     def test_one_time_qr_invitation(self):
         from codex_pair.invites import qr_png
 
