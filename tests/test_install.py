@@ -74,7 +74,7 @@ class Install(unittest.TestCase):
             self.assertFalse(worker.is_alive())
             self.assertEqual(install.call_args.args[0], ["codex"])
             self.assertTrue(install.call_args.kwargs["create_shortcut"])
-            self.assertEqual(run.call_args.args[0][-1], "ui")
+            self.assertEqual(run.call_args.args[0][-1], "desktop")
 
     def test_discovery_without_path(self):
         from codex_pair.discovery import find_client
@@ -165,14 +165,77 @@ class Install(unittest.TestCase):
             for path, data in [(original, "new"), (installed, "old")]:
                 path.parent.mkdir(parents=True)
                 path.write_text(data)
-            with patch.dict(restore.__globals__, dict(root=root, base=base, python=installed)):
-                with patch("subprocess.run", side_effect=[None, OSError()]):
-                    with self.assertRaises(OSError):
-                        restore(Mock())
+            with patch.dict(restore.__globals__, {"root":root, "base":base, "python":installed}):
+                with patch("subprocess.run", side_effect=[None, OSError()]), self.assertRaises(OSError):
+                    restore(Mock())
                 self.assertEqual(installed.read_text(), "old")
                 with patch("subprocess.run"):
                     restore(Mock())
                 self.assertEqual(installed.read_text(), "new")
+
+    def test_install_transaction_restores_all_managed_files(self):
+        from codex_pair.native import install_transaction
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for runtime in ("runtime", "venv"):
+                old = base / runtime / "bin/python"
+                old.parent.mkdir(parents=True)
+                old.write_bytes(b"working")
+                entry = base / "market/plugins/codex-pair/main.py"
+                entry.parent.mkdir(parents=True, exist_ok=True)
+                entry.write_bytes(b"old")
+                data = base / "agents.sqlite"
+                data.write_bytes(b"data")
+                with self.assertRaises(RuntimeError), install_transaction(base, runtime == "runtime"):
+                    old.write_bytes(b"partial")
+                    entry.write_bytes(b"new")
+                    (base / "gemini").mkdir()
+                    data.write_bytes(b"updated outside installation")
+                    raise RuntimeError("registration failed")
+                self.assertEqual(old.read_bytes(), b"working")
+                self.assertEqual(entry.read_bytes(), b"old")
+                self.assertEqual(data.read_bytes(), b"updated outside installation")
+                self.assertFalse((base / "gemini").exists())
+                self.assertFalse((base / "pending-install").exists())
+
+    def test_recover_interrupted_full_install(self):
+        from codex_pair.native import recover
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            pending = base / "pending-install"
+            (pending / "pair").mkdir(parents=True)
+            (pending / "pair/old").write_bytes(b"before")
+            (pending / "pair/failed").write_bytes(b"after")
+            (pending / "gemini").mkdir()
+            (pending / "gemini/absent").touch()
+            (base / "gemini").mkdir()
+            (base / "agents").mkdir()
+            recover(base)
+            recover(base)
+            self.assertEqual((base / "pair").read_bytes(), b"before")
+            self.assertFalse((base / "gemini").exists())
+            self.assertTrue((base / "agents").exists())
+
+    def test_rebind_local_launchers(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)):
+            app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
+            manifest = app["plugin"] / ".mcp.json"
+            manifest.parent.mkdir(parents=True)
+            fields = {
+                "command": str(app["python"]),
+                "args": ["-IB", "-X", "utf8", str(app["plugin"] / "main.py"), "--provider", "codex", "mcp"],
+            }
+            manifest.write_text(json.dumps({"mcpServers": {"codex_pair": fields}}))
+            rebind = app["rebind_clients"]
+            new = app["base"] / "runtime/bin/python"
+            with patch.dict(rebind.__globals__, {"python": new}):
+                rebind([])
+                self.assertEqual(json.loads(manifest.read_bytes())["mcpServers"]["codex_pair"]["command"], str(new))
+                manifest.write_text(manifest.read_text().replace("main.py", "custom.py"))
+                with self.assertRaises(ValueError):
+                    rebind([])
 
     def test_clients(self):
         for system, arch in [

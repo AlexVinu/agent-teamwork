@@ -17,7 +17,7 @@ PLUGIN = BASE / "market/plugins/codex-pair"
 
 
 def stopping():
-    return (BASE / "maintenance" / "stop").exists()
+    return (BASE / "maintenance" / "stop").exists() or (BASE / "pending-install").exists()
 
 
 def ready():

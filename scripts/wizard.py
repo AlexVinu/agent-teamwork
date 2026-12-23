@@ -133,4 +133,4 @@ def launch(install, preflight, scan, python, entry, intel, bundled=False):
             if state["phase"] == "running":
                 deadline = time.monotonic() + 1800
     if state["phase"] == "opening":
-        subprocess.run([python, "-IB", "-X", "utf8", entry, "ui"], check=True)
+        subprocess.run([python, "-IB", "-X", "utf8", entry, "desktop"], check=True)

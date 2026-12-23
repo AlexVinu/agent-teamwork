@@ -1,7 +1,9 @@
 """OS-specific worker locking and filesystem checks."""
 
 import os
+import shutil
 import stat
+import tempfile
 import time
 from contextlib import contextmanager
 
@@ -78,10 +80,104 @@ def status_io(operation, *args, **kwargs):
             time.sleep(0.005 * (2**attempt))
 
 
+# Only the installer owns these paths. Never snapshot or roll back user state.
+INSTALL_ENTRIES = (
+    "market",
+    "gemini",
+    "pair",
+    "pair.cmd",
+    "Teamwork.command",
+    "Teamwork.cmd",
+    "recover.py",
+    "runtime",
+    "venv",
+)
+
+
+def _regular_entry(path):
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        raise ValueError("Недопустимая ссылка в установке")
+    if path.exists() and not (
+        path.is_dir() or path.is_file() and path.stat().st_nlink == 1
+    ):
+        raise ValueError("Необычный файл установки")
+
+
+def restore_install(base):
+    """Retryable rollback, including a crash between either pair of renames."""
+    pending = base / "pending-install"
+    _regular_entry(pending)
+    if not pending.exists():
+        return
+    for name in INSTALL_ENTRIES:
+        record = pending / name
+        _regular_entry(record)
+        if not record.is_dir():
+            continue
+        target = base / name
+        old, failed = record / "old", record / "failed"
+        for path in (old, failed, target):
+            _regular_entry(path)
+        # A previous invocation may already have restored this entry.
+        if old.exists() or (record / "absent").is_file():
+            if target.exists():
+                if failed.exists():
+                    raise ValueError("Установка изменилась во время восстановления")
+                target.rename(failed)
+            if old.exists():
+                old.rename(target)
+    done = base / (".restored-" + os.urandom(8).hex())
+    pending.rename(done)
+    shutil.rmtree(done, ignore_errors=True)
+
+
+@contextmanager
+def install_transaction(base, bundled):
+    """Install under the maintenance gate. Preserve the last working Python too."""
+    pending = base / "pending-install"
+    _regular_entry(pending)
+    if pending.exists():
+        raise ValueError("Восстановите предыдущую установку")
+    with tempfile.TemporaryDirectory(dir=base) as scratch:
+        from pathlib import Path
+
+        backup = Path(scratch) / "backup"
+        backup.mkdir()
+        for name in INSTALL_ENTRIES:
+            if name == ("venv" if bundled else "runtime"):
+                continue
+            target = base / name
+            _regular_entry(target)
+            record = backup / name
+            record.mkdir()
+            if target.is_dir():
+                if name in ("market", "gemini"):
+                    for path in target.rglob("*"):
+                        _regular_entry(path)
+                shutil.copytree(target, record / "old", symlinks=True)
+            elif target.exists():
+                shutil.copy2(target, record / "old")
+            else:
+                (record / "absent").touch()
+        backup.rename(pending)
+        try:
+            yield
+            # Preserve the original plugin outside the active Python path.
+            old_plugin = pending / "replaced-plugin"
+            if old_plugin.is_dir():
+                saved = base / ("previous-" + os.urandom(8).hex())
+                saved.mkdir(mode=0o700)
+                old_plugin.rename(saved / "codex-pair")
+            # A single rename commits the installation after all probes.
+            pending.rename(backup)
+        except BaseException:
+            restore_install(base)
+            raise
+
+
 def recover(base):
     """Stable launcher helper. Called under the installation gate, even without main.py."""
-    import tempfile
-
+    restore_install(base)
     marker = base / "maintenance/stop"
     pending = base / "pending-plugin"
     plugin = base / "market/plugins/codex-pair"

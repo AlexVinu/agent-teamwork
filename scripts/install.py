@@ -133,18 +133,27 @@ def shortcut():
         content = '@echo off\ncall "%USERPROFILE%\\.local\\share\\codex-teamwork\\Teamwork.cmd"\n'
     elif system == "Darwin":
         dest = home / "Applications/Agent Teamwork.command"
-        content = '#!/bin/sh\nexec "$HOME/.local/share/codex-teamwork/pair" ui\n'
+        content = '#!/bin/sh\nexec "$HOME/.local/share/codex-teamwork/pair" desktop\n'
     else:
         dest = home / ".local/share/applications/agent-teamwork.desktop"
         command = (base / "pair").as_posix()
         if not command.isprintable() or any(ch in command for ch in '\\"$`%'):
             raise ValueError("Недопустимый путь для ярлыка")
         content = (
-            "[Desktop Entry]\nType=Application\nName=Agent Teamwork\nTerminal=true\n"
-            f'Exec="{command}" ui\nIcon=utilities-terminal\nCategories=Development;\n'
+            "[Desktop Entry]\nType=Application\nName=Agent Teamwork\nTerminal=false\n"
+            f'Exec="{command}" desktop\nIcon=utilities-terminal\nCategories=Development;\n'
         )
     dest.parent.mkdir(parents=True, exist_ok=True)
-    # Leave existing entries, including unrelated user files, alone.
+    # Migrate only the exact old generated shortcut. Keep custom entries untouched.
+    legacy = content.replace('" desktop', '" ui').replace("Terminal=false", "Terminal=true")
+    if (dest.is_file() and not dest.is_symlink() and dest.stat().st_nlink == 1
+            and legacy != content and dest.read_text(encoding="utf-8") == legacy):
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            candidate = Path(tmp) / "new"
+            candidate.write_text(content, encoding="utf-8")
+            candidate.chmod(0o700)
+            candidate.replace(dest)
+        return dest
     try:
         with dest.open("x", encoding="utf-8") as output:
             output.write(content)
@@ -279,6 +288,8 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None,
         raise ValueError("Каталог установки не может быть ссылкой")
     folder = base / "maintenance"
     folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+        raise ValueError("Недопустимый каталог обслуживания")
     native = runpy.run_path(str(root / "plugins/codex-pair/src/codex_pair/native.py"))
     lock = native["worker_lock"]
     with lock(folder):
@@ -289,7 +300,43 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None,
                 except OSError as exc:
                     raise ValueError("Закройте панель и активные подключения") from exc
         native["recover"](base)
-        install_locked(paths, progress, create_shortcut, registered, tools, graphical)
+        if not bundled and (base / "runtime").exists():
+            raise ValueError("Для обновления встроенной среды используйте полный установщик")
+        if bundled and (base / "runtime").resolve() == (root / "runtime").resolve():
+            raise ValueError("Запустите установщик из распакованного комплекта")
+        progress("Проверка локальных подключений")
+        for pattern in ("projects/*", "agents/*/projects/*"):
+            for state in base.glob(pattern):
+                if (state / "team.sqlite").is_file():
+                    if not state.resolve().is_relative_to(base.resolve()) or state.is_symlink():
+                        raise ValueError("Недопустимый каталог профиля")
+                    try:
+                        lock(state).close()
+                    except OSError as exc:
+                        raise ValueError("Остановите активные подключения перед установкой") from exc
+        with native["install_transaction"](base, bundled):
+            install_locked(paths, progress, create_shortcut, registered, tools, graphical)
+
+
+def rebind_clients(selected):
+    """Keep earlier registrations valid when switching to the bundled Python."""
+    for name, manifest, server_name in (
+        ("codex", plugin / ".mcp.json", "codex_pair"),
+        ("claude", market / "plugins/claude/.mcp.json", "agent_teamwork"),
+        ("gemini", base / "gemini/gemini-extension.json", "agent_teamwork"),
+    ):
+        if name in selected or not manifest.is_file():
+            continue
+        data = json.loads(manifest.read_bytes())
+        server = data["mcpServers"][server_name]
+        previous = base / ("venv/Scripts/python.exe" if windows else "venv/bin/python")
+        if Path(server["command"]) not in (previous, python) or server["args"][-4:] != [
+            str(plugin / "main.py"), "--provider", name, "mcp",
+        ]:
+            raise ValueError("Проверьте параметры регистрации " + name)
+        if server["command"] != str(python):
+            server["command"] = str(python)
+            manifest.write_text(json.dumps(data), encoding="utf-8")
 
 
 def install_locked(paths, progress, create_shortcut, registered, tools, graphical):
@@ -298,6 +345,16 @@ def install_locked(paths, progress, create_shortcut, registered, tools, graphica
     else:
         install_packages(progress, tools)
     progress("Установка панели")
+    # Replace managed modules as a unit so obsolete Python files cannot shadow
+    # their replacements. Keep the existing per-client launcher configuration.
+    if plugin.is_dir():
+        previous = base / "pending-install/market/old/plugins/codex-pair"
+        if not previous.is_dir():
+            raise ValueError("Нет резервной копии панели")
+        plugin.rename(base / "pending-install/replaced-plugin")
+        if (previous / ".mcp.json").is_file():
+            plugin.mkdir(parents=True)
+            shutil.copy2(previous / ".mcp.json", plugin / ".mcp.json")
     shutil.copy2(root / "plugins/codex-pair/src/codex_pair/native.py", base / "recover.py")
     for path in [".agents/plugins", "plugins/codex-pair"]:
         shutil.copytree(
@@ -312,6 +369,13 @@ def install_locked(paths, progress, create_shortcut, registered, tools, graphica
         shutil.copy2(root / name, base / name)
         if not windows:
             (base / name).chmod(0o700)
+    rebind_clients(paths)
+    if python.is_file():
+        subprocess.run(
+            [python, "-IB", "-X", "utf8", plugin / "main.py", "--help"],
+            stdout=subprocess.DEVNULL, check=True, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     for target, cli in paths.items():
         progress("Регистрация " + target + ("" if graphical else ". Проверьте запросы в терминале"))
         register(target, cli, graphical)

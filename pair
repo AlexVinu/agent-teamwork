@@ -12,7 +12,7 @@ if [ "${1-}" = install ]; then
   fi
   exec sh "$(dirname "$0")/scripts/bootstrap.sh" "$@"
 fi
-if test -f "$BASE/maintenance/stop" && test -f "$BASE/recover.py"; then
+if { test -f "$BASE/maintenance/stop" || test -d "$BASE/pending-install"; } && test -f "$BASE/recover.py"; then
   runtime="$BASE/runtime/bin/python"
   if ! test -x "$runtime"; then runtime="$BASE/venv/bin/python"; fi
   "$runtime" -IB "$BASE/recover.py"

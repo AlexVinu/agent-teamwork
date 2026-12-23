@@ -1,3 +1,3 @@
 @echo off
-call "%~dp0pair.cmd" ui
+call "%~dp0pair.cmd" desktop
 if errorlevel 1 pause
