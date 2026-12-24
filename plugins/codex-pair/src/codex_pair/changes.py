@@ -79,6 +79,8 @@ def remote(p):
 
 
 def reference_plan(p, mode, files, repo=None):
+    from . import git_tasks
+
     check(own_resources(p.doc,p.code), "Только владелец")
     check(mode in ("off", "commit", "pr"), "Режим Git")
     cfg = {"mode": mode, "files": list(dict.fromkeys(files)) if mode != "off" else []}
@@ -101,11 +103,13 @@ def reference_plan(p, mode, files, repo=None):
         "next": cfg,
         "cancel": [key for key, in p.db.execute(
             "SELECT id FROM edits WHERE state='pending' ORDER BY rowid"
-        )],
+        )] + [task["id"] for task in git_tasks.active(p)],
     }
 
 
 def configure(p, mode, files, repo=None, *, confirmed=None):
+    from . import git_tasks
+
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
         plan = reference_plan(p, mode, files, repo)
@@ -113,11 +117,12 @@ def configure(p, mode, files, repo=None, *, confirmed=None):
             check(confirmed == plan, "Эталон или задания изменились. Проверьте заново")
         cfg = plan["next"]
         p.db.execute("UPDATE edits SET state='cancelled' WHERE state='pending'")
+        git_tasks.close_for_reference(p)
         p.save("git", cfg)
     return cfg
 
 
-def snapshot(p, cfg, name):
+def snapshot(p, cfg, name, *, read=git):
     check(
         name in cfg["files"]
         and (
@@ -129,21 +134,21 @@ def snapshot(p, cfg, name):
     check(current(p) == {k: cfg[k] for k in ("base", "branch")}, "Эталон устарел")
     check(re.fullmatch(r"[A-Za-z0-9_][a-zA-Z0-9_./-]*", name), "Неподдерживаемый путь")
     raw = read_file(p.root, name).encode()
-    entry = git(p, "ls-tree", "-z", cfg["base"], "--", name)
+    entry = read(p, "ls-tree", "-z", cfg["base"], "--", name)
     check(
         entry.startswith((b"100644 blob ", b"100755 blob "))
         and entry.endswith(b"\t" + name.encode() + b"\0"),
         "Нужен обычный файл из эталона",
     )
     check(
-        git(p, "show", cfg["base"] + ":" + name) == raw
-        and not git(p, "status", "--porcelain", "--", name),
+        read(p, "cat-file", "blob", cfg["base"] + ":" + name) == raw
+        and not read(p, "status", "--porcelain", "--", name),
         "Есть локальные изменения",
     )
     return raw, entry[:6].decode()
 
 
-def reservations(p):
+def single_reservations(p):
     """Expose active assignments only for editable paths in the current project."""
     if not own_resources(p.doc,p.code):
         return {}
@@ -159,6 +164,22 @@ def reservations(p):
         )
         if path in allowed
     }
+
+
+def reservations(p):
+    from . import git_tasks
+
+    if not own_resources(p.doc, p.code):
+        return {}
+    result = single_reservations(p)
+    allowed = set(p.get("git", {}).get("files", []))
+    for path, holder in git_tasks.reserved(p):
+        if path in allowed:
+            if path in result:
+                result[path].setdefault("also", []).append(holder)
+            else:
+                result[path] = holder
+    return result
 
 
 def assign(p, file, text, to=None, area=None):

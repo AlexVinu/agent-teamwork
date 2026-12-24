@@ -100,6 +100,46 @@ async def git_action(p, op, args):
     print(consent.display(result))
 
 
+def patch_view(plan):
+    return consent.display({k: v for k, v in plan.items() if k != "diff"}) + "\n" + plan["diff"]
+
+
+async def git_task(p, op, args):
+    from . import git_data, git_tasks
+
+    if op == "git-start":
+        plan = git_tasks.start(p, **args)
+        prompt = ("Открыть все файлы и общую историю Git в доверенной локальной копии?"
+                  if args["full_history"] else "Создать отдельный снимок указанных файлов?")
+        await approve(p, prompt, plan)
+        result = git_tasks.start(p, **args, confirmed=plan)
+    elif op == "git-tasks":
+        result = git_tasks.list_tasks(p, args["id"])
+    elif op == "git-cancel":
+        plan = git_tasks.cancel(p, args["id"])
+        await approve(p, "Снять резерв этой задачи? Копия и ветки сохранятся.", plan)
+        result = git_tasks.cancel(p, args["id"], confirmed=plan)
+    elif op == "git-patch":
+        params = args["id"], args["destination"]
+        plan = git_tasks.export(p, *params)
+        await approve(p, "Записать патч в этот локальный файл?", patch_view(plan))
+        result = git_tasks.export(p, *params, confirmed=plan)
+    else:
+        check(op in ("git-review", "git-finish"), "Неизвестная команда")
+
+        def loaded():
+            return git_data.read_patch(args["patch"]) if args["patch"] else None
+
+        if op == "git-review":
+            result = git_tasks.review(p, args["id"], patch=loaded())
+            print(consent.escaped(patch_view(result)))
+            return
+        plan = git_tasks.finish(p, args["id"], patch=loaded())
+        await approve(p, "Создать один коммит в локальной ветке задачи для ревью?", patch_view(plan))
+        result = git_tasks.finish(p, args["id"], patch=loaded(), confirmed=plan)
+    print(consent.display(result))
+
+
 def member_fields(p, args):
     current = p.team.get(args["key"])
     modern = governance.modern(p.doc)

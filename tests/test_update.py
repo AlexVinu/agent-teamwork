@@ -377,11 +377,17 @@ class Update(UpdateFixture, unittest.TestCase):
             self.assertEqual(original, update.check_clients(self.base))
 
         # A failed command must return its actual status before and after recovery.
-        for recover in (False, True):
+        for recover in ("clean", "stop", "launcher"):
             for arguments, expected in [(["status", "--invalid-command"], 2), (["--provider", "local", "status"], 1)]:
                 with self.subTest(recover=recover, expected=expected):
-                    if recover:
+                    if recover == "stop":
                         (self.base / "maintenance/stop").touch()
+                    if recover == "launcher":
+                        previous = pending / launcher.name / "old"
+                        previous.parent.mkdir(parents=True)
+                        shutil.copy2(launcher, previous)
+                        with launcher.open("ab") as stream:
+                            stream.write(b"\nexit 99\n")
                     result = subprocess.run(
                         [str(launcher), *arguments], env=dict(env, ERRORLEVEL="87"), cwd=self.home,
                         timeout=30, capture_output=True,
@@ -389,6 +395,8 @@ class Update(UpdateFixture, unittest.TestCase):
                     self.assertIn(b"--invalid-command" if expected == 2 else b"Agent Teamwork", result.stderr)
                     self.assertEqual(result.returncode, expected)
                     self.assertFalse((self.base / "maintenance/stop").exists())
+                    self.assertFalse(pending.exists())
+                    self.assertEqual(launcher.read_bytes(), original_launcher)
 
     def test_client_command_options_checked(self):
         for key in ("env", "args"):

@@ -117,6 +117,23 @@ def parse():
     checkout.add_argument("id")
     checkout.add_argument("destination", type=Path)
     sub.add_parser("rollback").add_argument("id")
+    start = sub.add_parser("git-start", help="Подготовить локальную копию задачи без отправки")
+    start.add_argument("to")
+    start.add_argument("destination", type=Path)
+    start.add_argument("--file", action="append", required=True, dest="files")
+    start.add_argument("--text", required=True)
+    start.add_argument("--full-history", action="store_true",
+                       help="Рабочая копия всего проекта с общей историей, только для владельца")
+    start.add_argument("--parallel", action="store_true", help="Разрешить показанные пересечения")
+    sub.add_parser("git-tasks", help="Состояние локальных задач Git").add_argument("id", nargs="?")
+    sub.add_parser("git-cancel", help="Освободить резерв задачи, сохранив работу").add_argument("id")
+    export = sub.add_parser("git-patch", help="Записать единый патч в новый локальный файл")
+    export.add_argument("id")
+    export.add_argument("destination", type=Path)
+    for action_name in ("git-review", "git-finish"):
+        command = sub.add_parser(action_name)
+        command.add_argument("id")
+        command.add_argument("--patch", type=Path, help="Проверить патч вместо локальных файлов")
     sub.add_parser("audit").add_argument("--limit", type=int, default=100)
     sub.add_parser("report", help="Показать локальную сводку очереди и связи без ключей и сообщений")
     sub.add_parser("requests")
@@ -276,6 +293,8 @@ async def execute(args):
             print("Автоответы отключены до нового запуска связи")
         elif op in ("reference", "worktree", "rollback", "assemble", "release"):
             return await terminal.git_action(p, op, args)
+        elif op.startswith("git-"):
+            return await terminal.git_task(p, op, args)
         elif op == "audit":
             print(json.dumps(p.audit(args["limit"])))
         elif op == "report":

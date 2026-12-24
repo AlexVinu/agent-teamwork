@@ -1,0 +1,237 @@
+"""Local Git primitives for selected text snapshots and reviewed task branches."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .account import child_env
+from .files import MAX_FILE, MAX_WIRE, check, posix_file, read_file, safe_name, windows_file
+from .privacy import secret_check
+
+OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+DIFF = (
+    "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+    "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/",
+    "--diff-algorithm=myers", "--no-indent-heuristic", "--unified=3",
+)
+MODES = ("100644", "100755")
+SNAPSHOT_TIME = 946684800
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def oid(raw):
+    value = raw.decode("ascii").strip()
+    check(OID.fullmatch(value), "Неверный идентификатор Git")
+    return value
+
+
+def run(root, *args, data=b"", index=None, date=None, codes=(0,), limit=MAX_WIRE,
+        local_fetch=False):
+    """No shell, network, hooks, user templates, signing programs or inherited Git variables."""
+    executable = shutil.which("git")
+    check(executable, "Установите Git для работы с кодом. Обмен текстом остаётся доступен.")
+    env = child_env()
+    env.pop("CODEX_HOME", None)
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1",
+        GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+        GIT_LITERAL_PATHSPECS="1", GIT_OPTIONAL_LOCKS="0", GIT_ALLOW_PROTOCOL="file" if local_fetch else "",
+        GIT_AUTHOR_NAME="Agent Teamwork", GIT_AUTHOR_EMAIL="teamwork@localhost",
+        GIT_COMMITTER_NAME="Agent Teamwork", GIT_COMMITTER_EMAIL="teamwork@localhost",
+        LC_ALL="C",
+    )
+    if date is not None:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"@{int(date)} +0000"
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
+    command = [
+        executable, "--no-pager", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+        "-c", "core.attributesFile=" + os.devnull, "-c", "core.autocrlf=false",
+        "-c", "submodule.recurse=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+        "-c", "commit.gpgSign=false", "-c", "protocol.allow=never", *args,
+    ]
+    with tempfile.TemporaryFile() as buffer:
+        try:
+            proc = subprocess.run(command, input=data, stdout=buffer, stderr=subprocess.DEVNULL,
+                                  cwd=root, env=env, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("Не удалось выполнить Git") from exc
+        check(proc.returncode in codes, "Ошибка Git · " + args[0])
+        check(os.fstat(buffer.fileno()).st_size <= limit, "Результат Git превышает лимит")
+        buffer.seek(0)
+        return buffer.read(), proc.returncode
+
+
+def git(root, *args, **kwargs):
+    return run(root, *args, **kwargs)[0]
+
+
+def check_repository(root):
+    """Require a local reference repository. Do not execute custom checkout or merge drivers."""
+    marker = root / ".git"
+    check(marker.is_dir() and not marker.is_symlink() and not getattr(marker, "is_junction", lambda: False)(),
+          "Выберите основной локальный репозиторий")
+    names = git(root, "config", "--local", "--no-includes", "--null", "--name-only", "--list")
+    forbidden = (b"include.", b"includeif.", b"filter.", b"merge.", b"diff.", b"submodule.",
+                 b"core.worktree", b"extensions.worktreeconfig", b"core.sparsecheckout",
+                 b"extensions.partialclone", b"core.alternaterefscommand")
+    check(not any(name.lower().startswith(forbidden) for name in names.split(b"\0")),
+          "Проверьте локальные фильтры, внешние программы и настройки репозитория")
+    for path in ("objects/info/alternates", "info/grafts", "shallow"):
+        check(not (marker / path).exists(), "Нужна полная самостоятельная история Git")
+
+
+def paths(values):
+    check(isinstance(values, list) and 1 <= len(values) <= 20, "Выберите от 1 до 20 файлов")
+    for name in values:
+        safe_name(name)
+        check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", name), "Неподдерживаемый путь Git")
+    check(len({name.casefold() for name in values}) == len(values), "Пути повторяются")
+    return sorted(values)
+
+
+def file_content(name, data, key, *, syntax=False):
+    """Text only. Parse supported formats without executing project code."""
+    check(len(data) <= MAX_FILE and b"\0" not in data, "Нужен текстовый файл до 64 КиБ")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("Нужен текст в UTF-8") from None
+    secret_check(name, key=key)
+    secret_check(text, key=key)
+    if syntax:
+        try:
+            if name.endswith(".py"):
+                compile(text, name, "exec", dont_inherit=True)
+            elif name.endswith(".json"):
+                json.loads(text)
+        except (SyntaxError, ValueError, RecursionError):
+            raise ValueError("Ошибка синтаксиса изменения") from None
+    return data
+
+
+def write_tree(root, files, parent=None):
+    """Build a tree without modifying the checkout or its index."""
+    with tempfile.TemporaryDirectory() as work:
+        index = Path(work) / "index"
+        if parent:
+            git(root, "read-tree", parent, index=index)
+        else:
+            git(root, "read-tree", "--empty", index=index)
+        entries = bytearray()
+        for name in sorted(files):
+            mode, raw = files[name]
+            check(mode in MODES, "Неверный режим файла")
+            blob = oid(git(root, "hash-object", "-w", "--stdin", data=raw))
+            entries.extend(f"{mode} {blob}\t{name}\0".encode())
+        git(root, "update-index", "-z", "--index-info", data=entries, index=index)
+        if parent:
+            git(root, "diff", "--cached", "--check", "--no-ext-diff", "--no-textconv", parent, index=index)
+        return oid(git(root, "write-tree", index=index))
+
+
+def seed(root, files, *, checkout=False):
+    """Start an independent history with no original parents, authors, paths or remotes."""
+    paths(list(files))
+    check(not any(Path(root).iterdir()), "Нужен пустой каталог снимка")
+    git(root, "init", "-q", "--template=", "--object-format=sha1", "-b", "snapshot")
+    tree = write_tree(root, files)
+    commit = oid(git(root, "commit-tree", tree, "-m", "Approved snapshot", date=SNAPSHOT_TIME))
+    git(root, "update-ref", "refs/heads/snapshot", commit, "")
+    git(root, "read-tree", commit)
+    if checkout:
+        git(root, "checkout-index", "--all")
+    return commit
+
+
+def copy_files(folder, original, *, trusted, key):
+    """Read selected files only. A worker-controlled .git is never consulted."""
+    if not trusted:
+        permitted = {str(parent.as_posix()) for name in original for parent in Path(name).parents}
+        for current, dirs, names in os.walk(folder, onerror=_unreadable):
+            here = Path(current)
+            if here == folder and ".git" in dirs:
+                dirs.remove(".git")
+            for part in dirs:
+                path = here / part
+                check(not path.is_symlink() and not getattr(path, "is_junction", lambda: False)()
+                      and path.relative_to(folder).as_posix() in permitted, "Лишний каталог в снимке")
+            for name in names:
+                check((here / name).relative_to(folder).as_posix() in original,
+                      "Лишний файл в снимке")
+    result = {}
+    for name, (mode, _) in original.items():
+        raw = read_file(folder, name).encode()
+        if os.name != "nt":
+            executable = bool((folder / name).stat().st_mode & 0o100)
+            check(executable == (mode == "100755"), "Изменение режима файла запрещено")
+        result[name] = (mode, file_content(name, raw, key))
+    return result
+
+
+def _unreadable(_error):
+    raise ValueError("Не удалось проверить рабочую копию")
+
+
+def patch_for(original, result, key):
+    check(result.keys() == original.keys(), "Изменился список файлов")
+    with tempfile.TemporaryDirectory() as work:
+        base = seed(work, original)
+        tree = write_tree(work, result, base)
+        patch = git(work, *DIFF, base, tree)
+    validate_patch(patch, key)
+    return patch
+
+
+def validate_patch(patch, key):
+    check(isinstance(patch, bytes) and patch.startswith(b"diff --git ")
+          and len(patch) <= MAX_WIRE and b"\0" not in patch
+          and b"\nGIT binary patch\n" not in patch, "Нужен непустой текстовый патч Git до 512 КиБ")
+    secret_check(patch.decode("utf-8"), key=key)
+
+
+def read_patch(path):
+    path = Path(path).expanduser()
+    opener = windows_file if os.name == "nt" else posix_file
+    with opener(path.parent.resolve(strict=True), [safe_name(path.name)]) as fd:
+        info = os.fstat(fd)
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_WIRE,
+              "Нужен обычный файл патча до 512 КиБ")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            patch = stream.read(MAX_WIRE + 1)
+        check(len(patch) == info.st_size, "Размер патча изменился")
+        return patch
+
+
+def apply_patch(original, patch, key):
+    """Give git apply an isolated index containing only the approved snapshot."""
+    validate_patch(patch, key)
+    with tempfile.TemporaryDirectory() as work:
+        base = seed(work, original)
+        git(work, "apply", "--cached", "--check", "--whitespace=nowarn", "-", data=patch)
+        git(work, "apply", "--cached", "--whitespace=nowarn", "-", data=patch)
+        tree = oid(git(work, "write-tree"))
+        names = git(work, "diff", "--no-renames", "--name-only", "-z", base, tree)
+        changed = [path.decode("utf-8") for path in names.split(b"\0") if path]
+        check(changed and set(changed) <= original.keys(), "Патч затрагивает посторонние пути")
+        # Reject ignored hunks, renames, appended metadata and noncanonical input.
+        check(git(work, *DIFF, base, tree) == patch, "Проверьте точный патч от исходного снимка")
+        git(work, "diff", "--check", base, tree)
+        result = {}
+        for name in changed:
+            mode = original[name][0]
+            entry = git(work, "ls-tree", "-z", tree, "--", name)
+            check(entry.startswith((mode + " blob ").encode()) and entry.endswith(b"\t" + name.encode() + b"\0"),
+                  "Удаление или смена режима запрещены")
+            data = git(work, "cat-file", "blob", tree + ":" + name, limit=MAX_FILE)
+            result[name] = (mode, file_content(name, data, key, syntax=True))
+        return result

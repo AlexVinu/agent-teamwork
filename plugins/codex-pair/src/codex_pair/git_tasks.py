@@ -1,0 +1,333 @@
+"""Human-controlled local task copies. The project's current branch is never checked out here."""
+
+import json
+import secrets
+import time
+from pathlib import Path
+
+from . import changes, git_data as data, governance, maintenance, permissions
+from .files import MSG_ID, check, safe_name
+from .membership import eligible, private_file
+from .privacy import secret_check
+
+PREFIX = "git-task/"
+ACTIVE = ("opening", "working", "review")
+STALE = "Изменились права, состав или эталон. Согласуйте новую задачу"
+OWNER = "Действие доступно владельцу локального эталона"
+
+
+def owner(p):
+    maintenance.ready()
+    check(governance.own_resources(p.doc, p.code), OWNER)
+
+
+def record(p, key):
+    check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID задачи Git")
+    task = p.get(PREFIX + key)
+    check(task and task["id"] == key and task["profile"] == p.code
+          and task["project"] == str(p.root), "Нет локальной задачи Git")
+    return task
+
+
+def save(p, task):
+    check(p.db.in_transaction, "Задача Git требует транзакции")
+    p.save(PREFIX + task["id"], task)
+
+
+def records(p):
+    for (raw,) in p.db.execute("SELECT v FROM state WHERE k GLOB 'git-task/*' ORDER BY rowid DESC"):
+        task = json.loads(raw)
+        if task["profile"] == p.code and task["project"] == str(p.root):
+            yield task
+
+
+def active(p):
+    return [task for task in records(p) if task["state"] in ACTIVE]
+
+
+def list_tasks(p, key=None):
+    owner(p)
+    with p.transaction():
+        if key is not None:
+            return record(p, key)
+        return list(records(p))[:100]
+
+
+def reserved(p):
+    for task in active(p):
+        for name in task["files"]:
+            yield name, {"id": task["id"], "agent": task["agent"], "state": task["state"]}
+
+
+def close_for_reference(p):
+    for task in active(p):
+        save(p, dict(task, state="closed"))
+
+
+def rights(p, peer, names):
+    """Check all paths and both directions before reading the first file."""
+    owner(p)
+    team = p.team
+    check(peer in team and peer != p.code and p.allowed(peer) and p.confirmed(peer),
+          "Проверьте участника, карантин и синхронизацию")
+    check(eligible(team, p.code, peer, None)
+          and permissions.allowed(p.policy, peer, "out", "task")
+          and permissions.allowed(p.policy, peer, "in", "answer"),
+          "Нужны права на задание и ответ")
+    cfg = p.get("git", {})
+    check(cfg.get("mode") in ("commit", "pr"), "Сначала настройте эталон Git")
+    check(all(name in cfg["files"] and p.file_allowed(peer, name) for name in names),
+          "Нет разрешения на все файлы для этого исполнителя")
+    return cfg
+
+
+def originals(p, cfg, names):
+    data.check_repository(p.root)
+
+    def read(project, *args):
+        return data.git(project.root, *args)
+
+    files = {}
+    for name in names:
+        raw, mode = changes.snapshot(p, cfg, name, read=read)
+        files[name] = (mode, data.file_content(name, raw, p.key))
+    return files
+
+
+def fingerprints(files):
+    return {name: {"mode": mode, "bytes": len(raw), "sha256": data.digest(raw)}
+            for name, (mode, raw) in files.items()}
+
+
+def basis(p, task):
+    names = data.paths(task["files"])
+    cfg = rights(p, task["peer"], names)
+    check(task["revision"] == p.doc["revision"] and task["epoch"] == p.grant_epoch()
+          and cfg.get("branch") == task["source"] and cfg.get("base") == task["base"], STALE)
+    return cfg
+
+
+def inputs(p, task):
+    files = originals(p, basis(p, task), task["files"])
+    check(fingerprints(files) == task["original"], STALE)
+    return files
+
+
+def directory(p, path):
+    raw = Path(path).expanduser()
+    check(raw.name and not raw.is_symlink() and not raw.exists(), "Нужен новый каталог")
+    target = raw.parent.resolve(strict=True) / raw.name
+    check(target.parent.is_dir() and not target.is_relative_to(p.root)
+          and not target.is_relative_to(p.state.resolve())
+          and ".git" not in {part.casefold() for part in target.parts},
+          "Выберите папку вне проекта, профиля и служебных папок Git")
+    for item in active(p):
+        check(not target.is_relative_to(item["directory"]), "Папка внутри другой задачи")
+    return target
+
+
+def _start(p, to, destination, files, text, full_history, parallel, key):
+    names = data.paths(files)
+    check(isinstance(to, str) and type(full_history) is bool and type(parallel) is bool,
+          "Проверьте параметры задачи")
+    check(isinstance(text, str) and text.strip() and len(text) <= 16000, "Введите текст задания")
+    secret_check(text, key=p.key)
+    peer = p.resolve(to)
+    cfg = rights(p, peer, names)
+    target = directory(p, destination)
+    overlaps = {name: [] for name in names}
+    for path, holder in changes.single_reservations(p).items():
+        if path in overlaps:
+            overlaps[path].append(holder)
+    for path, holder in reserved(p):
+        if path in overlaps:
+            overlaps[path].append(holder)
+    overlaps = {name: holders for name, holders in overlaps.items() if holders}
+    check(not overlaps or parallel,
+          "Файлы уже заняты. Проверьте git-tasks и используйте --parallel для совместного ревью")
+    original = originals(p, cfg, names)
+    check(isinstance(key, str) and MSG_ID.fullmatch(key) and not p.get(PREFIX + key),
+          "Задача уже существует")
+    plan = {
+        "id": key, "project": str(p.root), "profile": p.code, "revision": p.doc["revision"],
+        "epoch": p.grant_epoch(), "agent": to, "peer": peer, "text": text,
+        "directory": str(target), "files": names, "original": fingerprints(original),
+        "source": cfg["branch"], "base": cfg["base"], "branch": "teamwork/" + key,
+        "scope": "worktree" if full_history else "snapshot",
+        "parallel": parallel, "overlap": overlaps,
+    }
+    return plan, original
+
+
+def start(p, to, destination, files, text, *, full_history=False, parallel=False, confirmed=None):
+    """Reserve durably before creating files. An interrupted copy is never discarded."""
+    with p.transaction():
+        check(confirmed is None or isinstance(confirmed, dict), "Проверьте параметры задачи")
+        key = secrets.token_hex(16) if confirmed is None else confirmed.get("id")
+        plan, _ = _start(p, to, destination, files, text, full_history, parallel, key)
+        if confirmed is None:
+            return plan
+        check(plan == confirmed, "Изменились параметры задачи. Проверьте заново")
+        save(p, dict(plan, state="opening", created=int(time.time())))
+    with p.transaction():
+        task = record(p, key)
+        check(task["state"] == "opening", "Задача уже остановлена")
+        original = inputs(p, task)
+        target = Path(task["directory"])
+        check(target.resolve() == target, "Изменился путь рабочей копии")
+        target.mkdir(mode=0o700)
+        if task["scope"] == "worktree":
+            branch = "teamwork/work-" + key
+            data.git(p.root, "worktree", "add", "--no-track", "-b", branch, str(target), task["base"])
+            task["work_branch"] = branch
+        else:
+            task["snapshot"] = data.seed(target, original, checkout=True)
+        info = target.stat()
+        task.update(state="working", folder_id=[info.st_dev, info.st_ino])
+        save(p, task)
+        return task
+
+
+def checkout(p, task):
+    folder = Path(task["directory"])
+    check(folder.resolve(strict=True) == folder and folder.is_dir(), "Путь рабочей копии изменился")
+    info = folder.stat()
+    check([info.st_dev, info.st_ino] == task["folder_id"], "Рабочая копия подменена")
+    if task["scope"] == "worktree":
+        locations = data.git(p.root, "worktree", "list", "--porcelain", "-z")
+        check(any(Path(row[9:].decode()) == folder for row in locations.split(b"\0")
+                  if row.startswith(b"worktree ")),
+              "Рабочая копия не принадлежит проекту")
+        common = data.git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        branch = data.git(folder, "symbolic-ref", "--short", "HEAD").decode().strip()
+        check(Path(common.decode().strip()).resolve() == p.root / ".git"
+              and branch == task["work_branch"], "Изменился репозиторий или ветка задачи")
+        data.git(folder, "merge-base", "--is-ancestor", task["base"], "HEAD")
+        extra = data.git(folder, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                         "--name-only", "-z", task["base"], "HEAD")
+        status = data.git(folder, "status", "--porcelain=v1", "--no-renames", "-z",
+                          "--untracked-files=all", "--ignored=matching")
+        touched = {row[3:] for row in status.split(b"\0") if row}
+        touched.update(row for row in extra.split(b"\0") if row)
+        check(touched <= {name.encode() for name in task["files"]}, "Есть изменения за пределами задачи")
+    return folder
+
+
+def prepare(p, task, patch):
+    original = inputs(p, task)
+    local = patch is None
+    if local:
+        folder = checkout(p, task)
+        edited = data.copy_files(folder, original, trusted=task["scope"] == "worktree", key=p.key)
+        patch = data.patch_for(original, edited, p.key)
+    result = data.apply_patch(original, patch, p.key)
+    plan = {key: task[key] for key in ("id", "project", "profile", "revision", "epoch", "text",
+                                       "agent", "peer", "base", "source", "branch", "scope", "files")}
+    plan.update(origin=task["directory"] if local else "patch", bytes=len(patch),
+                patch_sha256=data.digest(patch), changes=fingerprints(result), diff=patch.decode())
+    return plan, result
+
+
+def ref_tip(root, branch):
+    ref = "refs/heads/" + branch
+    _, code = data.run(root, "symbolic-ref", "--quiet", ref, codes=(0, 1))
+    check(code, "Нужна прямая ссылка на ветку")
+    raw, missing = data.run(root, "rev-parse", "--verify", "--quiet", "--end-of-options", ref,
+                            codes=(0, 1))
+    return None if missing else data.oid(raw)
+
+
+def create_branch(root, branch, commit, *, verify):
+    """Compare all input refs and create the new one in one Git transaction."""
+    existing = ref_tip(root, branch)
+    check(existing in (None, commit), "Ветка результата уже занята")
+    action = "verify" if existing else "create"
+    commands = [f"verify refs/heads/{name} {tip}\n" for name, tip in verify.items()]
+    commands.append(f"{action} refs/heads/{branch} {commit}\n")
+    data.git(root, "update-ref", "--no-deref", "--stdin", data="".join(commands).encode())
+
+
+def finish(p, key, *, patch=None, confirmed=None):
+    """Recreate the reviewed patch. Only write the task ref after the second check."""
+    with p.transaction():
+        owner(p)
+        task = record(p, key)
+        check(task["state"] == "working", "Задача уже остановлена или на ревью")
+        plan, result = prepare(p, task, patch)
+        if confirmed is None:
+            return plan
+        check(confirmed == plan, "Патч или получатель изменились. Проверьте заново")
+        tree = data.write_tree(p.root, result, task["base"])
+        commit = data.oid(data.git(p.root, "commit-tree", tree, "-p", task["base"],
+                                   "-m", "Teamwork " + key, date=task["created"]))
+        inputs(p, task)
+        create_branch(p.root, task["branch"], commit, verify={task["source"]: task["base"]})
+        task.update(state="review", result=commit, changes=plan["changes"],
+                    patch_sha256=plan["patch_sha256"])
+        save(p, task)
+        return task
+
+
+def approved_result(p, task):
+    """Bind the live task ref and exact tree to the reviewed file contents."""
+    data.check_repository(p.root)
+    tip, base = task["result"], task["base"]
+    check(ref_tip(p.root, task["branch"]) == tip, "Ветка результата изменилась")
+    parents = data.git(p.root, "rev-list", "--parents", "--max-count=1", tip).decode().split()
+    check(parents == [tip, base], "Изменилась база результата")
+    raw = data.git(p.root, "diff", "--no-renames", "--name-only", "-z", base, tip)
+    names = [name.decode() for name in raw.split(b"\0") if name]
+    check(set(names) == task["changes"].keys() <= set(task["files"]), "Изменились пути результата")
+    result = {}
+    for name in names:
+        mode = task["changes"][name]["mode"]
+        entry = data.git(p.root, "ls-tree", "-z", tip, "--", name)
+        check(entry.startswith((mode + " blob ").encode()), "Изменился режим файла")
+        raw = data.git(p.root, "cat-file", "blob", tip + ":" + name, limit=data.MAX_FILE)
+        result[name] = (mode, data.file_content(name, raw, p.key, syntax=True))
+    check(fingerprints(result) == task["changes"], "Изменилось содержимое результата")
+    return result
+
+
+def review(p, key, *, patch=None):
+    with p.transaction():
+        owner(p)
+        task = record(p, key)
+        if task["state"] == "working":
+            return prepare(p, task, patch)[0]
+        check(task["state"] == "review" and patch is None, "Нет результата для ревью")
+        basis(p, task)
+        approved_result(p, task)
+        diff = data.git(p.root, *data.DIFF, task["base"], task["result"])
+        data.validate_patch(diff, p.key)
+        return dict(task, diff=diff.decode(), diff_sha256=data.digest(diff))
+
+
+def export(p, key, destination, *, confirmed=None):
+    with p.transaction():
+        owner(p)
+        task = record(p, key)
+        check(task["state"] == "working", "Нет открытой рабочей копии")
+        path = directory(p, destination)
+        safe_name(path.name)
+        plan = dict(prepare(p, task, None)[0], destination=str(path))
+        if confirmed is None:
+            return plan
+        check(confirmed == plan, "Патч или адрес изменились")
+        private_file(path, plan["diff"].encode())
+        return {k: plan[k] for k in ("destination", "bytes", "patch_sha256")}
+
+
+def cancel(p, key, *, confirmed=None):
+    with p.transaction():
+        owner(p)
+        task = record(p, key)
+        check(task["state"] in ACTIVE, "Задача уже закрыта")
+        plan = {k: task.get(k) for k in ("project", "profile", "id", "agent", "peer", "state",
+                                          "directory", "files", "branch", "work_branch", "result")}
+        if confirmed is None:
+            return plan
+        check(confirmed == plan, "Состояние задачи изменилось")
+        task.update(state="closed" if task["state"] == "review" else "cancelled")
+        save(p, task)
+        return task
