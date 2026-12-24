@@ -1,6 +1,7 @@
 """Create and smoke-test local installer packages. No signing or publication."""
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -8,33 +9,73 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bundle import ROOT, build
+from bundle import LEGAL, ROOT, build
+
+
+# The MIT Type 2 loader statically links a patched LGPL 2.1 library.
+# Ship the complete loader sources, build scripts and patch with every image.
+SOURCES = {
+    "type2-runtime-20251108.tar.gz":
+        "https://codeload.github.com/AppImage/type2-runtime/tar.gz/refs/tags/20251108",
+    "fuse-3.15.0.tar.xz":
+        "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz",
+    "squashfuse-0.5.2.tar.gz": "https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz",
+    "musl-1.2.5.tar.gz": "https://codeload.github.com/ifduyue/musl/tar.gz/refs/tags/v1.2.5",
+    "mimalloc-2.1.7.tar.gz": "https://codeload.github.com/microsoft/mimalloc/tar.gz/refs/tags/v2.1.7",
+    "zlib-1.3.1.tar.gz": "https://codeload.github.com/madler/zlib/tar.gz/refs/tags/v1.3.1",
+    "zstd-1.5.6.tar.gz": "https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.6",
+}
+
+
+def fetch_pinned(lock, asset, url, dest):
+    expected = LEGAL["pinned"](lock, asset)
+    with urllib.request.urlopen(url, timeout=90) as response:
+        if not response.geturl().startswith("https://"):
+            raise ValueError("Insecure download redirect")
+        data = response.read(64 * 1024 * 1024 + 1)
+    if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f"Checksum mismatch: {asset}")
+    with dest.open("xb") as stream:
+        stream.write(data)
+
+
+def check_sources(folder, lock):
+    for name in SOURCES:
+        path = folder / name
+        if (path.is_symlink() or not path.is_file()
+                or hashlib.sha256(path.read_bytes()).hexdigest() != LEGAL["pinned"](lock, name)):
+            raise ValueError(f"Missing or mismatched AppImage source: {name}")
+
+
+def check_install(bundle, home):
+    base = home / ".local/share/codex-teamwork"
+    target = LEGAL["TARGETS"][(platform.system(), platform.machine().lower())]
+    LEGAL["check_installed"](bundle, base / "market/plugins/codex-pair",
+                             runtime=base / "runtime", target=target)
 
 
 def appimage(bundle, output):
-    import hashlib
-    import urllib.request
-
     arch = platform.machine()
-    pins = (ROOT / "requirements.txt").read_text().splitlines()
+    lock = LEGAL["check_review"](bundle)
     for name, repo, tag, suffix in (
         ("appimagetool", "appimagetool", "1.9.1", ".AppImage"),
         ("runtime", "type2-runtime", "20251108", ""),
     ):
         asset = f"{name}-{arch}"
         url = f"https://github.com/AppImage/{repo}/releases/download/{tag}/{asset}{suffix}"
-        with urllib.request.urlopen(url, timeout=90) as response:
-            data = response.read(64 * 1024 * 1024)
-        if f"# {asset} --hash=sha256:{hashlib.sha256(data).hexdigest()}" not in pins:
-            raise ValueError(f"Checksum mismatch: {asset}")
-        (bundle.parent / name).write_bytes(data)
+        fetch_pinned(lock, asset, url, bundle.parent / name)
     tool = bundle.parent / "appimagetool"
     tool.chmod(0o700)
     app = bundle.parent / "AgentTeamwork.AppDir"
     app.mkdir()
+    sources = app / "runtime-sources"
+    sources.mkdir()
+    for name, url in SOURCES.items():
+        fetch_pinned(lock, name, url, sources / name)
     shutil.copytree(bundle, app / "teamwork", symlinks=True)
     shutil.copy2(bundle / "plugins/codex-pair/ui/teamwork.svg", app / "teamwork.svg")
     (app / "teamwork.desktop").write_text(
@@ -55,7 +96,12 @@ def appimage(bundle, output):
         env=dict(os.environ, ARCH=arch), check=True,
     )
     env = dict(os.environ, HOME=str(bundle.parent / "app-home"), PIP_NO_INDEX="1")
+    with tempfile.TemporaryDirectory(dir=bundle.parent) as tmp:
+        subprocess.run([image, "--appimage-extract", "runtime-sources/*"],
+                       env=env, cwd=tmp, check=True, stdout=subprocess.DEVNULL)
+        check_sources(Path(tmp) / "squashfs-root/runtime-sources", lock)
     subprocess.run([image, "--appimage-extract-and-run", "--runtime"], env=env, check=True)
+    check_install(bundle, Path(env["HOME"]))
     subprocess.run([Path(env["HOME"]) / ".local/share/codex-teamwork/pair", "--help"],
                    env=env, check=True)
 
@@ -86,9 +132,11 @@ def deb(bundle, output, version):
     subprocess.run(["dpkg-deb", "--root-owner-group", "--build", staging, package], check=True)
     unpacked = bundle.parent / "unpacked"
     subprocess.run(["dpkg-deb", "--extract", package, unpacked], check=True)
+    LEGAL["check_review"](unpacked / "opt/agent-teamwork")
     env = dict(os.environ, HOME=str(bundle.parent / "home"), PIP_NO_INDEX="1")
     subprocess.run([unpacked / "opt/agent-teamwork/pair", "install", "runtime"],
                    env=env, check=True)
+    check_install(folder, Path(env["HOME"]))
     subprocess.run([Path(env["HOME"]) / ".local/share/codex-teamwork/pair", "--help"],
                    env=env, check=True)
 
@@ -107,6 +155,7 @@ def exe(bundle, output, version):
     env = dict(os.environ, USERPROFILE=str(home), HOME=str(home), PIP_NO_INDEX="1")
     subprocess.run([output / "Agent-Teamwork-windows-x64.exe", "/VERYSILENT",
                     "/SUPPRESSMSGBOXES", "/NORESTART"], env=env, check=True, timeout=300)
+    check_install(bundle, home)
     subprocess.run([home / ".local/share/codex-teamwork/pair.cmd", "--help"],
                    env=env, check=True)
 

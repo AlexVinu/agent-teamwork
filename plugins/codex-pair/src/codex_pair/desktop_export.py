@@ -47,6 +47,11 @@ child.on('close', status => process.exit(status ?? 1))
 
 
 def claude_package():
+    plugin = Path(__file__).resolve().parents[2]
+    license_path = plugin / "LICENSE"
+    if not license_path.exists() and (plugin.parents[1] / "scripts/install.py").is_file():
+        license_path = plugin.parents[1] / "LICENSE"
+    check(license_path.is_file() and not license_path.is_symlink(), "Не найдена лицензия плагина")
     entry = "server/launch.cjs"
     manifest = {
         "manifest_version": "0.3",
@@ -75,6 +80,7 @@ def claude_package():
         for path, body in (
             ("manifest.json", json.dumps(manifest, indent=2)),
             (entry, BRIDGE),
+            ("LICENSE", license_path.read_text(encoding="utf-8")),
         ):
             info = zipfile.ZipInfo(path)
             info.create_system = 3

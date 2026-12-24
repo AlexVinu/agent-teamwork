@@ -279,6 +279,12 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None,
         or len(set(selected)) != len(selected)
     ):
         raise ValueError("Неизвестный или повторный клиент")
+    audit = runpy.run_path(str(root / "scripts/license_audit.py"))
+    lock = audit["check_review"](root)
+    if bundled:
+        target = audit["TARGETS"][(system, arch)]
+        audit["check_exclusions"](root / "runtime", target)
+        audit["check_runtime_notices"](root / "runtime", target, lock)
     paths = {name: find_client(name) for name in selected}
     for name, cli in paths.items():
         if not cli:
@@ -367,6 +373,9 @@ def install_locked(paths, progress, create_shortcut, registered, tools, graphica
             dirs_exist_ok=True,
             ignore=shutil.ignore_patterns("__pycache__", ".mcp.json"),
         )
+    # Keep notices inside the managed tree so rollback restores the matching set.
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(root / name, plugin / name)
     for name in (
         ("pair.cmd", "Teamwork.cmd") if windows else ("pair", "Teamwork.command")
     ):

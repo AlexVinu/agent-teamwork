@@ -80,6 +80,22 @@ class Update(unittest.TestCase):
             update.install(self.base, self.package, OLD, self.fail)
         self.assertFalse((self.base / "maintenance").exists())
 
+    def test_notices_must_be_signed_complete_and_limited_to_two_files(self):
+        for notices in (
+            {},
+            {"LICENSE": "MIT", "THIRD_PARTY_NOTICES.md": " "},
+            {"LICENSE": "MIT", "THIRD_PARTY_NOTICES.md": "text", "../extra": "x"},
+        ):
+            with self.subTest(notices=notices):
+                self.package.write_bytes(BUILD(self.files, OLD, self.key, notices=notices))
+                with self.assertRaisesRegex(ValueError, "уведомления"):
+                    update.verify(self.package, self.public, OLD)
+        with self.assertRaises(ValueError):
+            update.stage(self.base, {"THIRD_PARTY_NOTICES.md.txt": "x"})
+        self.package.write_bytes(BUILD(dict(self.files, LICENSE="second"), OLD, self.key))
+        with self.assertRaisesRegex(ValueError, "уведомления"):
+            update.verify(self.package, self.public, OLD)
+
     def test_dependency_mismatch_before_shutdown(self):
         changed = (ROOT / "requirements.txt").read_text(encoding="utf-8")
         changed = changed.replace("fastmcp==" + update.metadata.version("fastmcp"), "fastmcp==0.0.1")
@@ -144,6 +160,9 @@ class Update(unittest.TestCase):
         self.assertEqual(json.loads(self.manifest.read_bytes())["version"], OLD)
         self.assertTrue(update.install(self.base, self.package, OLD, lambda: True))
         self.assertEqual(json.loads(self.manifest.read_bytes())["version"], __version__)
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            self.assertEqual((self.plugin / name).read_text(encoding="utf-8"),
+                             (ROOT / name).read_text(encoding="utf-8"))
         self.assertEqual(
             (self.plugin / ".mcp.json").read_text(encoding="utf-8"), self.config
         )
@@ -158,12 +177,16 @@ class Update(unittest.TestCase):
             update.check_clients(self.base)
 
     def test_rollback(self):
+        (self.plugin / "LICENSE").write_text("previous")
+        (self.plugin / "THIRD_PARTY_NOTICES.md").write_text("previous notices")
         with (
             patch.object(update, "probe", side_effect=[None, RuntimeError]),
             self.assertRaises(RuntimeError),
         ):
             update.install(self.base, self.package, OLD, lambda: True)
         self.assertEqual(json.loads(self.manifest.read_bytes())["version"], OLD)
+        self.assertEqual((self.plugin / "LICENSE").read_text(), "previous")
+        self.assertEqual((self.plugin / "THIRD_PARTY_NOTICES.md").read_text(), "previous notices")
         self.assertEqual(
             (self.plugin / ".mcp.json").read_text(encoding="utf-8"), self.config
         )

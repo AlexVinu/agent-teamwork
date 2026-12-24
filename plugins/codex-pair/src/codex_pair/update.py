@@ -82,6 +82,15 @@ def verify(package, key, current):
     check_runtime(data["runtime"])
     files = data["files"]
     check(isinstance(files, dict) and len(files) <= 512, "Неверное содержимое пакета")
+    notices = data.get("notices")
+    check(
+        isinstance(notices, dict)
+        and notices.keys() == {"LICENSE", "THIRD_PARTY_NOTICES.md"}
+        and notices.keys().isdisjoint(files)
+        and all(isinstance(value, str) and value.strip() for value in notices.values()),
+        "Неполные лицензионные уведомления",
+    )
+    files.update(notices)
     target = json.loads(files[".codex-plugin/plugin.json"])["version"]
     check(version(target) > version(current), "Повтор или понижение версии")
     check(
@@ -124,7 +133,7 @@ def stage(folder, files):
         check(
             re.fullmatch(
                 r"main\.py|\.codex-plugin/plugin\.json|src/codex_pair/[a-z_]+\.py|"
-                r"ui/teamwork\.svg|skills/[a-z-]+/SKILL\.md",
+                r"ui/teamwork\.svg|skills/[a-z-]+/SKILL\.md|LICENSE|THIRD_PARTY_NOTICES\.md",
                 name,
             ),
             "Недопустимый путь в пакете",

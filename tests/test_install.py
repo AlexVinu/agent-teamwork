@@ -195,6 +195,7 @@ class Install(unittest.TestCase):
                 "plugins/codex-pair/src/codex_pair/device_check.py",
                 "scripts/Guest.command",
                 "LICENSE",
+                "THIRD_PARTY_NOTICES.md",
                 "requirements.txt",
                 "runtime/executable",
             ]

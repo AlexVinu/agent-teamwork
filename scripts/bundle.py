@@ -5,6 +5,7 @@ import hashlib
 import os
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
 EXE = Path("python.exe" if WINDOWS else "bin/python")
+LEGAL = runpy.run_path(str(ROOT / "scripts/license_audit.py"))
+
+
+def copy_runtime(source, destination, target, lock):
+    omit = LEGAL["excluded"](target)
+
+    def ignore(folder, names):
+        relative = Path(folder).relative_to(source)
+        # uv adds local management markers. Do not copy those or bytecode caches.
+        skipped = omit | {"BUILD", "lib/python3.13/EXTERNALLY-MANAGED"}
+        return [name for name in names if name == "__pycache__"
+                or (relative / name).as_posix() in skipped]
+
+    shutil.copytree(source, destination, symlinks=True, ignore=ignore)
+    LEGAL["check_runtime"](destination, target, lock)
 
 
 def pinned_build_paths(wheels, pins, home):
@@ -76,6 +92,8 @@ def macos_libraries(embedded, site_dir):
 
 
 def build(runtime, output):
+    lock = LEGAL["check_review"](ROOT)
+    target_id = LEGAL["TARGETS"][(platform.system(), platform.machine().lower())]
     runtime = runtime.resolve(strict=True)
     if not (runtime / EXE).is_file() or (runtime / "pyvenv.cfg").exists():
         raise ValueError("Expected a standalone CPython directory")
@@ -85,7 +103,7 @@ def build(runtime, output):
     # Copy tracked application files only. Never package a developer's workspace.
     paths = subprocess.check_output(
         ["git", "ls-files", "-z", "--", "plugins", ".agents", ".claude-plugin",
-         "scripts", "gemini-extension.json", "LICENSE", "requirements.txt",
+         "scripts", "gemini-extension.json", "LICENSE", "THIRD_PARTY_NOTICES.md", "requirements.txt",
          "README.md", "SECURITY.md", "ROADMAP.md", "docs", "Install.*", "Teamwork.*", "pair", "pair.cmd"],
         cwd=ROOT,
     ).decode().rstrip("\0").split("\0")
@@ -93,7 +111,8 @@ def build(runtime, output):
         (output / path).parent.mkdir(exist_ok=True, parents=True)
         shutil.copy2(ROOT / path, output / path)
     embedded = output / "runtime"
-    shutil.copytree(runtime, embedded, symlinks=not WINDOWS)
+    LEGAL["check_review"](output)
+    copy_runtime(runtime, embedded, target_id, lock)
     python = embedded / EXE
     site_dir = Path(subprocess.check_output(
         [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
@@ -151,6 +170,9 @@ def build(runtime, output):
         wrappers = site_dir / folder
         if wrappers.is_dir() and not wrappers.is_symlink():
             shutil.rmtree(wrappers)
+    LEGAL["check_packages"](site_dir, target_id, lock)
+    LEGAL["check_exclusions"](embedded, target_id)
+    LEGAL["check_runtime_notices"](embedded, target_id, lock)
     if platform.system() == "Darwin":
         macos_libraries(embedded, site_dir)
     verify_paths(embedded, site_dir, upstream, home)
@@ -163,6 +185,8 @@ def build(runtime, output):
         subprocess.run([python, "-IB", output / "scripts/install.py", "runtime"],
                        env=env, check=True)
         base = Path(tmp) / ".local/share/codex-teamwork"
+        LEGAL["check_installed"](output, base / "market/plugins/codex-pair",
+                                 runtime=base / "runtime", target=target_id)
         subprocess.run([base / ("pair.cmd" if WINDOWS else "pair"), "--help"],
                        env=env, check=True, stdout=subprocess.DEVNULL)
 
@@ -173,6 +197,7 @@ def stage_guest(built, target):
     plugin = Path("plugins/codex-pair")
     paths = [
         Path("LICENSE"),
+        Path("THIRD_PARTY_NOTICES.md"),
         Path("requirements.txt"),
         Path("scripts/Guest.command"),
         plugin / "main.py",

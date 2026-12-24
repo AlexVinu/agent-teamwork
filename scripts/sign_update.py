@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import json
+import runpy
 import subprocess
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "plugins/codex-pair/"
+NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
 
 
 def runtime_pins(lock):
@@ -23,15 +25,20 @@ def runtime_pins(lock):
     ]
 
 
-def build(files, previous, key, *, lock=None):
+def build(files, previous, key, *, lock=None, notices=None):
     if lock is None:
         lock = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    if notices is None:
+        notices = {name: (ROOT / name).read_text(encoding="utf-8") for name in NOTICES}
     raw = json.dumps(
         {
             "format": "teamwork-app-2",
             "from": previous,
             "files": files,
             "runtime": runtime_pins(lock),
+            # Keep the older application file allowlist compatible. The signature
+            # covers this field even on clients predating notice installation.
+            "notices": notices,
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -56,12 +63,16 @@ def main():
         for path in git("ls-files", "-z", "--", PREFIX).split("\0")
         if path and path != PREFIX + ".mcp.json"
     }
+    notices = {name: git("show", ":" + name) for name in NOTICES}
+    lock = git("show", ":requirements.txt")
+    audit = runpy.run_path(str(ROOT / "scripts/license_audit.py"))
+    audit["verify_review"](lock, notices["THIRD_PARTY_NOTICES.md"], notices["LICENSE"])
     key = load_pem_private_key(
         args.key.read_bytes(), getpass.getpass("Key password: ").encode()
     )
     if not isinstance(key, Ed25519PrivateKey):
         parser.error("Expected an encrypted Ed25519 PEM key")
-    data = build(files, args.previous, key, lock=git("show", ":requirements.txt"))
+    data = build(files, args.previous, key, lock=lock, notices=notices)
     with args.output.open("xb") as stream:
         stream.write(data)
 

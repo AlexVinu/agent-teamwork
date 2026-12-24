@@ -1,7 +1,10 @@
 """Conservative checks for the exact staged release, without printing matches."""
 
+import base64
+import hashlib
 import json
 import re
+import runpy
 import subprocess
 from pathlib import Path
 
@@ -79,6 +82,7 @@ EXPECTED = {
     "docs/tester.md",
     "docs/README.en.md",
     "docs/development.md",
+    "docs/license-audit.md",
     "docs/queue.md",
     PLUGIN + "src/codex_pair/discovery.py",
     ".github/workflows/native.yml",
@@ -98,6 +102,7 @@ EXPECTED = {
     "README.md",
     "ROADMAP.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "SECURITY.md",
     "Install.command",
     "Teamwork.command",
@@ -117,6 +122,8 @@ EXPECTED = {
     "scripts/bootstrap.ps1",
     "scripts/bootstrap.sh",
     "scripts/check_public.py",
+    "scripts/license_audit.py",
+    "tests/test_licenses.py",
     "tests/test_team.py",
     "tests/test_git.py",
     PLUGIN + "src/codex_pair/changes.py",
@@ -160,6 +167,9 @@ def main():
             f"Unexpected file list. Missing {len(EXPECTED - files)}, extra {len(files - EXPECTED)}."
         )
     errors = []
+    review = runpy.run_path(str(ROOT / "scripts/license_audit.py"))
+    review["verify_review"](*(git("show", ":" + name).decode("utf-8")
+                              for name in ("requirements.txt", "THIRD_PARTY_NOTICES.md", "LICENSE")))
     version = json.loads(git("show", ":gemini-extension.json"))["version"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+\.[0-9]+)?", version):
         raise SystemExit("Unexpected version")
@@ -182,7 +192,17 @@ def main():
         if "\x00" in text:
             errors.append((path, "binary"))
         for label, pattern in PATTERNS.items():
-            if re.search(pattern, text):
+            checked = text
+            # The exact reviewed license texts contain public upstream attributions.
+            # Never exempt our prose, unrelated files or any other secret pattern.
+            if label == "email" and path == "THIRD_PARTY_NOTICES.md":
+                blocks = re.findall(r"^~~~~text\n(.*?)^~~~~$", text, flags=re.M | re.S)
+                addresses = sorted(re.findall(pattern, "\n".join(blocks)))
+                digest = hashlib.sha256("\n".join(addresses).encode()).digest()
+                if base64.b64encode(digest) != b"ffe/xmyHmKVbziYLKAyoVIE1Afq3THY7I+mO9e8k9Fc=":
+                    errors.append((path, "unexpected attribution addresses"))
+                checked = re.sub(r"^~~~~text\n.*?^~~~~$", "", text, flags=re.M | re.S)
+            if re.search(pattern, checked):
                 errors.append((path, label))
     if errors:
         raise SystemExit(str(errors))

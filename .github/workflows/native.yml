@@ -4,6 +4,11 @@ on:
     branches: [main, 'codex/*-release']
   workflow_dispatch:
     inputs:
+      claude_test:
+        description: "Test the separately licensed Claude Code CLI under your applicable Anthropic terms"
+        required: false
+        type: boolean
+        default: false
       internet_test:
         description: "Use public iroh discovery and relays for two synthetic Linux peers"
         required: false
@@ -44,6 +49,9 @@ jobs:
         run: |
           $env:TEAMWORK_PRIVATE_PYTHON = '1'
           ./scripts/bootstrap.ps1 -Mode runtime
+      - name: Verify installed notices
+        shell: bash
+        run: python scripts/license_audit.py --installed "$HOME/.local/share/codex-teamwork/market/plugins/codex-pair"
       - name: Exercise Windows launcher and tests
         if: runner.os == 'Windows'
         shell: pwsh
@@ -131,7 +139,7 @@ jobs:
           "$runtime" -IB -X utf8 tests/headless_clients.py codex
           "$runtime" -IB -X utf8 tests/device_cli.py
       - name: Register Claude Code and verify its plugin inventory
-        if: ${{ !cancelled() && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.claude_test && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
         run: |
           version=2.1.353
           npm install --global --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@${version}"

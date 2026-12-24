@@ -325,7 +325,8 @@ class ManualTests(unittest.IsolatedAsyncioTestCase):
             desktop_export.export(CLIENT, self.base / "profile.mcpb", self.base)
         with zipfile.ZipFile(io.BytesIO(package.read_bytes())) as z:
             self.assertIsNone(z.testzip())
-            self.assertEqual(z.namelist(), ["manifest.json", "server/launch.cjs"])
+            self.assertEqual(z.namelist(), ["manifest.json", "server/launch.cjs", "LICENSE"])
+            self.assertEqual(z.read("LICENSE").decode(), (Path(__file__).resolve().parents[1] / "LICENSE").read_text())
             manifest = json.loads(z.read("manifest.json"))
             for entry in z.namelist():
                 self.assertNotIn(str(self.temp).encode(), z.read(entry))
