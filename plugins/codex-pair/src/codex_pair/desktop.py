@@ -23,92 +23,16 @@ from . import (
     planning,
     presets,
     reassignment,
+    screens,
     team_controls,
     transfer,
 )
 from . import controls as dialogs
 from .dashboard import ENTRY, Workspace
-from .directory import card, hierarchy
+from .directory import card
 from .language import tr
 from .privacy import safe_error
-
-
-def route_label(state):
-    worker = state.get("worker") or {}
-    mode = {
-        "mixed": tr("Смешанный"),
-        "local": tr("Локальный"),
-        "internet": tr("Интернет"),
-        "direct": tr("Напрямую"),
-    }.get(worker.get("mode"), tr("Запуск"))
-    last = {
-        "local": tr("локально"),
-        "direct": tr("напрямую"),
-        "relay": tr("через ретранслятор"),
-    }.get(worker.get("last_path"))
-    if worker.get("model_error") == "memory":
-        return mode + tr(" · проверьте доступную память")
-    if worker.get("model_error") == "policy":
-        return mode + tr(" · права изменились, автоответы остановлены")
-    if worker.get("model_error") == "unavailable":
-        return mode + tr(" · проверьте модель и разрешения")
-    if worker.get("reconnecting"):
-        return mode + tr(" · восстановление сети")
-    return mode + ((tr(" · последний обмен ") + str(last)) if last else "")
-
-
-def auto_label(state):
-    """Show profile budget separately from any provider-side rate limit."""
-    worker = (state or {}).get("worker") or {}
-    if not worker and state and state.get("running"):
-        return tr("Проверка автоответов…")
-    if not worker.get("auto"):
-        return tr("Автоответы выключены")
-    left = worker["remaining"]
-    daily = state["policy"].get("daily")
-    if daily is not None:
-        left = min(left, max(0, daily - state["auto_usage"]["used"]))
-    title = tr("Модель отвечает") if worker.get("generating") else tr("Автоответы")
-    if not left and not worker.get("generating"):
-        title = tr("Лимит попыток исчерпан")
-    detail = tr("Осталось попыток · {n}").format(n=left)
-    if worker.get("reports"):
-        detail += " · " + tr("Уведомления о лимите включены")
-    return title + " · " + detail
-
-
-def messages(state, key):
-    for item in state[key]:
-        direction = "←" if item["side"] == "in" else "→"
-        reason = {
-            "limit": tr("Исчерпан лимит"),
-            "unavailable": tr("Нет результата"),
-        }.get(item.get("reason"))
-        yield (
-            item["id"],
-            (
-                direction + " " + item["peer"],
-                activity.kind(item.get("kind", "message")),
-                reason or activity.title(item["status"]),
-                " ".join(item["text"].splitlines()),
-            ),
-        )
-
-
-def text_policy(state, peers, types):
-    """Restrict communication without dropping local spending limits."""
-    limits = {
-        name: state["policy"].get(name) for name in ("daily", "per_sender", "repeats")
-    }
-    return dict(
-        revision=state["revision"],
-        peers=peers,
-        types=types,
-        files=[],
-        auto=[],
-        accept=False,
-        **limits,
-    )
+from .screens import auto_label, messages, route_label, text_policy  # noqa: F401 - existing panel API
 
 
 def launch():
@@ -586,33 +510,8 @@ def launch():
             if team.exists(k) and team.get_children(k) and not team.item(k, "open")
         }
         team.delete(*team.get_children())
-        if state:
-            roles = {
-                "owner": tr("Владелец"),
-                "lead": tr("Координатор"),
-                "worker": tr("Исполнитель"),
-                "observer": tr("Наблюдатель"),
-            }
-            for parent, key, values in hierarchy(state, search.get()):
-                name, head, role, _, areas, contact, count = values
-                member = state["team"][key]
-                current = state.get("current_tasks", {}).get(key, "—")
-                team.insert(
-                    parent,
-                    "end",
-                    iid=key,
-                    text=name,
-                    open=key not in collapsed,
-                    values=(
-                        head,
-                        member.get("status", "—"),
-                        role if "routing" in member else roles.get(role, role),
-                        areas or "—",
-                        contact,
-                        count,
-                        current,
-                    ),
-                )
+        for parent, key, name, values in screens.agents(state, search.get()):
+            team.insert(parent, "end", iid=key, text=name, open=key not in collapsed, values=values)
         team.yview_moveto(scroll)
         if selected and team.exists(selected[0]):
             team.selection_set(selected[0])
@@ -625,92 +524,30 @@ def launch():
             table.delete(*table.get_children())
             if not state:
                 continue
-            if key == "edits":
-                rows = (
-                    (
-                        item["id"],
-                        (
-                            item["path"],
-                            activity.title(item["state"]),
-                            item["sha"] or "—",
-                        ),
-                    )
-                    for item in state[key]
-                )
-            else:
-                rows = messages(state, key)
-            for item_id, values in rows:
+            for item_id, values in screens.rows(state, key):
                 table.insert("", "end", iid=item_id, values=values)
             retained = [key for key in previous if table.exists(key)]
             if retained:
                 table.selection_set(*retained)
                 table.yview_moveto(scroll)
-        owner = bool(
-            state and governance.own_resources(state["invite"], state["public_id"])
-        )
+        view = screens.overview(state)
+
+        def enable(button, enabled):
+            button.configure(state="normal" if enabled else "disabled")
+
         for control in owner_actions:
-            control.configure(state="normal" if owner else "disabled")
+            enable(control, view.owner)
         for control in project_actions:
-            control.configure(state="normal" if state else "disabled")
-        quarantine_button.configure(
-            state="normal"
-            if state and state["public_id"] in governance.heads(state["invite"])
-            else "disabled"
-        )
-        copy_settings_button.configure(
-            state="normal" if state and state["revision"] else "disabled"
-        )
-        running = bool(state and state["running"])
-        external = bool(state and state["worker"] and not running)
-        connection.set(
-            team_controls.status(state)
-            if state and state.get("paused")
-            else route_label(state)
-            if running
-            else tr("Внешний процесс")
-            if external
-            else tr("Отключено")
-        )
-        totals = (state or {}).get("active_tasks", {})
-        usage = (state or {}).get("auto_usage", {}).get("used", 0)
-        auto_summary.set(auto_label(state) if state else "")
-        worker = (state or {}).get("worker") or {}
-        stop_generation.configure(
-            state="normal"
-            if worker.get("auto")
-            or (running and not worker and state["policy"]["auto"])
-            else "disabled"
-        )
-        stats.set(
-            (
-                team_controls.header(state["invite"])
-                + "     "
-                + tr("В команде · ")
-                + str(len(state["team"]))
-                + tr("     Активных задач · ")
-                + str(sum(totals.values()))
-                + tr("     Автопопыток за сутки · ")
-                + str(usage)
-                + tr("     Запросы MCP · ")
-                + str(len(state.get("approvals", [])))
-            )
-            if state
-            else ""
-        )
-        manual = bool(state and state.get("provider") in desktop_export.CLIENTS)
-        active = bool(state and state.get("chat_until"))
-        stop.configure(state="normal" if running or active else "disabled")
-        if active:
-            connection.set(connection.get() + " · " + tr("Обмен с чатом открыт"))
+            enable(control, bool(state))
+        enable(quarantine_button, view.head)
+        enable(copy_settings_button, view.has_roster)
+        connection.set(view.connection)
+        auto_summary.set(view.automatic)
+        stats.set(view.stats)
+        enable(stop_generation, view.can_stop_auto)
+        enable(stop, view.can_stop)
         for button in starts:
-            button.configure(
-                state="normal"
-                if state
-                and state["revision"]
-                and not (running or external)
-                and (not manual or button is starts[0])
-                else "disabled"
-            )
+            enable(button, view.can_start and (not view.manual or button is starts[0]))
 
     def choose(mode):
         if not agent or busy:

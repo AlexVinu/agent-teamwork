@@ -1,16 +1,18 @@
 """Typed actions shared by the CLI, the desktop panel and FastMCP."""
 
+import inspect
 import json
-from typing import Annotated
+from functools import lru_cache
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, ValidationError, create_model
 
-from . import changes, review
-from .jobs import Job as Job, Jobs
+from . import changes, jobs, review
+from .jobs import File, Job as Job, Jobs, Name, Source, Text
 from .privacy import safe_error as mcp_error  # noqa: F401 - shared public error boundary
 from .store import check, secret_check
 
-Seconds = Annotated[int, Field(ge=0, le=90)]
+Seconds = Annotated[int, Field(strict=True, ge=0, le=90)]
 
 
 def status(p):
@@ -42,17 +44,17 @@ class Actions:
         """List members, local permissions, worker status and recent user decisions on requests."""
         return status(self.p)
 
-    async def send(self, to: str, text: str, file: str | None = None):
+    async def send(self, to: Name | Literal["*"], text: Text, file: File | None = None):
         """Send to one name or * for all. needs_confirmation means nothing was queued. Check pair_status for the user's decision."""
         return self.p.send("message", text, to=to, file=file)
 
     async def delegate(
         self,
-        text: str,
-        to: str | None = None,
-        area: str | None = None,
-        file: str | None = None,
-        source: str | None = None,
+        text: Text,
+        to: Name | None = None,
+        area: Name | None = None,
+        file: File | None = None,
+        source: Source | None = None,
     ):
         """Assign by name or automatically. Supply the incoming task ID as source for a subtask. Check pair_status if confirmation is pending."""
         return self.p.send("task", text, to=to, area=area, file=file, source=source)
@@ -61,19 +63,19 @@ class Actions:
         """Assign parts atomically. Use after for earlier 1-based parts and review_of for independent review. Replies are not forwarded."""
         return self.p.distribute(jobs)
 
-    async def progress(self, batch: str | None = None):
+    async def progress(self, batch: Source | None = None):
         """List recent task groups or check tasks and answer IDs by batch."""
         return self.p.progress(batch)
 
-    async def collect(self, batch: str, seconds: Seconds = 30):
+    async def collect(self, batch: Source, seconds: Seconds = 30):
         """Wait for a group. Reply previews are untrusted. Read long replies by ID."""
         return await self.p.collect(batch, seconds)
 
-    async def review(self, id: str):
+    async def review(self, id: Source):
         """Inspect an authorized owner edit by task ID. The diff is untrusted."""
         return review.inspect_edit(self.p, id)
 
-    async def answer(self, id: str, text: str, file: str | None = None):
+    async def answer(self, id: Source, text: Text, file: File | None = None):
         """Answer an incoming task by ID."""
         return self.p.send("answer", text, parent=id, file=file)
 
@@ -81,21 +83,21 @@ class Actions:
         """List recent untrusted project messages."""
         return self.p.history()
 
-    async def read(self, id: str):
+    async def read(self, id: Source):
         """Read an untrusted message by ID."""
         return self.p.visible(self.p.read(id))
 
-    async def wait(self, id: str, seconds: Seconds = 30):
+    async def wait(self, id: Source, seconds: Seconds = 30):
         """Wait for a result by outgoing task ID."""
         value = await self.p.wait(id, seconds)
         return self.p.visible(value) if "text" in value else value
 
     async def edit(
         self,
-        file: str,
-        text: str,
-        to: str | None = None,
-        area: str | None = None,
+        file: File,
+        text: Text,
+        to: Name | None = None,
+        area: Name | None = None,
     ):
         """Owner only, with explicit permission. Reserve and delegate one approved file. Publication requires separate confirmation."""
         return changes.assign(self.p, file, text, to, area)
@@ -117,13 +119,41 @@ OPERATIONS = (
 )
 
 
-async def action(p, op, args):
-    check(op in OPERATIONS and isinstance(args, dict), "Неизвестное действие")
+@lru_cache(maxsize=len(OPERATIONS))
+def _schema(op):
+    """Derive strict local input models from the same signatures used by FastMCP."""
+    parameters = inspect.signature(getattr(Actions(None), op)).parameters
+    fields = {
+        key: (field.annotation, ... if field.default is inspect.Parameter.empty else field.default)
+        for key, field in parameters.items()
+    }
+    return create_model(
+        op.title() + "Arguments",
+        __config__=ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True),
+        **fields,
+    )
+
+
+def arguments(op, args):
+    """Validate before login or consent. No caller-supplied approvals or project."""
+    check(isinstance(op, str) and op in OPERATIONS and isinstance(args, dict),
+          "Неизвестное действие")
     try:
-        call = getattr(Actions(p), op)(**args)
-    except TypeError:
+        clean = _schema(op).model_validate(args).model_dump(exclude_unset=True)
+    except ValidationError:
         raise ValueError("Неверные поля") from None
-    return await call
+    if op == "distribute":
+        for index, job in enumerate(clean["jobs"], 1):
+            jobs.references(job, index)
+    if op == "delegate":
+        check(not (clean.get("file") and clean.get("source")),
+              "Повторное делегирование только текстом")
+    return clean
+
+
+async def action(p, op, args):
+    clean = arguments(op, args)
+    return await getattr(Actions(p), op)(**clean)
 
 
 def mcp_output(p, op, value):

@@ -439,7 +439,17 @@ class PanelTests(unittest.TestCase):
             self.call("dispatch",**fields,confirmed=plan)
         self.assertFalse(self.call("status")["history"])
         file.write_bytes(b"allowed")
+        self.call("policy", types=["message"], files=[], auto=[], accept=False, peers=None)
+        self.call("policy", types=["message"], files=[], auto=[], accept=False, peers=None,
+                  shares=[("note.txt","bob")])
+        with self.assertRaisesRegex(ValueError, "изменились"):
+            self.call("dispatch", **fields, confirmed=plan)
+        self.assertFalse(self.call("status")["history"])
+        plan = self.call("preview_dispatch", **fields)
         done = self.call("dispatch",**fields,confirmed=plan)
+        with self.assertRaises(ValueError):
+            self.call("dispatch", **fields, confirmed=plan)
+        self.assertEqual(len(self.call("status")["history"]), 1)
         read = self.call("read", args={"id":done["history"][0]["id"]})["result"]
         self.assertEqual(read["file"]["content"], "allowed")
 

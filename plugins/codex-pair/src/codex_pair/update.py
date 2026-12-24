@@ -125,6 +125,7 @@ def verify(package, key, current):
             "src/codex_pair/maintenance.py",
             "ui/teamwork.svg",
             "src/codex_pair/desktop.py",
+            "src/codex_pair/screens.py",
             "src/codex_pair/desktop_chat.py",
             "src/codex_pair/desktop_export.py",
             "src/codex_pair/controls.py",

@@ -161,7 +161,7 @@ def reservations(p):
     }
 
 
-def assign(p, file, text, to=None, area=None, *, confirmed=None):
+def assign(p, file, text, to=None, area=None):
     with p.transaction():
         cfg = p.get("git", {})
         check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")
@@ -170,7 +170,7 @@ def assign(p, file, text, to=None, area=None, *, confirmed=None):
         busy = reservations(p).get(file)
         if busy:
             raise ValueError(f"Файл уже занят · {busy['agent']} · задача {busy['id']}")
-        job = p.enqueue("task", PREFIX + text, file=file, to=to, area=area, confirmed=confirmed)[0]
+        job = p.enqueue("task", PREFIX + text, file=file, to=to, area=area)[0]
         # The transaction rolls the job back if verification fails.
         raw, _ = snapshot(p, cfg, file)
         check(len(raw) <= 10000, "Для автоправки нужен файл до 10 000 байт")

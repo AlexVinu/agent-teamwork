@@ -937,11 +937,8 @@ class Project:
             "reference": self.get("git", {}) if "file" in first else None,
         }
 
-    def enqueue(self, kind, text, to=None, area=None, file=None, parent=None, source=None, *, confirmed=None):
+    def enqueue(self, kind, text, to=None, area=None, file=None, parent=None, source=None):
         packets = self.prepare_packets(kind, text, to, area, file, parent, source)
-        if confirmed is not None:
-            check(self.dispatch_plan(packets) == confirmed,
-                  "Содержимое или получатели изменились. Проверьте отправку заново")
         team = self.team
         result = []
         for key, d in packets:

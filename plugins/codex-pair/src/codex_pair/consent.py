@@ -6,13 +6,14 @@ import secrets
 import sqlite3
 import time
 import unicodedata
+from contextlib import contextmanager
 
 from . import maintenance
 from .files import check
 from .language import tr
 from .membership import encode
 from .native import check_database
-from .tools import action
+from .tools import action, arguments
 
 WRITES = frozenset({"send", "delegate", "edit", "answer", "distribute"})
 EXPOSURE = "mcp-exposure-v1"
@@ -215,14 +216,30 @@ async def _dispatch(p, op, args, origins, *, preview):
             p.db.execute("RELEASE proposal")
 
 
-async def group(p, jobs, confirmed=None):
-    """Preview and commit a human-authored group under the same routing rules."""
+@contextmanager
+def _decision(p):
+    """Keep a failed confirmation atomic even if a caller catches it inside a transaction."""
     with p.transaction():
-        prior = p.db.execute("SELECT max(rowid) FROM batches").fetchone()[0]
+        p.db.execute("SAVEPOINT decision")
+        try:
+            yield
+        except BaseException:
+            p.db.execute("ROLLBACK TO decision")
+            raise
+        finally:
+            p.db.execute("RELEASE decision")
+
+
+async def dispatch(p, op, args, confirmed=None):
+    """Preview or commit human-authored deliveries under identical routing rules."""
+    check(isinstance(op, str) and op in WRITES, "Неизвестный запрос")
+    args = arguments(op, args)
+    with _decision(p):
+        prior = p.get("dispatch_sequence", 0)
         plan, result = await _dispatch(
             p,
-            "distribute",
-            {"jobs": jobs},
+            op,
+            args,
             {"items": [], "overflow": False},
             preview=confirmed is None,
         )
@@ -232,18 +249,25 @@ async def group(p, jobs, confirmed=None):
             return plan
         check(
             plan == confirmed,
-            "Изменились права, адресат или содержимое. Проверьте группу заново",
+            "Права, адресат или содержимое изменились. Проверьте отправку заново",
         )
+        p.save("dispatch_sequence", prior + 1)
+        rows = [result] if isinstance(result, dict) else result
         p.db.executemany(
             "UPDATE fallback SET active=0 WHERE task=?",
-            [(item["id"],) for item in result],
+            [(item["id"],) for item in rows],
         )
         return result
 
 
+async def group(p, jobs, confirmed=None):
+    return await dispatch(p, "distribute", {"jobs": jobs}, confirmed)
+
+
 async def submit(p, op, args, *, force_review=False):
     """The MCP caller may request a decision. It cannot grant consent."""
-    check(op in WRITES, "Неизвестный запрос")
+    check(isinstance(op, str) and op in WRITES, "Неизвестный запрос")
+    args = arguments(op, args)
     with p.transaction():
         cross_project = other_project(p)
         if not force_review and not requires_review(
@@ -277,7 +301,7 @@ async def submit(p, op, args, *, force_review=False):
 
 async def decide(p, key, confirmed=None):
     """Only the human-controlled panel and interactive CLI call this function."""
-    with p.transaction():
+    with _decision(p):
         now = int(time.time())
         row = p.db.execute(
             "SELECT op,data FROM approvals WHERE id=? AND created>? AND created<=?",

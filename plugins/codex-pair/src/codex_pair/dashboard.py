@@ -19,6 +19,7 @@ from . import (
     quarantine,
     reassignment,
     review,
+    screens,
 )
 from . import settings as team_settings
 from .agents import DESKTOP_CLIENTS, PROVIDERS, Agent
@@ -213,20 +214,12 @@ class Panel:
             elif op == "reference":
                 changes.configure(p, d["mode"], d["files"], d.get("repo"), confirmed=d.get("confirmed"))
             elif op in ("preview_dispatch", "dispatch"):
-                kind = {"send": "message", "delegate": "task", "answer": "answer", "edit": "task"}[d["action"]]
-                args = dict(d["args"])
-                if kind == "answer":
-                    args["parent"] = args.pop("id")
+                check(d.get("action") in ("send", "delegate", "answer", "edit"),
+                      "Неизвестное действие")
                 if op == "preview_dispatch":
-                    if d["action"] == "edit":
-                        check(governance.own_resources(p.doc,p.code), "Только владелец")
-                        args["text"] = changes.PREFIX + args["text"]
-                    return p.dispatch_plan(p.prepare_packets(kind, **args))
+                    return await consent.dispatch(p, d["action"], d["args"])
                 check(isinstance(d.get("confirmed"), dict), "Подтвердите отправку")
-                if d["action"] == "edit":
-                    result = changes.assign(p, **args, confirmed=d["confirmed"])
-                else:
-                    result = p.send(kind, **args, confirmed=d["confirmed"])
+                result = await consent.dispatch(p, d["action"], d["args"], d["confirmed"])
             elif op == "preview_group":
                 return await consent.group(p, d["jobs"])
             elif op == "dispatch_group":
@@ -244,7 +237,7 @@ class Panel:
             elif op == "reassign":
                 result = reassignment.apply(p, d["id"], d["to"], d.get("confirmed"))
             elif op == "collect":
-                result = await p.collect(d["batch"], 0)
+                result = await action(p, op, {"batch": d["batch"], "seconds": 0})
             elif op == "preview_assemble":
                 return review.assembly_plan(p,d["ids"])
             elif op == "assemble":
@@ -332,47 +325,13 @@ class Panel:
                 result = await action(p, op, d["args"])
             elif op not in ("status", "open", "stop"):
                 raise ValueError("Неизвестное действие")
-            edits = [
-                dict(
-                    zip(
-                        ("id", "path", "base", "state", "detail", "sha"),
-                        row,
-                        strict=True,
-                    )
-                )
-                for row in p.db.execute(
-                    "SELECT e.*,r.sha FROM edits e LEFT JOIN results r ON r.id=e.id ORDER BY e.rowid DESC LIMIT 100"
-                )
-            ]
             return {
-                **status(p),
+                **screens.snapshot(p),
                 "folders": self.folders(),
-                "policy_state": p.policy_state(),
-                "participation":team_settings.participation(p),
-                "roster_delivery": dict(p.db.execute(
-                    "SELECT peer,status FROM q WHERE kind='roster' AND side='out'"
-                )),
-                "approvals": consent.pending(p),
                 "chat_until": self.exchange.expires if self.exchange and
                     self.exchange.root == p.root and self.exchange.alive() else None,
                 "running": self.running(root),
-                "history": p.history(),
-                "current_tasks": p.current_tasks(),
-                "active_tasks": {
-                    peer: count
-                    for peer, count in p.db.execute(
-                        "SELECT peer,count(*) FROM q WHERE kind='task' "
-                        "AND status IN ('queued','waiting','received','running','delivered') "
-                        "GROUP BY peer"
-                    )
-                },
-                "board": p.timeline("task"),
-                "chat": p.timeline("message"),
-                "groups": p.progress(),
-                "invite": p.doc,
-                "active_link": invites.link(p),
                 "result": result,
-                "edits": edits,
             }
         finally:
             if p.db:

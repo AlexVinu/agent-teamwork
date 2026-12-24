@@ -631,18 +631,21 @@ def compose(window, state, request, op, incoming=None):
 
 
 def dispatch_summary(plan):
-    data = plan["content"]
+    deliveries = plan["deliveries"]
+    data = deliveries[0]["payload"]
     lines = [
         plan["project"],
         plan["profile"],
         tr("Получатели"),
-        *[f"{name} · {key}" for key, name in plan["targets"].items()],
+        *[f"{item['recipient']} · {item['key']}" for item in deliveries],
         data["kind"] + " · " + data.get("parent", ""),
         data["text"],
     ]
     if data.get("area"):
         lines.append(tr("Область") + " · " + data["area"])
-    if data["text"].startswith("[teamwork-edit-v1] "):
+    if "source" in data:
+        lines.append(data["source"])
+    if plan["operation"] == "edit":
         cfg = plan.get("reference") or {}
         lines.extend(
             [

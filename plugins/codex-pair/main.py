@@ -26,7 +26,7 @@ from codex_pair.link import Link
 from codex_pair.membership import private_file
 from codex_pair.privacy import safe_error
 from codex_pair.store import Project, check
-from codex_pair.tools import action
+from codex_pair.tools import OPERATIONS, action, arguments
 
 
 def parse():
@@ -230,6 +230,8 @@ async def execute(args):
         await codex_profile.manage(maintenance.BASE, login=login, agent=agent)
         print("Отдельный вход подтверждён" if login else "Сессия автоответов завершена")
         return
+    if op in OPERATIONS:
+        args = arguments(op, {k: v for k, v in args.items() if v is not None})
     agent = await Agent.connect(provider, settings=settings)
     check(not expected or expected == agent.id, "Сменился аккаунт")
     p = Project(root, agent=agent)
@@ -360,9 +362,7 @@ async def execute(args):
                 presence=args["presence"],
             )
         else:
-            result = await action(
-                p, op, {k: v for k, v in args.items() if v is not None}
-            )
+            result = await action(p, op, args)
             print(json.dumps(result, indent=2, ensure_ascii=False))
     finally:
         if p.db:

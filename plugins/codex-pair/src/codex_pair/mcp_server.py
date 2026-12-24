@@ -6,11 +6,11 @@ import logging
 import os
 from functools import wraps
 
-from . import __version__, consent, jobs, maintenance
+from . import __version__, consent, maintenance
 from .agents import DESKTOP_CLIENTS, Agent
 from .files import check
 from .store import Project
-from .tools import OPERATIONS, Actions, action, mcp_error, mcp_output
+from .tools import OPERATIONS, Actions, action, arguments, mcp_error, mcp_output
 
 
 def endpoint(name):
@@ -61,8 +61,7 @@ def create_server(root, provider="codex", expected=None):
             nonlocal agent
             project = None
             try:
-                if op == "distribute":
-                    kwargs["jobs"] = jobs.validate(kwargs["jobs"])
+                kwargs = arguments(op, kwargs)
                 with maintenance.session(f"mcp-{id(asyncio.current_task())}"):
                     async with connecting:
                         if agent is None:
