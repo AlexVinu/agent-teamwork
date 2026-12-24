@@ -17,7 +17,7 @@ SECONDS = 15
 UNAVAILABLE = "Нет проверенной изоляции для тестов. Запуск без защиты запрещён"
 MAC = r"""(version 1)
 (deny default)
-(import "dyld-support.sb")
+(allow file-read* (literal "/"))
 (allow process-exec (literal (param "PY")))
 (allow file-map-executable (literal (param "PY")) (subpath (param "DYN"))
        (subpath "/usr/lib") (subpath "/System/Library") (subpath "/Library/Apple"))

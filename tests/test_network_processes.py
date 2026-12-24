@@ -128,6 +128,12 @@ async def receiver():
 
 class Processes(unittest.IsolatedAsyncioTestCase):
     async def test_hosted_scenario_locally_without_public_discovery(self):
+        await self.hosted(git=False)
+
+    async def test_two_git_processes_recover_interruption_and_accept_same_commit(self):
+        await self.hosted(git=True)
+
+    async def hosted(self, *, git):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         env = {
             k: os.environ[k]
@@ -147,6 +153,7 @@ class Processes(unittest.IsolatedAsyncioTestCase):
                     str(Path(__file__).resolve().with_name("network_acceptance.py")),
                     role,
                     str(root),
+                    *(["--git"] if git else []),
                     cwd=home,
                     env=dict(env, HOME=str(home), USERPROFILE=str(home)),
                     stdin=asyncio.subprocess.DEVNULL,
@@ -154,7 +161,7 @@ class Processes(unittest.IsolatedAsyncioTestCase):
                 )
                 procs.append(proc)
             outputs = await asyncio.wait_for(
-                asyncio.gather(*(proc.communicate() for proc in procs)), 65
+                asyncio.gather(*(proc.communicate() for proc in procs)), 380 if git else 65
             )
             for proc, (out, _) in zip(procs, outputs, strict=True):
                 self.assertEqual(proc.returncode, 0)
@@ -163,11 +170,29 @@ class Processes(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["paths"], ["direct"])
                 self.assertEqual(result["duplicates"], 0)
                 self.assertEqual(result["diagnostics"]["scope"], "synthetic")
+                if git:
+                    report = result["git"]
+                    self.assertGreater(report["full_task"]["bytes"], 512 * 1024)
+                    self.assertEqual(report["interrupted_bytes"], report["full_task"]["bytes"] // 2)
+                    for phase in ("full_task_repeat", "selected_task_repeat", "full_accepted_repeat"):
+                        self.assertEqual(report[phase]["bytes"], 0)
+                    self.assertEqual(report["next_task"]["bytes"], len(result["tip"]))
+                    self.assertNotIn("127.0.0.1", str(report))
+                    continue
                 self.assertTrue(result["sessions"])
                 for session in result["sessions"]:
                     self.assertEqual((session["first"], session["last"]), ("direct", "direct"))
                 for private in ("input.txt", "blocked.txt", "checkpoint", "127.0.0.1", str(home)):
                     self.assertNotIn(private, str(result["diagnostics"]))
+            if git:
+                owner, worker = (json.loads(row[0]) for row in outputs)
+                self.assertEqual(owner["tip"], worker["tip"])
+                self.assertEqual(owner["git"]["conflicts_blocked"], 1)
+                self.assertEqual(owner["git"]["rollback_checked"], 1)
+                for phase, info in owner["git"].items():
+                    if isinstance(info, dict):
+                        self.assertEqual(info["bytes"], worker["git"][phase]["bytes"])
+                return
             owner, worker = (json.loads(row[0])["diagnostics"] for row in outputs)
             self.assertEqual(owner["queue"]["out"]["task"], {"answered": 2})
             self.assertEqual(worker["queue"]["out"]["answer"], {"delivered": 2})

@@ -1,6 +1,8 @@
 """Two synthetic local identities. No account login, external discovery, Git server or relay."""
 
 import asyncio
+import errno
+import sqlite3
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -91,6 +93,91 @@ class ExchangeFixture(TaskFixture):
 
 
 class GitExchange(ExchangeFixture, unittest.IsolatedAsyncioTestCase):
+    async def test_session_never_switches_peer_or_network_and_rechecks_after_discovery(self):
+        project, peer = self.p, self.worker.code
+        endpoint = MagicMock()
+        endpoint.is_closed.return_value = False
+        endpoint.id.return_value.to_bytes.return_value = bytes.fromhex(project.code)
+        via = stream.Session(project, peer, True, None, endpoint)
+        options = stream.network(listen=None, internet=True, remote=None, sender=True)
+        operation = AsyncMock()
+        guard = MagicMock()
+        with patch.object(stream, "connect", AsyncMock()) as connect:
+            for other in (via._replace(peer=project.code), via._replace(internet=False),
+                          via._replace(profile=self.worker), via._replace(listen="127.0.0.1:39101")):
+                with self.assertRaises(ValueError):
+                    await stream.exchange(project, peer, options, operation, guard, via=other)
+            connect.assert_not_awaited()
+        denied = MagicMock(side_effect=[None, ValueError("revoked")])
+        with patch.object(stream, "connect", AsyncMock(side_effect=ConnectionError)) as connect, \
+                patch.object(stream.iroh, "IrohError", ConnectionError), \
+                patch.object(stream.asyncio, "sleep", AsyncMock()):
+            with self.assertRaisesRegex(ValueError, "revoked"):
+                await stream.exchange(project, peer, options, operation, denied, via=via)
+            connect.assert_awaited_once()
+            operation.assert_not_awaited()
+
+    async def test_session_does_not_repeat_an_operation_on_connection_loss(self):
+        project, peer = self.p, self.worker.code
+        endpoint, conn = MagicMock(), MagicMock()
+        endpoint.is_closed.return_value = False
+        endpoint.id.return_value.to_bytes.return_value = bytes.fromhex(project.code)
+        conn.remote_id.return_value.to_bytes.return_value = bytes.fromhex(peer)
+        conn.alpn.return_value = stream.ALPN
+        via = stream.Session(project, peer, True, None, endpoint)
+        options = stream.network(listen=None, internet=True, remote=None, sender=True)
+        operation = AsyncMock(side_effect=ConnectionError)
+        with patch.object(stream, "connect", AsyncMock(return_value=conn)) as connect, \
+                patch.object(stream.iroh, "IrohError", ConnectionError):
+            with self.assertRaises(ConnectionError):
+                await stream.exchange(project, peer, options, operation, lambda: None, via=via)
+            connect.assert_awaited_once()
+            operation.assert_awaited_once()
+            conn.close.assert_called_once()
+
+    async def test_disk_full_and_failed_receipt_leave_no_partial_copy_or_bad_cache(self):
+        send, receive = self.params(True, addresses([self.p, self.worker]))
+        plan, raw = ex.prepare(*send)
+        view, _ = ex.prepare(*receive)
+        header = plan["header"]
+        cache = ex.cache(self.worker, "snapshot", header["sha256"])
+
+        def partial(path, body):
+            path.write_bytes(body[:24])
+            raise OSError(errno.ENOSPC, "disk full")
+
+        with patch.object(ex, "private_file", side_effect=partial), self.assertRaises(OSError):
+            ex.persist(self.worker, view, header, raw)
+        self.assertFalse(cache.exists())
+        self.assertFalse(self.folder.exists())
+        self.assertFalse(list(self.worker.state.glob("git-receive-*")))
+        with patch.object(self.worker, "save", side_effect=sqlite3.OperationalError("disk full")):
+            with self.assertRaises(sqlite3.OperationalError):
+                ex.persist(self.worker, view, header, raw)
+        self.assertEqual(cache.read_bytes(), raw)
+        self.assertFalse(self.folder.exists())
+        self.assertFalse(list(self.home.glob(".teamwork-*")))
+        self.assertIsNone(ex.remote_task(self.worker, self.key, required=False))
+        ex.persist(self.worker, view, header, raw)
+        self.assertEqual((self.folder / "code.py").read_bytes(), b"n = 1\n")
+
+    async def test_do_not_replace_a_directory_that_appears_during_checkout(self):
+        send, receive = self.params(True, addresses([self.p, self.worker]))
+        plan, raw = ex.prepare(*send)
+        view, _ = ex.prepare(*receive)
+        original = ex.retain
+
+        def occupy(*args):
+            self.folder.mkdir()
+            (self.folder / "mine").write_bytes(b"unfinished")
+            return original(*args)
+
+        with patch.object(ex, "retain", side_effect=occupy), self.assertRaises(ValueError):
+            ex.persist(self.worker, view, plan["header"], raw)
+        self.assertEqual(list(self.folder.iterdir()), [self.folder / "mine"])
+        self.assertIsNone(ex.remote_task(self.worker, self.key, required=False))
+        self.assertFalse(list(self.home.glob(".teamwork-*")))
+
     async def test_parallel_files_need_two_matching_previews_before_any_payload(self):
         routes = addresses([self.p, self.worker])
         send, receive = self.params(True, routes)

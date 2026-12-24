@@ -1,6 +1,8 @@
 """One foreground, mutually selected Git transfer over authenticated iroh streams."""
 
 import asyncio
+from contextlib import asynccontextmanager
+from typing import NamedTuple
 
 import iroh
 
@@ -124,33 +126,74 @@ async def receive(conn, intent, check_header, persist, guard, *, need_base=False
     return header, len(buffer)
 
 
-async def exchange(p, peer, options, operation, guard, *, seconds=120):
-    """No parallel service, background jobs, discovery in direct mode or alternate recipients."""
+class Session(NamedTuple):
+    profile: object
+    peer: str
+    internet: bool
+    listen: str | None
+    endpoint: iroh.Endpoint
+
+
+async def preflight(p, peer, guard):
     check(p.provider not in DESKTOP_CLIENTS, "Для обмена нужен локальный профиль связи")
     check(CODE.fullmatch(peer) and peer != p.code and peer in p.team, "Неизвестный участник")
     await p.verify()
     maintenance.ready()
     guard()
+
+
+@asynccontextmanager
+async def session(p, peer, options, guard, *, seconds=120):
+    """Keep the same endpoint only for a bounded foreground session with a single peer."""
+    await preflight(p, peer, guard)
     with p.connection_lock():
         endpoint = await asyncio.wait_for(bind(p, options), seconds)
         try:
-            async with asyncio.timeout(seconds):
-                guard()
-                conn = await connect(endpoint, options, peer)
-                try:
-                    check(conn.remote_id().to_bytes().hex() == peer and conn.alpn() == ALPN,
-                          "Участник или протокол не совпал")
-                    await p.verify()
-                    header, transferred = await operation(conn)
-                    return {"route": route(conn), "bytes": header["size"], "sha256": header["sha256"],
-                            "transferred": transferred, "replayed": transferred == 0}
-                finally:
-                    conn.close(0, b"done")
+            if options["internet"]:
+                await asyncio.wait_for(endpoint.online(), seconds)
+            guard()
+            yield Session(p, peer, options["internet"], options["listen"], endpoint)
         finally:
             await endpoint.close()
 
 
-async def delivery(p, op, args, confirmed, *, prepare, intent, guard, validate, persist, note=None):
+async def exchange(p, peer, options, operation, guard, *, seconds=120, via=None):
+    """A fresh connection and a fresh approval for every transfer, including retries."""
+    if via is None:
+        async with session(p, peer, options, guard, seconds=seconds) as active:
+            return await exchange(p, peer, options, operation, guard, seconds=seconds, via=active)
+    check(via.profile is p and via.peer == peer and via.internet == options["internet"]
+          and via.listen == options["listen"] and not via.endpoint.is_closed()
+          and via.endpoint.id().to_bytes().hex() == p.code, "Изменились профиль, адрес или участник")
+    async with asyncio.timeout(seconds):
+        await preflight(p, peer, guard)
+        # Discovery can lag behind a fresh relay registration. Retry only the handshake,
+        # never a payload or an operation that has already started.
+        delay = 1
+        while True:
+            try:
+                conn = await connect(via.endpoint, options, peer)
+                break
+            except iroh.IrohError:
+                if not options["internet"] or not options["sender"]:
+                    raise
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 8)
+                await preflight(p, peer, guard)
+        try:
+            check(conn.remote_id().to_bytes().hex() == peer and conn.alpn() == ALPN,
+                  "Участник или протокол не совпал")
+            await p.verify()
+            guard()
+            header, transferred = await operation(conn)
+            return {"route": route(conn), "bytes": header["size"], "sha256": header["sha256"],
+                    "transferred": transferred, "replayed": transferred == 0}
+        finally:
+            conn.close(0, b"done")
+
+
+async def delivery(p, op, args, confirmed, *, prepare, intent, guard, validate, persist, note=None,
+                   via=None):
     """Use one consent boundary for tasks, results, accepted versions and independent reviews."""
     changed = "Передача изменилась. Проверьте заново"
     with p.transaction():
@@ -178,7 +221,7 @@ async def delivery(p, op, args, confirmed, *, prepare, intent, guard, validate, 
         return await receive(conn, expected, lambda h: validate(p, plan, h), store, verify,
                              need_base=plan.get("need_base", False))
 
-    result = await exchange(p, plan["peer"], plan["network"], run, verify)
+    result = await exchange(p, plan["peer"], plan["network"], run, verify, via=via)
     if raw is not None and note:
         note(p, plan, True)
     return plan, result

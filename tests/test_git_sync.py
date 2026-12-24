@@ -1,5 +1,6 @@
 """Delivery of accepted Git versions to their original worker, including a lost cache."""
 
+import asyncio
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -176,6 +177,29 @@ class Accepted(ExchangeFixture, unittest.IsolatedAsyncioTestCase):
         view, _ = sync.prepare(*receive)
         sync.persist(self.worker, view, plan["header"], raw)
         self.assertEqual(data.git(self.home / "accepted", "rev-parse", "HEAD").decode().strip(), commit)
+
+    async def test_interrupted_checkout_never_replaces_worker_edits(self):
+        self.setup_history()
+        tip = self.accepted()
+        send, receive = self.plans()
+        plan, raw = sync.prepare(*send)
+        view, _ = sync.prepare(*receive)
+        (self.folder / "code.py").write_bytes(b"my_edit = True\n")
+
+        def cancel(root, folder, *args):
+            folder.mkdir()
+            (folder / "partial").write_bytes(b"incomplete")
+            raise asyncio.CancelledError
+
+        with patch.object(sync.git_full, "checkout", side_effect=cancel):
+            with self.assertRaises(asyncio.CancelledError):
+                sync.persist(self.worker, view, plan["header"], raw)
+        self.assertFalse((self.home / "accepted").exists())
+        self.assertFalse(list(self.home.glob(".teamwork-*")))
+        self.assertNotIn("synced", ex.remote_task(self.worker, self.key))
+        sync.persist(self.worker, view, plan["header"], raw)
+        self.assertEqual(data.oid(data.git(self.home / "accepted", "rev-parse", "HEAD")), tip)
+        self.assertEqual((self.folder / "code.py").read_bytes(), b"my_edit = True\n")
 
     async def test_next_task_transfers_only_changes_from_known_merge(self):
         self.setup_history()

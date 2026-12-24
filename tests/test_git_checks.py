@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -218,6 +219,24 @@ class Sandbox(unittest.TestCase):
     def sample(self, body):
         return sandbox.execute(sandbox.backend(), {"test_it.py": body}, ["test_it.py"], lambda: None)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Native macOS isolation")
+    def test_sandbox_bootstrap_on_the_installed_runtime(self):
+        # Only the built-in synthetic canary can report diagnostics. A project test never can.
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve(strict=True)
+            folder = root / "selected"
+            folder.mkdir()
+            canary = root / "outside"
+            canary.write_bytes(b"fixture")
+            (folder / "test_empty.py").write_bytes(b"pass")
+            args = sandbox.command("sandbox-exec", folder, canary, ["test_empty.py"])
+            env = dict(PATH="/usr/bin:/bin", HOME=str(folder), TMPDIR=str(folder), LANG="C")
+            result = subprocess.run(args, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=15, check=False)
+            # Empty suites stop only after the canary, before accepting any result.
+            self.assertEqual((result.returncode, result.stdout), (92, b"isolated\n"),
+                             result.stderr[:512].decode("utf-8", "replace"))
+
     def test_no_unsafe_fallback(self):
         with patch.object(sandbox, "backend", return_value=None), patch("subprocess.Popen") as start:
             with self.assertRaises(ValueError):
@@ -262,6 +281,7 @@ class Verification(unittest.TestCase):
         with self.assertRaises(OSError): pathlib.Path("attempt").write_bytes(b"x")
         with self.assertRaises(OSError): pathlib.Path("../outside").read_bytes()
         with self.assertRaises(OSError): pathlib.Path("/etc/hosts").read_bytes()
+        with self.assertRaises(OSError): list(pathlib.Path("..").iterdir())
         with self.assertRaises(OSError): os.fork()
         print("private test output")
 """

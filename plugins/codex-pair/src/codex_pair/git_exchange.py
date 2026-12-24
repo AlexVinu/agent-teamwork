@@ -1,6 +1,9 @@
 """Manual snapshot and patch exchange. The queue contains no Git payloads or bearer links."""
 
 import json
+import os
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import changes, git_archive, git_data as data, git_stream as stream, git_tasks as tasks
@@ -24,10 +27,29 @@ def cache(p, kind, digest):
 
 def retain(p, kind, header, raw):
     path = cache(p, kind, header["sha256"])
-    try:
-        private_file(path, raw)
-    except FileExistsError:
-        check(load(p, kind, header) == raw, "Проверьте сохранённую копию")
+    check(len(raw) == header["size"] and data.digest(raw) == header["sha256"], "Неполный пакет")
+    # A short write or a full disk must never occupy a content-addressed cache slot.
+    with tempfile.TemporaryDirectory(dir=p.state, prefix="git-receive-") as work:
+        stage = Path(work) / "packet"
+        private_file(stage, raw)
+        check(stage.stat().st_size == len(raw), "Неполная запись пакета")
+        try:
+            if os.name == "nt":
+                stage.rename(path)  # On Windows rename never replaces an existing path.
+            else:
+                os.link(stage, path)
+        except FileExistsError:
+            check(load(p, kind, header) == raw, "Проверьте сохранённую копию")
+
+
+@contextmanager
+def new_copy(p, directory):
+    """Keep Git's partial checkout private until the complete receipt is ready."""
+    with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".teamwork-") as work:
+        folder = Path(work).resolve(strict=True) / "copy"
+        yield folder
+        check(tasks.directory(p, directory) == directory, STALE)
+        folder.rename(directory)
 
 
 def load(p, kind, header):
@@ -303,8 +325,10 @@ def validate(p, plan, header):
 
 def persist(p, plan, header, raw):
     with p.transaction():
-        validate(p, plan, header)
+        duplicate = validate(p, plan, header)
         check(data.digest(raw) == header["sha256"] and len(raw) == header["size"], "Передача повреждена")
+        if duplicate:
+            return
         key = plan["id"]
         if plan["kind"] in ("patch", "result"):
             task = tasks.record(p, key)
@@ -318,32 +342,31 @@ def persist(p, plan, header, raw):
             retain(p, "patch", summary, patch)
             tasks.save(p, dict(task, received=header, received_patch=summary))
             return
-        folder = destination(p, key, plan["directory"])
-        existing = bool(remote_task(p, key, required=False))
+        target = destination(p, key, plan["directory"])
         extra = {}
         if plan.get("overlap"):
             extra["overlap"] = plan["overlap"]
-        if plan["full"]:
-            canonical = git_full.install(p, plan, header, raw, folder, existing=existing)
-            summary = {"size": len(canonical), "sha256": data.digest(canonical)}
-            retain(p, "history", summary, canonical)
-            extra["base_bundle"] = summary
-        else:
-            original = git_archive.read(raw, plan["files"], header["snapshot"], p.key)
-        retain(p, plan["kind"], header, raw)
-        if existing:
-            return  # A lost ACK must never overwrite edits in the received working copy.
-        if not plan["full"]:
-            folder.mkdir(mode=0o700)
-            check(data.seed(folder, original, checkout=True) == header["snapshot"], STALE)
-        info = folder.stat()
-        p.save(REMOTE + key, {
-            "id": key, "project": str(p.root), "profile": p.code, "peer": plan["peer"],
-            "revision": p.doc["revision"], "epoch": p.grant_epoch(), "directory": str(folder),
-            "folder_id": [info.st_dev, info.st_ino], "files": plan["files"], "scope": plan["kind"],
-            "created": header.get("created"),
-            "header": header, "snapshot": header["snapshot"], **extra,
-        })
+        with new_copy(p, target) as folder:
+            if plan["full"]:
+                canonical = git_full.install(p, plan, header, raw, folder)
+                summary = {"size": len(canonical), "sha256": data.digest(canonical)}
+                retain(p, "history", summary, canonical)
+                extra["base_bundle"] = summary
+            else:
+                original = git_archive.read(raw, plan["files"], header["snapshot"], p.key)
+                folder.mkdir(mode=0o700)
+                check(data.seed(folder, original, checkout=True) == header["snapshot"], STALE)
+            if header["sha256"] != extra.get("base_bundle", {}).get("sha256"):
+                retain(p, plan["kind"], header, raw)
+            guard(p, plan)
+            info = folder.stat()
+            p.save(REMOTE + key, {
+                "id": key, "project": str(p.root), "profile": p.code, "peer": plan["peer"],
+                "revision": p.doc["revision"], "epoch": p.grant_epoch(), "directory": str(target),
+                "folder_id": [info.st_dev, info.st_ino], "files": plan["files"], "scope": plan["kind"],
+                "created": header.get("created"),
+                "header": header, "snapshot": header["snapshot"], **extra,
+            })
 
 
 def received(p, key):
@@ -373,10 +396,10 @@ def note(p, plan, delivered):
             p.save(REMOTE + plan["id"], dict(task, sent=info))
 
 
-async def transfer(p, op, args, *, confirmed=None):
+async def transfer(p, op, args, *, confirmed=None, via=None):
     plan, info = await stream.delivery(
         p, op, args, confirmed, prepare=prepare, intent=intent, guard=guard, validate=validate,
-        persist=persist, note=note,
+        persist=persist, note=note, via=via,
     )
     if info is None:
         return plan

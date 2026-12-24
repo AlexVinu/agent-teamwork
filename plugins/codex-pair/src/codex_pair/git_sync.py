@@ -208,45 +208,47 @@ def persist(p, plan, header, raw):
         task = guard(p, plan)
         directory = ex.empty_directory(p, plan["directory"])
         tip = header["tip"]
-        if plan["full"]:
-            blocked = git_full.restricted(p, task["peer"])
-            base = None if plan["complete"] else task["snapshot"]
-            with tempfile.TemporaryDirectory() as work:
-                root = Path(work)
-                if base:
-                    git_bundle.fetch(root, source(p, task), base, p.key, restricted=blocked)
-                git_bundle.fetch(root, raw, tip, p.key, base=base, restricted=blocked)
-                data.git(root, "merge-base", "--is-ancestor", task["snapshot"], tip)
-                if "previous" in plan:
-                    data.git(root, "merge-base", "--is-ancestor", plan["previous"], tip)
-                    task.setdefault("prior_copies", {})[plan["previous"]] = task["synced"]
-                parents = data.git(root, "rev-list", "--parents", "-1", tip).decode().split()
-                if "squash_parent" in header:
-                    check(parents == [tip, header["squash_parent"]], "Другой родитель принятого PR")
-                else:
-                    check(len(parents) == 3, "Полученная версия не является слиянием")
-                data.git(root, "merge-base", "--is-ancestor", task["snapshot"], parents[1])
-                data.blobs(root, tip, plan["files"], p.key)
-                canonical = git_bundle.create(root, tip)
-                baseline = {"sha256": data.digest(canonical), "size": len(canonical)}
-                ex.retain(p, "history", baseline, canonical)
-                git_full.checkout(root, directory, tip, "teamwork/accepted-" + task["id"])
-        else:
-            files = git_archive.read(raw, plan["files"], tip, p.key)
-            baseline = {"sha256": header["sha256"], "size": len(raw)}
-            ex.retain(p, "snapshot", baseline, raw)
-            directory.mkdir(mode=0o700)
-            check(data.seed(directory, files, checkout=True) == tip, "Изменился итоговый снимок")
-        info = directory.stat()
-        task["synced"] = {"header": header, "baseline": baseline, "directory": str(directory),
-                          "folder_id": [info.st_dev, info.st_ino]}
-        p.save(ex.REMOTE + task["id"], task)
+        with ex.new_copy(p, directory) as folder:
+            if plan["full"]:
+                blocked = git_full.restricted(p, task["peer"])
+                base = None if plan["complete"] else task["snapshot"]
+                with tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    if base:
+                        git_bundle.fetch(root, source(p, task), base, p.key, restricted=blocked)
+                    git_bundle.fetch(root, raw, tip, p.key, base=base, restricted=blocked)
+                    data.git(root, "merge-base", "--is-ancestor", task["snapshot"], tip)
+                    if "previous" in plan:
+                        data.git(root, "merge-base", "--is-ancestor", plan["previous"], tip)
+                        task.setdefault("prior_copies", {})[plan["previous"]] = task["synced"]
+                    parents = data.git(root, "rev-list", "--parents", "-1", tip).decode().split()
+                    if "squash_parent" in header:
+                        check(parents == [tip, header["squash_parent"]], "Другой родитель принятого PR")
+                    else:
+                        check(len(parents) == 3, "Полученная версия не является слиянием")
+                    data.git(root, "merge-base", "--is-ancestor", task["snapshot"], parents[1])
+                    data.blobs(root, tip, plan["files"], p.key)
+                    canonical = git_bundle.create(root, tip)
+                    baseline = {"sha256": data.digest(canonical), "size": len(canonical)}
+                    ex.retain(p, "history", baseline, canonical)
+                    git_full.checkout(root, folder, tip, "teamwork/accepted-" + task["id"])
+            else:
+                files = git_archive.read(raw, plan["files"], tip, p.key)
+                baseline = {"sha256": header["sha256"], "size": len(raw)}
+                ex.retain(p, "snapshot", baseline, raw)
+                folder.mkdir(mode=0o700)
+                check(data.seed(folder, files, checkout=True) == tip, "Изменился итоговый снимок")
+            guard(p, plan)
+            info = folder.stat()
+            task["synced"] = {"header": header, "baseline": baseline, "directory": str(directory),
+                              "folder_id": [info.st_dev, info.st_ino]}
+            p.save(ex.REMOTE + task["id"], task)
 
 
-async def transfer(p, op, args, *, confirmed=None):
+async def transfer(p, op, args, *, confirmed=None, via=None):
     plan, info = await stream.delivery(
         p, op, args, confirmed, prepare=prepare, intent=intent, guard=guard, validate=validate,
-        persist=persist,
+        persist=persist, via=via,
     )
     if info is None:
         return plan

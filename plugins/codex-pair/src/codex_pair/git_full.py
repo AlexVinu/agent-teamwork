@@ -43,7 +43,7 @@ def checkout(isolated, folder, base, branch):
     data.git(folder, "checkout-index", "--all")
 
 
-def install(p, plan, header, raw, folder, *, existing=False):
+def install(p, plan, header, raw, folder):
     """Populate only a new local copy from the independently verified repository."""
     base = header["snapshot"]
     blocked = restricted(p, plan["peer"])
@@ -60,8 +60,6 @@ def install(p, plan, header, raw, folder, *, existing=False):
             bundle.fetch(isolated, raw, base, p.key, base=common, restricted=blocked)
         canonical = bundle.create(isolated, base) if common else raw
         original = data.blobs(isolated, base, plan["files"], p.key)
-        if existing:
-            return canonical
         checkout(isolated, folder, base, "teamwork/work-" + plan["id"])
         check(data.copy_files(folder, original, trusted=True, key=p.key) == original,
               "При выгрузке изменились файлы")

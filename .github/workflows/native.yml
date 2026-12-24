@@ -14,6 +14,11 @@ on:
         required: false
         type: boolean
         default: false
+      git_handoff:
+        description: "With internet_test enabled, exercise Git delivery and interrupted transfer recovery"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -273,6 +278,7 @@ jobs:
     env:
       ROLE: ${{ matrix.role }}
       OTHER: ${{ matrix.peer }}
+      SCENARIO: ${{ inputs.git_handoff && 'git' || 'queue' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -309,11 +315,13 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          scenario=()
+          if [[ "$SCENARIO" == git ]]; then scenario=(--git); fi
           env -i HOME="$RUNNER_TEMP/fixture-home" PATH="$PATH" RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" \
             LD_LIBRARY_PATH="$pythonLocation/lib" \
             GITHUB_ACTIONS="$GITHUB_ACTIONS" TEAMWORK_HOSTED_TEST=one-run \
             "$RUNNER_TEMP/env/bin/python" -IB -X utf8 tests/network_acceptance.py \
-            "$ROLE" "$RUNNER_TEMP/public" --internet </dev/null >"$RUNNER_TEMP/peer.log" 2>&1 &
+            "$ROLE" "$RUNNER_TEMP/public" --internet "${scenario[@]}" </dev/null >"$RUNNER_TEMP/peer.log" 2>&1 &
           peer_pid=$!
           for _ in {1..60}; do
             if test -s "$RUNNER_TEMP/public/$ROLE.json"; then exit 0; fi
@@ -333,7 +341,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUNNER_TEMP/receive.sh"
-      - name: Check delivery, offline queue, restart and deduplication
+      - name: Check the chosen delivery and recovery scenario
         run: |
           set -euo pipefail
           result="$RUNNER_TEMP/public/$ROLE.result"

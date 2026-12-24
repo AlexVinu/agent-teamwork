@@ -38,7 +38,8 @@ def loopback():
 
 
 class Run:
-    def __init__(self, role, exchange, folder, internet):
+    def __init__(self, role, exchange, folder, internet, *, git=False):
+        self.git = git
         self.role = role
         self.exchange = exchange
         self.folder = folder
@@ -288,11 +289,15 @@ class Run:
             ),
         ):
             try:
-                async with asyncio.timeout(690 if self.internet else 50):
+                async with asyncio.timeout(690 if self.internet else (360 if self.git else 50)):
                     await self.open(create=True)
-                    report = await (
-                        self.owner() if self.role == "owner" else self.worker()
-                    )
+                    if self.git:
+                        from git_network import Trial
+                        report = await Trial(self).exercise()
+                    else:
+                        report = await (
+                            self.owner() if self.role == "owner" else self.worker()
+                        )
                     paths = sorted(self.paths.intersection({"direct", "relay"}))
                     check(paths, "Route not established")
                     check(
@@ -325,6 +330,7 @@ def main():
     parser.add_argument("role", choices=("owner", "worker"))
     parser.add_argument("exchange", type=Path)
     parser.add_argument("--internet", action="store_true")
+    parser.add_argument("--git", action="store_true")
     args = parser.parse_args()
     if args.internet:
         check(
@@ -334,7 +340,7 @@ def main():
             "Internet verification requires the authorized hosted job",
         )
     with tempfile.TemporaryDirectory() as tmp:
-        scenario = Run(args.role, args.exchange, Path(tmp), args.internet)
+        scenario = Run(args.role, args.exchange, Path(tmp), args.internet, git=args.git)
         try:
             result = asyncio.run(scenario.run())
         except Exception as exc:
