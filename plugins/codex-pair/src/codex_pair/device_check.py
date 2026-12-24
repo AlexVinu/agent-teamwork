@@ -1,7 +1,6 @@
 """Short, explicitly paired device tests. No remote commands or installation."""
 
 import asyncio
-import hashlib
 import json
 import os
 import re
@@ -15,7 +14,6 @@ from pathlib import Path
 import iroh
 
 from . import (
-    __version__,
     account,
     code_trial,
     codex_profile,
@@ -24,6 +22,7 @@ from . import (
     vault,
 )
 from .agents import Agent
+from .diagnostics import VERSION, build, report as local_report
 from .files import CODE, check
 from .link import ALPN, Link, address
 from .membership import encode, validate
@@ -57,21 +56,10 @@ RESUMED = "reconnect-confirmed"
 UPDATE = re.compile(r"update ([0-9a-f]{40})")
 HOST = {"name": "host", "role": "owner", "manager": None, "areas": []}
 TYPES = ["message", "task", "answer"]
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+\.[0-9]+)?")
 
 
 def member(owner):
     return {"name": "guest", "role": "worker", "manager": owner, "areas": ["qa"]}
-
-
-def build():
-    """Compare normalized program sources, independent of OS, folder and account."""
-    folder = Path(__file__).resolve().parent
-    digest = hashlib.sha256()
-    for path in [folder.parents[1] / "main.py", *sorted(folder.glob("*.py"))]:
-        check(not path.is_symlink() and path.is_file(), "Проверьте установку")
-        digest.update(encode([path.name, path.read_text(encoding="utf-8")]))
-    return {"version": __version__, "source": digest.hexdigest()}
 
 
 def check_build(value):
@@ -950,7 +938,7 @@ async def trial_login(enabled):
                 shutil.rmtree(base)
 
 
-async def run(host_key, minutes, attempts):
+async def run(host_key, minutes, attempts, *, report=False):
     check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
     check(1 <= minutes <= 60 and 0 <= attempts <= len(CASES), "Проверьте время и лимит")
     host = host_key is None
@@ -998,8 +986,10 @@ async def run(host_key, minutes, attempts):
         temporary_project(host=host, agent=agent) as p,
     ):
         log("Ваш временный открытый идентификатор для второго устройства\n" + p.code)
+        link = None
 
         async def interact():
+            nonlocal link
             read = terminal()
             if host:
                 log(
@@ -1047,6 +1037,10 @@ async def run(host_key, minutes, attempts):
                     watch.cancel()
         except TimeoutError:
             log("Время проверки или ожидания ответа истекло.")
+        finally:
+            if report:
+                data = local_report(p, scope="host" if host else "guest", link=link)
+                log("REPORT " + json.dumps(data, separators=(",", ":")))
     log("Связь закрыта. Временный проект и его ключ удалены.")
 
 

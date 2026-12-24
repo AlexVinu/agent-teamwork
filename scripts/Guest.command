@@ -26,7 +26,7 @@ export PATH="$found:$PATH"
 echo 'Agent Teamwork · временная проверка. Ничего не устанавливается.'
 echo 'Нужен только открытый идентификатор второго участника из 64 символов.'
 echo 'Не вводите сюда коды входа, пароли, закрытые ключи или токены.'
-printf 'Открытый идентификатор Саши · '
+printf 'Открытый идентификатор пригласившего · '
 IFS= read -r host
 case "$host" in *[!0-9a-f]*|'') exit 1 ;; esac
 [ "${#host}" -eq 64 ] || exit 1
@@ -34,4 +34,8 @@ echo '0 — только связь. 1–3 — до указанного чис�
 printf 'Лимит, по умолчанию 0 · '
 IFS= read -r attempts
 case "$attempts" in '') attempts=0 ;; 0|1|2|3) ;; *) exit 1 ;; esac
-exec "$here/runtime/bin/python3.13" -IB "$here/plugins/codex-pair/main.py" device-check --guest "$host" --attempts "$attempts" --minutes 60
+printf 'Показать в конце локальную сводку без ключей и сообщений? [yes/N] · '
+IFS= read -r answer
+set --
+if [ "$answer" = yes ]; then set -- --report; fi
+exec "$here/runtime/bin/python3.13" -IB "$here/plugins/codex-pair/main.py" device-check --guest "$host" --attempts "$attempts" --minutes 60 "$@"

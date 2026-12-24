@@ -1,13 +1,14 @@
 """Two disposable participants, real iroh loopback, no provider account."""
 
 import asyncio
+import json
 import sys
 import unittest
 from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock, patch
 
 import iroh
-from codex_pair import account
+from codex_pair import account, diagnostics, submission
 from codex_pair import device_check as trial
 from fake_vault import use_test_vault
 from test_network_processes import address
@@ -68,12 +69,17 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
                 patch("sys.stdin.isatty", return_value=True),
                 patch("sys.stdout.isatty", return_value=True),
                 patch("builtins.input", return_value="yes"),
-                patch("builtins.print"),
+                patch("builtins.print") as output,
                 patch.object(
                     trial, "terminal", return_value=AsyncMock(side_effect=["", "stop"])
                 ),
             ):
-                await trial.run(None, 1, 0)
+                await trial.run(None, 1, 0, report=True)
+                messages = [c.args[0] for c in output.call_args_list if c.args and c.args[0].startswith("REPORT ")]
+                self.assertEqual(len(messages), 1)
+                summary = json.loads(messages[0].removeprefix("REPORT "))
+                self.assertEqual(summary["scope"], "host")
+                self.assertIsNone(summary["connection"])
             bind.assert_not_awaited()
         self.solve.assert_not_awaited()
 
@@ -271,6 +277,20 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("agent-teamwork/commit/" + "a" * 40, "\n".join(events))
             self.assertNotIn("excluded.txt", str(b.history()))
             self.assertEqual(b.auto_usage()["used"], expected)
+            if series:
+                report = diagnostics.report(a, link=left, scope="host")
+                guest = diagnostics.report(b, link=right, scope="guest")
+                self.assertEqual(guest["audit"]["model_reservations"], expected)
+                self.assertEqual(guest["audit"]["model_admissions"],
+                                 sum(row["event"] == "model_allowed" for row in b.audit()))
+                self.assertGreater(report["audit"]["deliveries"], report["audit"]["distinct_deliveries"])
+                route = report["connection"]
+                self.assertEqual(route["before"], "direct")
+                self.assertEqual(route["after"], "direct")
+                self.assertGreaterEqual(route["disconnects"], 1)
+                self.assertGreaterEqual(route["recovery_ms"], 0)
+                for private in (a.code, b.code, trial.INPUT, trial.CONTENT, trial.HELLO):
+                    self.assertNotIn(private, str([report, guest]))
             return events
 
     async def test_real_transport_task_receipt_and_update_request(self):
@@ -295,8 +315,13 @@ class DeviceCheck(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.guest.auto_usage()["used"], 0)
 
     async def test_complete_series_with_three_distinct_tasks(self):
-        self.solve.side_effect = [answer for _, answer in trial.CASES]
+        async def submit(task):
+            submission.before_send()
+            return dict(trial.CASES)[task["text"]]
+
+        self.solve.side_effect = submit
         events = "\n".join(await self.exercise(3, series=True))
+        self.assertEqual(diagnostics.report(self.guest)["audit"]["model_admissions"], 3)
         timings = list(trial.task_timings(self.host))
         self.assertEqual(
             [(n, count) for n, count, _ in timings], [(1, 1), (2, 1), (3, 1)]

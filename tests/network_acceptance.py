@@ -4,13 +4,11 @@ import argparse
 import asyncio
 import json
 import os
-import platform
 import socket
 import sys
 import tempfile
 import time
 from contextlib import asynccontextmanager
-from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -19,7 +17,7 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[1] / "plugins/codex-pair/src"),
 ]
 
-from codex_pair import __version__, account, vault
+from codex_pair import account, diagnostics, vault
 from codex_pair.files import CODE, check
 from codex_pair.link import Link, address
 from codex_pair.membership import validate
@@ -51,6 +49,7 @@ class Run:
         self.stage = "init"
         self.started = time.monotonic()
         self.paths = set()
+        self.sessions = []
         self.project = None
 
     async def open(self, create=False):
@@ -122,6 +121,7 @@ class Run:
                 finally:
                     self.paths.update(c["path"] for c in link.contacts.values())
                     self.paths.add(link.last)
+                    self.sessions.append(diagnostics.routes(link.delivery_status()))
                     for task in tasks:
                         task.cancel()
         finally:
@@ -300,15 +300,18 @@ class Run:
                         == ("ok",),
                         "Queue integrity",
                     )
+                    summary = diagnostics.report(self.project, scope="synthetic")
                     return dict(
                         ok=True,
                         role=self.role,
                         paths=paths,
-                        runtime=platform.python_version(),
-                        app=__version__,
-                        iroh=version("iroh"),
-                        os=platform.system(),
-                        arch=platform.machine(),
+                        runtime=summary["python"],
+                        app=summary["app"],
+                        iroh=summary["iroh"],
+                        os=summary["os"],
+                        arch=summary["arch"],
+                        diagnostics=summary,
+                        sessions=self.sessions,
                         elapsed=round(time.monotonic() - self.started, 1),
                         **report,
                     )

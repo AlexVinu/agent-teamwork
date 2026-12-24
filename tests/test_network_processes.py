@@ -162,6 +162,17 @@ class Processes(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(result["ok"])
                 self.assertEqual(result["paths"], ["direct"])
                 self.assertEqual(result["duplicates"], 0)
+                self.assertEqual(result["diagnostics"]["scope"], "synthetic")
+                self.assertTrue(result["sessions"])
+                for session in result["sessions"]:
+                    self.assertEqual((session["first"], session["last"]), ("direct", "direct"))
+                for private in ("input.txt", "blocked.txt", "checkpoint", "127.0.0.1", str(home)):
+                    self.assertNotIn(private, str(result["diagnostics"]))
+            owner, worker = (json.loads(row[0])["diagnostics"] for row in outputs)
+            self.assertEqual(owner["queue"]["out"]["task"], {"answered": 2})
+            self.assertEqual(worker["queue"]["out"]["answer"], {"delivered": 2})
+            self.assertEqual(worker["audit"]["received_with_attachment"], 1)
+            self.assertEqual(owner["audit"]["distinct_received"], 3)
             self.assertEqual(json.loads(outputs[0][0])["denied_files"], 1)
             self.assertEqual(json.loads(outputs[1][0])["restarts"], 2)
         finally:

@@ -790,7 +790,7 @@ class Project:
             )
             self.insert(peer, "in", d)
 
-    def worker_status(self):
+    def worker_status(self, *, include_delivery=False):
         try:
             info = json.loads(status_io((self.state / "status.json").read_bytes))
         except FileNotFoundError:
@@ -798,6 +798,8 @@ class Project:
         now = time.time()
         if not 0 <= now - info["timestamp"] < 15:
             return None
+        if not include_delivery:
+            info.pop("delivery", None)
         epoch = self.grant_epoch()
         if info.get("auto") and info.get("auto_epoch") != epoch:
             info.update(auto=False, generating=False, remaining=0, reports=0,

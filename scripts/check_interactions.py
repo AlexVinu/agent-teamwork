@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {
     "fastmcp": ("mcp", "interactions", "desktop_chat"),
     "providers": ("agents", "gemini", "model_cli", "inference"),
-    "network": ("network_processes", "device_check"),
+    "network": ("network_processes", "device_check", "diagnostics"),
     "team": ("team", "panel","governance"),
     "safety": ("consent", "privacy", "vault", "quarantine", "transfer"),
     "git": ("git",),

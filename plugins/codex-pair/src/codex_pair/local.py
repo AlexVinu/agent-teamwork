@@ -136,6 +136,8 @@ class LocalLink(Link):
             self.p.finish_delivery(peer, item, accepted=True)
         for link, other in ((self, peer), (dest, sender)):
             link.last = "local"
+            if item is not None:
+                link.delivery.delivered("local")
             if link.can_probe(other):
                 link.contacts[other] = {"timestamp": time.time(), "path": "local"}
         if item is None and dest.offers_slot(sender):

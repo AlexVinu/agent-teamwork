@@ -53,6 +53,7 @@ def parse():
     trial.add_argument("--guest", metavar="HOST_PUBLIC_ID")
     trial.add_argument("--minutes", type=int, default=30)
     trial.add_argument("--attempts", type=int, choices=range(4), default=0)
+    trial.add_argument("--report", action="store_true", help="Показать локальную сводку без ключей и сообщений")
     init = sub.add_parser("init")
     init.add_argument("--owner", "--name", metavar="NAME")
     init.add_argument("--management", choices=("managed","equal"))
@@ -116,6 +117,7 @@ def parse():
     checkout.add_argument("destination", type=Path)
     sub.add_parser("rollback").add_argument("id")
     sub.add_parser("audit").add_argument("--limit", type=int, default=100)
+    sub.add_parser("report", help="Показать локальную сводку очереди и связи без ключей и сообщений")
     sub.add_parser("requests")
     sub.add_parser("approve-request").add_argument("id")
     sub.add_parser("decline-request").add_argument("id")
@@ -202,7 +204,7 @@ async def execute(args):
     if op == "device-check":
         from codex_pair.device_check import run
         check(provider == "codex", "Для проверки выберите Codex")
-        return await run(args["guest"], args["minutes"], args["attempts"])
+        return await run(args["guest"], args["minutes"], args["attempts"], report=args["report"])
     if op in ("codex-login", "codex-logout"):
         check(provider == "codex", "Выберите Codex")
         login = op == "codex-login"
@@ -260,6 +262,10 @@ async def execute(args):
             return await terminal.git_action(p, op, args)
         elif op == "audit":
             print(json.dumps(p.audit(args["limit"])))
+        elif op == "report":
+            from codex_pair.diagnostics import report
+
+            print(json.dumps(report(p), indent=2))
         elif op == "requests":
             print(json.dumps(consent.receipts(p), indent=2))
         elif op in ("approve-request", "decline-request"):

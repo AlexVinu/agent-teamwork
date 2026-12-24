@@ -19,6 +19,7 @@ from . import (
     synchronization,
 )
 from .agents import DESKTOP_CLIENTS
+from .diagnostics import Routes
 from .files import MAX_WIRE, check
 from .inference import LowMemory
 from .native import check_database, status_io, worker_lock
@@ -70,6 +71,7 @@ class Link:
         self.network = None
         self.mixed = False
         self.last = "waiting"
+        self.delivery = Routes()
         self.error = None
         self.model_error = None
         self.contacts = {}
@@ -140,6 +142,7 @@ class Link:
         return True
 
     async def accept(self, incoming):
+        endpoint = self.endpoint
         conn = None
         try:
             async with asyncio.timeout(90):
@@ -184,6 +187,9 @@ class Link:
                 ):
                     ack = b"rejected"
                 self.last = route(conn)
+                if (raw != PING and ack != b"rejected" and not self.reconnecting
+                        and self.endpoint is endpoint):
+                    self.delivery.delivered(self.last)
                 send = stream.send()
                 await send.write_all(ack)
                 await send.finish()
@@ -219,6 +225,7 @@ class Link:
             if self.closing:
                 return
             self.reconnecting = True
+            self.delivery.disconnected()
             synchronization.reconnect(self.p)
             self.contacts = {k:v for k,v in self.contacts.items() if v["path"] == "local"}
             if not self.endpoint.is_closed():
@@ -321,7 +328,8 @@ class Link:
             iroh.EndpointId.from_bytes(bytes.fromhex(peer)), None, addresses
         )
         async with asyncio.timeout(100):
-            conn = await self.endpoint.connect(dest, ALPN)
+            endpoint = self.endpoint
+            conn = await endpoint.connect(dest, ALPN)
             try:
                 check(
                     conn.remote_id().to_bytes().hex() == peer and conn.alpn() == ALPN,
@@ -372,6 +380,8 @@ class Link:
                 check(ack in (item.encode(), b"rejected"), "Ошибка подтверждения")
                 self.last = route(conn)
                 if ack == item.encode():
+                    if not self.reconnecting and self.endpoint is endpoint:
+                        self.delivery.delivered(self.last)
                     self.seen(peer, conn)
                 self.p.finish_delivery(peer, item, accepted=ack == item.encode())
             finally:
@@ -599,6 +609,9 @@ class Link:
             "model_error": self.model_error,
         }
 
+    def delivery_status(self):
+        return {"mode": "mixed" if self.mixed else self.network, "delivery": self.delivery.snapshot()}
+
     async def health(self):
         path = self.p.state / "status.json"
         while True:
@@ -607,7 +620,7 @@ class Link:
                 json.dumps(
                     {
                         "timestamp": time.time(),
-                        "mode": "mixed" if self.mixed else self.network,
+                        **self.delivery_status(),
                         "last_path": self.last,
                         **self.auto_status(),
                         "retry": self.error,

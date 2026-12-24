@@ -114,6 +114,7 @@ def verify(package, key, current):
             "src/codex_pair/privacy.py",
             "src/codex_pair/roles.py",
             "src/codex_pair/device_check.py",
+            "src/codex_pair/diagnostics.py",
             "src/codex_pair/code_trial.py",
             "src/codex_pair/governance.py",
             "src/codex_pair/settings.py",
