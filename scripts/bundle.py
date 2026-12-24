@@ -190,7 +190,8 @@ def build(runtime, output, *, lifecycle=False):
         subprocess.run([base / ("pair.cmd" if WINDOWS else "pair"), "--help"],
                        env=env, check=True, stdout=subprocess.DEVNULL)
         if lifecycle:
-            subprocess.run([python, "-IB", ROOT / "tests/installed_lifecycle.py"],
+            # Match the installed Windows launcher even with redirected CI output.
+            subprocess.run([python, "-IB", "-X", "utf8", ROOT / "tests/installed_lifecycle.py"],
                            env=env, check=True, timeout=600)
 
 

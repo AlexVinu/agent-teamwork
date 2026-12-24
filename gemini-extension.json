@@ -1,6 +1,6 @@
 {
   "name": "agent-teamwork",
-  "version": "0.9.0-beta.17",
+  "version": "0.9.0-beta.18",
   "mcpServers": {
     "agent_teamwork": {
       "command": "/bin/sh",

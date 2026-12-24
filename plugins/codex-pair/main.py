@@ -147,6 +147,8 @@ def parse():
         ("git-collect", "Принять патч без создания коммита"),
     ):
         command = sub.add_parser(action_name, help=message)
+        command.add_argument("--full-history", action="store_true",
+                             help="Согласовать Git bundle со всей историей ветки вместо выбранных файлов")
         if action_name == "git-receive":
             command.add_argument("sender")
         command.add_argument("id")

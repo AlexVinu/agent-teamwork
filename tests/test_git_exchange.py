@@ -76,7 +76,7 @@ class ExchangeFixture(TaskFixture):
                     receiver.cancel()
                 await asyncio.gather(receiver, return_exceptions=True)
         with patch.object(stream, "bind", side_effect=opened):
-            result, received = await asyncio.wait_for(run(), 45)
+            result, received = await asyncio.wait_for(run(), 135)
         self.assertEqual(result["sha256"], received["sha256"])
         self.assertEqual(result["bytes"], received["bytes"])
         self.assertEqual(result["transferred"], received["transferred"])

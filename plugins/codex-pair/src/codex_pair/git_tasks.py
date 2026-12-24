@@ -248,10 +248,12 @@ def prepare(p, task, patch):
     result = data.apply_patch(original, patch, p.key)
     plan = {key: task[key] for key in ("id", "project", "profile", "revision", "epoch", "text",
                                        "agent", "peer", "base", "source", "branch", "scope", "files")}
-    via_peer = task.get("received", {}).get("sha256") == data.digest(patch)
+    via_peer = task.get("received_patch", task.get("received", {})).get("sha256") == data.digest(patch)
     plan.update(target=task.get("reference_base", task["base"]),
                 origin=task["directory"] if local else "iroh" if via_peer else "patch", bytes=len(patch),
                 patch_sha256=data.digest(patch), changes=fingerprints(result), diff=patch.decode())
+    if via_peer and task["received"].get("tip"):
+        plan["received_commit"] = task["received"]["tip"]
     return plan, result
 
 
@@ -287,6 +289,7 @@ def finish(p, key, *, patch=None, confirmed=None):
         tree = data.write_tree(p.root, result, task["base"])
         commit = data.oid(data.git(p.root, "commit-tree", tree, "-p", task["base"],
                                    "-m", "Teamwork " + key, date=task["created"]))
+        check(plan.get("received_commit", commit) == commit, "Изменился полученный коммит")
         inputs(p, task)
         create_branch(p.root, task["branch"], commit, verify={task["source"]: plan["target"]})
         task.update(state="review", result=commit, changes=plan["changes"], origin=plan["origin"],

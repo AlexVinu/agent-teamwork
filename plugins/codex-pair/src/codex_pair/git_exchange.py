@@ -4,19 +4,22 @@ import json
 from pathlib import Path
 
 from . import git_archive, git_data as data, git_stream as stream, git_tasks as tasks
-from . import governance, maintenance, permissions, synchronization as sync
+from . import git_bundle, git_full, governance, maintenance, permissions, synchronization as sync
 from .files import CODE, MAX_WIRE, MSG_ID, check
 from .membership import eligible, encode, private_file
 from .privacy import secret_check
 
 REMOTE = "git-in/"
 OPS = ("git-send", "git-receive", "git-return", "git-collect")
+LIMITS = {"patch": MAX_WIRE, "snapshot": git_archive.MAX_ARCHIVE,
+          "history": git_bundle.MAX_BUNDLE, "result": git_bundle.MAX_BUNDLE}
 STALE = "Изменились задача, права или участник. Проверьте заново"
 
 
 def cache(p, kind, digest):
-    check(kind in ("patch", "snapshot") and CODE.fullmatch(digest), "Неверная запись передачи")
-    return p.state / ("git-" + digest + (".patch" if kind == "patch" else ".tar"))
+    check(kind in LIMITS and CODE.fullmatch(digest), "Неверная запись передачи")
+    suffix = {"patch": ".patch", "snapshot": ".tar"}.get(kind, ".bundle")
+    return p.state / ("git-" + digest + suffix)
 
 
 def retain(p, kind, header, raw):
@@ -28,7 +31,7 @@ def retain(p, kind, header, raw):
 
 
 def load(p, kind, header):
-    limit = MAX_WIRE if kind == "patch" else git_archive.MAX_ARCHIVE
+    limit = LIMITS[kind]
     raw = data.read_packet(cache(p, kind, header["sha256"]), limit)
     check(len(raw) == header["size"] and data.digest(raw) == header["sha256"],
           "Сохранённая копия изменилась")
@@ -61,7 +64,7 @@ def incoming(p, key=None):
     with p.transaction():
         if key is not None:
             task = remote_task(p, key)
-            guard(p, dict(task, op="git-return", roster=sync.digest(p.doc)))
+            guard(p, dict(task, op="git-return", roster=sync.digest(p.doc), full=task["scope"] == "history"))
             return task
         rows = p.db.execute("SELECT v FROM state WHERE k GLOB 'git-in/*' ORDER BY rowid DESC LIMIT 100")
         return [{k: task.get(k) for k in ("id", "peer", "closed", "sent")}
@@ -94,15 +97,16 @@ def guard(p, plan):
           "Для обмена разрешите приём файлов от этого участника и обе стороны обмена файлами")
     if plan["op"] in ("git-send", "git-collect"):
         task = tasks.record(p, plan["id"])
-        check(task["peer"] == peer and task["scope"] == "snapshot"
+        check(task["peer"] == peer and task["scope"] == ("worktree" if plan["full"] else "snapshot")
               and task["state"] == "working" and task["files"] == plan["files"]
-              and task["snapshot"] == plan["snapshot"], STALE)
+              and task.get("snapshot", task["base"]) == plan["snapshot"], STALE)
         tasks.basis(p, task)
     else:
         worker_rights(p, peer, plan["files"])
         task = remote_task(p, plan["id"], required=plan["op"] == "git-return")
         if task:
             check(task["peer"] == peer and task["files"] == plan["files"]
+                  and task["scope"] == ("history" if plan["full"] else "snapshot")
                   and task["directory"] == plan["directory"], STALE)
     return task
 
@@ -131,7 +135,16 @@ def intent(p, plan):
 
 
 def outgoing(p, plan, task):
-    if plan["op"] == "git-send":
+    extra = {}
+    if plan["full"]:
+        if plan["op"] == "git-send":
+            payload, tip = git_full.start(p, task, plan)
+            text = task["text"]
+        else:
+            payload, tip = git_full.reply(p, plan, task, load(p, "history", task["header"]))
+            text = ""
+        extra = {"tip": tip, "created": task["created"]}
+    elif plan["op"] == "git-send":
         original = tasks.inputs(p, task)
         secret_check(task["text"], key=p.key)
         payload = git_archive.make(original, task["snapshot"])
@@ -146,8 +159,8 @@ def outgoing(p, plan, task):
         data.apply_patch(original, payload, p.key)
         text = ""
         plan["diff"] = payload.decode()
-    header = dict(intent(p, plan), files=task["files"], snapshot=task["snapshot"], text=text,
-                  size=len(payload), sha256=data.digest(payload))
+    header = dict(intent(p, plan), files=task["files"], snapshot=plan["snapshot"], text=text,
+                  size=len(payload), sha256=data.digest(payload), **extra)
     prior = task.get("sent")
     check(not prior or prior["receipt"] == stream.receipt(header).decode(),
           "Уже согласован другой результат. Нужна новая задача")
@@ -160,10 +173,13 @@ def prepare(p, op, args):
     key = args["id"]
     check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID задачи")
     sender = op in ("git-send", "git-return")
-    kind = "snapshot" if op in ("git-send", "git-receive") else "patch"
+    full = args.get("full_history", False)
+    check(type(full) is bool, "Проверьте режим истории")
+    sending_task = op in ("git-send", "git-receive")
+    kind = ("history" if full else "snapshot") if sending_task else ("result" if full else "patch")
     net = stream.network(listen=args["listen"], remote=args.get("route"),
                          internet=args["internet"], sender=sender)
-    plan = {"op": op, "id": key, "kind": kind, "profile": p.code, "project": str(p.root),
+    plan = {"op": op, "id": key, "kind": kind, "full": full, "profile": p.code, "project": str(p.root),
             "epoch": p.grant_epoch(), "roster": sync.digest(p.doc), "network": net}
     if op == "git-receive":
         peer = p.resolve(args["sender"])
@@ -172,8 +188,10 @@ def prepare(p, op, args):
     else:
         task = remote_task(p, key) if op == "git-return" else tasks.record(p, key)
         peer, names = task["peer"], task["files"]
-        check(task["scope"] == "snapshot", "Эта команда передаёт только ограниченный снимок")
-        plan["snapshot"] = task["snapshot"]
+        scope = ("history" if op == "git-return" else "worktree") if full else "snapshot"
+        check(task["scope"] == scope,
+              "Проверьте режим задачи. По умолчанию разрешён только ограниченный снимок")
+        plan["snapshot"] = task["snapshot"] if "snapshot" in task else task["base"]
         if op == "git-return":
             plan["directory"] = task["directory"]
         if op == "git-collect":
@@ -187,15 +205,22 @@ def validate(p, plan, header):
     task = guard(p, plan)
     expected = intent(p, plan)
     fields = {"files", "snapshot", "text", "size", "sha256"}
+    if plan["full"]:
+        fields.update(("tip", "created"))
     check(isinstance(header, dict) and header.keys() == expected.keys() | fields
           and encode({k: header[k] for k in expected}) == encode(expected)
           and header["files"] == plan["files"], "Неверная передача или список путей")
-    patch = plan["kind"] == "patch"
-    limit = MAX_WIRE if patch else git_archive.MAX_ARCHIVE
+    patch = plan["kind"] in ("patch", "result")
+    limit = LIMITS[plan["kind"]]
     check(type(header["size"]) is int and 0 < header["size"] <= limit
           and isinstance(header["sha256"], str) and CODE.fullmatch(header["sha256"])
-          and isinstance(header["snapshot"], str) and len(header["snapshot"]) == 40
+          and isinstance(header["snapshot"], str) and (plan["full"] or len(header["snapshot"]) == 40)
           and data.OID.fullmatch(header["snapshot"]), "Неверные размер или идентификатор")
+    if plan["full"]:
+        check(git_bundle.algorithm(header["tip"]) == git_bundle.algorithm(header["snapshot"])
+              and type(header["created"]) is int and 0 < header["created"] < 2**40
+              and (header["created"] == task["created"] if patch else header["tip"] == header["snapshot"]),
+              "Проверьте историю задачи")
     if patch:
         check(header["snapshot"] == plan["snapshot"] and header["text"] == "", STALE)
         old = task.get("received")
@@ -207,6 +232,8 @@ def validate(p, plan, header):
     check(not old or old == header, "Этот ID уже занят другой передачей")
     if old:
         load(p, plan["kind"], old)
+        if plan["kind"] == "result":
+            load(p, "patch", task["received_patch"])
         if not patch:
             tasks.checkout(p, task)
         return True
@@ -218,24 +245,36 @@ def persist(p, plan, header, raw):
         validate(p, plan, header)
         check(data.digest(raw) == header["sha256"] and len(raw) == header["size"], "Передача повреждена")
         key = plan["id"]
-        if plan["kind"] == "patch":
+        if plan["kind"] in ("patch", "result"):
             task = tasks.record(p, key)
-            data.apply_patch(tasks.inputs(p, task), raw, p.key)
-            retain(p, "patch", header, raw)
-            tasks.save(p, dict(task, received=header))
+            if plan["full"]:
+                patch = git_full.receive_result(p, task, header, raw)
+                retain(p, "result", header, raw)
+            else:
+                data.apply_patch(tasks.inputs(p, task), raw, p.key)
+                patch = raw
+            summary = {"size": len(patch), "sha256": data.digest(patch)}
+            retain(p, "patch", summary, patch)
+            tasks.save(p, dict(task, received=header, received_patch=summary))
             return
-        original = git_archive.read(raw, plan["files"], header["snapshot"], p.key)
         folder = destination(p, key, plan["directory"])
-        retain(p, "snapshot", header, raw)
-        if remote_task(p, key, required=False):
+        existing = bool(remote_task(p, key, required=False))
+        if plan["full"]:
+            git_full.install(p, plan, header, raw, folder, existing=existing)
+        else:
+            original = git_archive.read(raw, plan["files"], header["snapshot"], p.key)
+        retain(p, plan["kind"], header, raw)
+        if existing:
             return  # A lost ACK must never overwrite edits in the received working copy.
-        folder.mkdir(mode=0o700)
-        check(data.seed(folder, original, checkout=True) == header["snapshot"], STALE)
+        if not plan["full"]:
+            folder.mkdir(mode=0o700)
+            check(data.seed(folder, original, checkout=True) == header["snapshot"], STALE)
         info = folder.stat()
         p.save(REMOTE + key, {
             "id": key, "project": str(p.root), "profile": p.code, "peer": plan["peer"],
             "revision": p.doc["revision"], "epoch": p.grant_epoch(), "directory": str(folder),
-            "folder_id": [info.st_dev, info.st_ino], "files": plan["files"], "scope": "snapshot",
+            "folder_id": [info.st_dev, info.st_ino], "files": plan["files"], "scope": plan["kind"],
+            "created": header.get("created"),
             "header": header, "snapshot": header["snapshot"],
         })
 
@@ -245,10 +284,10 @@ def received(p, key):
         tasks.owner(p)
         task = tasks.record(p, key)
         header = task.get("received")
-        check(header and task["scope"] == "snapshot" and task["state"] == "working",
+        check(header and task["state"] == "working",
               "Нет полученного патча для этой задачи")
         tasks.basis(p, task)
-        return load(p, "patch", header)
+        return load(p, "patch", task.get("received_patch", header))
 
 
 def note(p, plan, delivered):

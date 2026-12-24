@@ -46,7 +46,7 @@ def run(home):
         AUDIT["check_installed"](BUNDLE, plugin, runtime=app / "runtime", target=target)
 
     def install():
-        subprocess.run([sys.executable, "-IB", BUNDLE / "scripts/install.py", "runtime"],
+        subprocess.run([sys.executable, "-IB", "-X", "utf8", BUNDLE / "scripts/install.py", "runtime"],
                        cwd=home, check=True, timeout=180)
         version(__version__)
 
@@ -128,6 +128,8 @@ def run(home):
 
 
 if __name__ == "__main__":
+    if os.name == "nt":
+        assert sys.flags.utf8_mode, "Run this check with the same -X utf8 option as pair.cmd"
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
         env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "LANG")
