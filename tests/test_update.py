@@ -65,7 +65,7 @@ class UpdateFixture:
 class Update(UpdateFixture, unittest.TestCase):
     def test_signed_lock_covers_native_modules_on_intel_as_well_as_wheels(self):
         pins = BUILD.__globals__["runtime_pins"]((ROOT / "requirements.txt").read_text())
-        for package in ("iroh", "caio", "cryptography"):
+        for package in ("iroh", "caio", "cryptography", "tuf", "securesystemslib", "urllib3"):
             self.assertIn(package+"=="+update.metadata.version(package), pins)
             with self.assertRaisesRegex(ValueError, "обязательные"):
                 update.check_runtime([pin for pin in pins if not pin.startswith(package+"==")])

@@ -97,17 +97,33 @@ The full package supplies the license text also applicable to Slim.
 | [rich-rst 2.2.0](https://pypi.org/project/rich-rst/2.2.0/) | MIT |
 | [rpds-py 2026.9.1](https://pypi.org/project/rpds-py/2026.9.1/) | MIT |
 | [secretstorage 3.5.0](https://pypi.org/project/secretstorage/3.5.0/) | BSD-3-Clause |
+| [securesystemslib 1.6.0](https://pypi.org/project/securesystemslib/1.6.0/) | MIT AND CC0-1.0 |
 | [segno 1.6.6](https://pypi.org/project/segno/1.6.6/) | BSD-3-Clause |
 | [sse-starlette 4.0.1](https://pypi.org/project/sse-starlette/4.0.1/) | BSD-3-Clause |
 | [starlette 1.11.2](https://pypi.org/project/starlette/1.11.2/) | BSD-3-Clause |
 | [truststore 0.10.5](https://pypi.org/project/truststore/0.10.5/) | MIT |
+| [tuf 7.0.1](https://pypi.org/project/tuf/7.0.1/) | MIT |
 | [typing-extensions 4.16.0](https://pypi.org/project/typing-extensions/4.16.0/) | PSF-2.0 |
 | [typing-inspection 0.4.5](https://pypi.org/project/typing-inspection/0.4.5/) | MIT |
 | [uncalled-for 0.7.0](https://pypi.org/project/uncalled-for/0.7.0/) | MIT |
+| [urllib3 2.8.1](https://pypi.org/project/urllib3/2.8.1/) | MIT AND PSF-2.0 |
 | [uvicorn 0.58.0](https://pypi.org/project/uvicorn/0.58.0/) | BSD-3-Clause |
 | [watchfiles 1.3.0](https://pypi.org/project/watchfiles/1.3.0/) | MIT |
 | [websockets 17.4](https://pypi.org/project/websockets/17.4/) | BSD-3-Clause |
 | [zipp 4.1.2](https://pypi.org/project/zipp/4.1.2/) | MIT |
+
+## Update catalog
+
+* python-tuf is used under the MIT option. We retain both upstream license
+  files. securesystemslib includes pyca/ed25519 with its CC0 1.0 dedication
+  in _vendor/ed25519/LICENSE. External signing services are not used.
+* urllib3 retains Python Software Foundation License Version 2 for portions
+  of connection.py, util/connection.py and util/ssl_match_hostname.py.
+  Copyright (c) 2001-2023 Python Software Foundation. All Rights Reserved.
+  Upstream adapted connection and socket handling, backported HTTP tunnel
+  and header checks and removed commonName support. Teamwork ships the
+  unmodified wheel. See the PSF agreement below and the CPython license
+  in the interpreter directory.
 
 ## Native builds and changes
 
@@ -463,6 +479,84 @@ foldhash 0.2.0, slotmap 1.1.1.
 
 Identical texts may be printed once for several components. This supplement
 does not replace the per-file terms retained with the installed packages.
+
+### tuf 7.0.1
+
+~~~~text
+The MIT License (MIT)
+
+Copyright (c) 2010 New York University
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+
+### securesystemslib 1.6.0
+
+~~~~text
+The MIT License (MIT)
+
+Copyright (c) 2016 Santiago Torres
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+
+### urllib3 2.8.1
+
+~~~~text
+MIT License
+
+Copyright (c) 2008-2020 Andrey Petrov and contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
 
 ### Apache License 2.0 (including FastMCP and FastMCP Slim), ring 0.17.14 / src/polyfill/once_cell/LICENSE-APACHE
 

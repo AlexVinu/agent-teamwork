@@ -38,6 +38,7 @@ def parse():
     sub = cli.add_subparsers(dest="op", required=True)
     update = sub.add_parser("update", help="Проверить подписанный пакет")
     update.add_argument("package", type=Path)
+    update.add_argument("--catalog", action="store_true", help="Выбрать обновление из локальной папки TUF")
     update.add_argument("--apply", action="store_true")
     sub.add_parser("stop-auto", help="Остановить автоответы профиля и оставить связь включённой")
     sub.add_parser("stop-all", help="Остановить все панели и связь этой установки")
@@ -167,7 +168,7 @@ async def main():
         return window()
     if args["op"] == "update":
         from codex_pair.update import run
-        return run(args["package"], args["apply"])
+        return run(args["package"], args["apply"], catalog=args["catalog"])
     if args["op"] == "desktop-mcp":
         from codex_pair.desktop_chat import serve
 

@@ -32,7 +32,8 @@ def version(value):
 def check_runtime(pins):
     """App-only upgrades cannot silently change interpreter dependencies."""
     check(isinstance(pins, list) and 1 <= len(pins) <= 500, "Нет описания среды")
-    required = {"fastmcp", "fastmcp-slim", "keyring", "pydantic", "mcp", "iroh", "caio", "cryptography"}
+    required = {"fastmcp", "fastmcp-slim", "keyring", "pydantic", "mcp", "iroh", "caio",
+                "cryptography", "tuf", "securesystemslib", "urllib3"}
     for pin in pins:
         requirement = Requirement(pin)
         check(
@@ -106,6 +107,7 @@ def verify(package, key, current):
         {
             "main.py",
             "src/codex_pair/update.py",
+            "src/codex_pair/catalog.py",
             "src/codex_pair/tools.py",
             "src/codex_pair/mcp_server.py",
             "src/codex_pair/vault.py",
@@ -313,7 +315,7 @@ def plan_manifests(base, descriptors, current, target):
     return expected, replacements
 
 
-def install(base, package, current, confirm, *, preview=None):
+def install(base, package, current, confirm, *, preview=None, revalidate=None):
     plugin = base / "market/plugins/codex-pair"
     key = base / "publisher.pub"
     trusted = publisher_key(key)
@@ -345,6 +347,8 @@ def install(base, package, current, confirm, *, preview=None):
             preview(current, target, clients, display)
         if not confirm():
             return False
+        if revalidate is not None:
+            revalidate()
         with maintenance.gate(base):
             check(
                 json.loads((plugin / ".codex-plugin/plugin.json").read_bytes())[
@@ -390,7 +394,15 @@ def install(base, package, current, confirm, *, preview=None):
                 return True
 
 
-def run(package, apply):
+def installer(catalog):
+    if catalog:
+        from .catalog import install as from_catalog
+
+        return from_catalog
+    return install
+
+
+def run(package, apply, *, catalog=False):
     check(
         Path(__file__).resolve().parents[2] == maintenance.PLUGIN.resolve(),
         "Запустите обновление из установленной копии",
@@ -405,7 +417,7 @@ def run(package, apply):
             and input("Остановить связь и обновить? [yes/N] ").strip() == "yes"
         )
 
-    install(maintenance.BASE, package, __version__, confirm)
+    installer(catalog)(maintenance.BASE, package, __version__, confirm)
 
 
 def window():
@@ -440,10 +452,19 @@ def window():
             (maintenance.BASE / "publisher.pub").is_file(),
             "Сначала установите доверенный открытый ключ издателя publisher.pub.",
         )
-        chosen = filedialog.askopenfilename(
-            parent=root, title="Подписанный пакет Agent Teamwork"
-        )
-        if chosen and install(
+        catalog = False
+        if (maintenance.BASE / "catalog-root.json").is_file():
+            catalog = messagebox.askyesnocancel(
+                "Источник обновления", "Выбрать папку локального каталога TUF?\n"
+                "«Нет» открывает отдельный подписанный пакет.", default="cancel", parent=root,
+            )
+            if catalog is None:
+                return
+        if catalog:
+            chosen = filedialog.askdirectory(parent=root, title="Локальный каталог TUF", mustexist=True)
+        else:
+            chosen = filedialog.askopenfilename(parent=root, title="Подписанный пакет Agent Teamwork")
+        if chosen and installer(catalog)(
             maintenance.BASE, Path(chosen), __version__, confirm, preview=preview
         ):
             messagebox.showinfo(

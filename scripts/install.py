@@ -175,6 +175,7 @@ PROBE = """
 import sqlite3, ssl, venv
 import iroh, segno, cffi, _cffi_backend, pycparser, caio
 import os, keyring
+from tuf.ngclient import Updater
 os.environ.update(FASTMCP_ENV_FILE=os.devnull, FASTMCP_TELEMETRY_MODE="off")
 from fastmcp import FastMCP
 FastMCP("probe", strict_input_validation=True, mask_error_details=True)

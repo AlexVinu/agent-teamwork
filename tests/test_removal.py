@@ -71,7 +71,15 @@ class Removal(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.base/"private-notes").is_file())
 
     def test_purge_only_selected_installation(self):
+        cache = self.base / "catalog-cache"
+        cache.mkdir(mode=0o700)
+        (cache / "timestamp.json").write_text("trusted")
+        self.assertNotIn("catalog-cache", api["plan"](self.base)["paths"])
+        with worker_lock(cache), self.assertRaises(ValueError):
+            self.remove(api["plan"](self.base, True))
+        self.assertTrue(cache.exists())
         self.remove(api["plan"](self.base, True))
+        self.assertFalse(cache.exists())
         self.assertFalse(self.project.config.exists())
         self.assertFalse(self.vault.items)
         self.assertTrue((self.base / "private-notes").exists())

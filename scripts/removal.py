@@ -52,6 +52,8 @@ APP = (
 CHAT_CHANNELS = ("chat-claude-desktop", "chat-gemini-desktop")
 DATA = (
     "appearance.json",
+    "catalog-cache",
+    "catalog-cache.lock",
     "connection-locks",
     *CHAT_CHANNELS,
     *(name + ".lock" for name in CHAT_CHANNELS),
@@ -246,7 +248,7 @@ def remove(base, approved, find_client, progress=print):
     maintenance.mkdir(mode=0o700, exist_ok=True)
     lock = NATIVE["worker_lock"]
     with lock(maintenance):
-        for pattern in ("maintenance/*-*", "projects/*", "agents/*/projects/*", *CHAT_CHANNELS):
+        for pattern in ("maintenance/*-*", "catalog-cache", "projects/*", "agents/*/projects/*", *CHAT_CHANNELS):
             for folder in base.glob(pattern):
                 if folder.is_dir():
                     owned(base, folder.relative_to(base))
