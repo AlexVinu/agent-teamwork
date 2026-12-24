@@ -84,3 +84,11 @@ Grant по строгому списку разрешённых SPDX-идент�
 включая условия [Font Awesome Free](https://fontawesome.com/license/free).
 Применение ограничено отдельным тестовым каталогом на macOS arm64 и Linux x86-64.
 Установщики, обновления и гостевой архив этих инструментов не содержат.
+
+Для локального сравнения фильтров в beta.14 проверен отдельный
+[Gitleaks CLI 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)
+для macOS arm64 под [MIT](https://github.com/gitleaks/gitleaks/blob/v8.30.1/LICENSE).
+Сверены контрольные суммы архива и 65 Go-модулей, лицензии и вложенные
+уведомления. Среди условий есть MIT, BSD, Apache-2.0, MPL-2.0 и CC0.
+В [тесте](../tests/check_git_privacy.py) используется одноразовая история Git.
+Сканер и GitHub Action не входят в поставку и для работы приложения не нужны.

@@ -112,6 +112,19 @@ class Privacy(unittest.IsolatedAsyncioTestCase):
         for value in (self.other, self.p.code, token[:32], "a" * 40, "b" * 64):
             secret_check(value)
 
+    def test_incoming_webhooks_are_credentials_even_in_patches(self):
+        dummy = "X" * 30
+        for path in ["hooks.slack.com/services/TEAM/APP/",
+                     "hooks.slack-gov.com/services/TEAM/APP/",
+                     "discord.com/api/v10/webhooks/123456/",
+                     "canary.discordapp.com/api/webhooks/123456/"]:
+            raw = "+callback = https://" + path + dummy
+            for value in (raw, raw.replace("/", "%2F"), raw.replace("/", "\\/")):
+                with self.assertRaises(ValueError):
+                    secret_check(value)
+                self.assertNotIn(dummy, safe_error(ValueError(value)))
+        secret_check("https://hooks.slack.com/services/")
+
     async def test_exact_key_encodings_and_safe_public_id(self):
         raw = self.p.key.to_bytes()
         for value in (

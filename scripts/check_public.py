@@ -24,6 +24,8 @@ EXPECTED = {
     "tests/test_jobs.py",
     "tests/test_actions.py",
     "tests/check_translations.py",
+    "tests/check_git_privacy.py",
+    "tests/test_boundaries.py",
     "tests/check_properties.py",
     "tests/requirements-properties.txt",
     "tests/codex_loopback.py",

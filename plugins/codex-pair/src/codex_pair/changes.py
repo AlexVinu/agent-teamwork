@@ -179,6 +179,7 @@ def assign(p, file, text, to=None, area=None):
             "INSERT INTO edits VALUES(?,?,?,'pending','')",
             (job["id"], file, cfg["base"]),
         )
+        p.save("edit_epoch/" + job["id"], p.grant_epoch())
         return job
 
 
@@ -224,6 +225,10 @@ def edit_result(p, key, path):
 
 
 def commit(p, key, path, base):
+    # A reply from a previous grant (including an unversioned legacy lease)
+    # must not create a branch automatically after the same rights return.
+    check(p.get("edit_epoch/" + key) == p.grant_epoch(),
+          "Согласуйте задание заново после изменения прав")
     cfg = p.get("git", {})
     check(cfg.get("base") == base and cfg["mode"] in ("commit", "pr"), "Эталон изменён")
     original, content = edit_result(p, key, path)

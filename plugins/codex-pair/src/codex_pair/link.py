@@ -171,7 +171,7 @@ class Link:
                         check(self.can_probe(peer), "Нет доступа")
                         ack = SLOT if self.offers_slot(peer) else PONG
                     else:
-                        d = json.loads(raw)
+                        d = synchronization.decode(raw)
                         check(isinstance(d, dict) and purpose == ("roster" if d["kind"] == "roster" else "data"),
                               "Неверная цель")
                         check(self.network_peer(peer), "Маршрут изменился")

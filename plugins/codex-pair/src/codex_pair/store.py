@@ -782,14 +782,25 @@ class Project:
             self.db.execute("UPDATE q SET status='answered' WHERE id=?", (d["parent"],))
 
     def receive(self, peer, d, *, expected=None):
-        check(peer in self.team and not self.isolated(peer), "Обмен запрещён")
+        check(isinstance(peer, str) and peer in self.team and peer != self.code
+              and not self.isolated(peer), "Обмен запрещён")
+        check(isinstance(d, dict) and isinstance(d.get("id"), str)
+              and MSG_ID.fullmatch(d["id"]) and isinstance(d.get("kind"), str)
+              and len(encode(d)) <= MAX_WIRE, "Неверный пакет")
         if d["kind"] == "roster":
             check(
-                (peer == self.doc["owner"] or governance.modern(d["roster"])) and MSG_ID.fullmatch(d["id"]),
+                set(d) == {"kind", "id", "roster"} and isinstance(d["roster"], dict)
+                and (peer == self.doc["owner"] or governance.modern(d["roster"])),
                 "Только владелец",
             )
-            self.adopt(d["roster"], self.doc["owner"])
+            with self.transaction():
+                check(expected is None or self.doc == expected, "Состав изменился до получения")
+                self.adopt(d["roster"], self.doc["owner"])
             return
+        check(all(isinstance(d.get(field), str) for field in ("sender", "to", "project", "text"))
+              and ("file" not in d or isinstance(d["file"], dict))
+              and (d["kind"] != "answer" or isinstance(d.get("parent"), str)
+                   and MSG_ID.fullmatch(d["parent"])), "Неверное сообщение")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             check(expected is None or self.doc == expected, "Состав изменился до получения")
@@ -984,16 +995,18 @@ class Project:
             if not row or self.paused() or self.isolated(peer) or self.conflict(peer):
                 return None
             check(expected is None or self.doc == expected, "Состав изменился до отправки")
-            data = json.loads(row[0])
-            if data["kind"] == "roster":
-                return encode(dict(data, roster=self.doc))
-            if not self.confirmed(peer):
-                return None
             try:
+                data = synchronization.decode(row[0])
+                check(data["id"] == item, "Изменился идентификатор пакета")
+                if data["kind"] == "roster":
+                    check(set(data) == {"kind", "id"}, "Лишние поля состава")
+                    return encode(dict(data, roster=self.doc))
+                if not self.confirmed(peer):
+                    return None
                 self.authorize(self.code, peer, data)
                 # Recheck packets persisted before an upgrade or a filter change.
                 check_payload(data, self.key)
-            except ValueError:
+            except (ValueError, KeyError, TypeError):
                 self.db.execute("UPDATE q SET status='cancelled' WHERE id=?", (item,))
                 return None
             self.db.execute("UPDATE fallback SET active=0 WHERE task=?", (item,))

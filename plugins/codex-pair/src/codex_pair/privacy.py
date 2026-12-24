@@ -17,6 +17,8 @@ CREDENTIAL = re.compile(
     r"|\b[0-9]{6,12}:[a-zA-Z0-9_-]{32,}"
     r"|(?<![a-fA-F0-9])[a-fA-F0-9]{48}(?![a-fA-F0-9])"
     r"|(?i:\b(?:bearer|basic)[\s+]+[^\s'\"]{8,}|[a-z][a-z0-9+.-]{0,20}://[^/\s:@]+:[^/\s@]+@"
+    r"|https?://hooks\.slack(?:-gov)?\.com/services/[\w-]+/[\w-]+/[\w-]{8,}"
+    r"|https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/[\w-]{8,}"
     r"|teamwork://(?:invite|request)/|https?://(?:127\.0\.0\.1|localhost):\d+/#[-\w]{16,}"
     r"|(?<![a-z0-9])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret"
     r"|private[_-]?key|secret|password|passwd|authorization|auth[_-]?token|token)"

@@ -208,8 +208,17 @@ async def exchange(conn, request):
 
 
 def decode(raw):
+    def fields(pairs):
+        value = dict(pairs)
+        check(len(value) == len(pairs), "Повтор поля в пакете")
+        return value
+
+    def invalid(_value):
+        raise ValueError("Недопустимое число")
+
     try:
-        data = json.loads(raw)
+        check(isinstance(raw, (bytes, bytearray)) and len(raw) <= MAX_WIRE, "Размер пакета")
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=fields, parse_constant=invalid)
         check(isinstance(data, dict), "Нужен объект")
         return data
     except (RecursionError, TypeError) as exc:
