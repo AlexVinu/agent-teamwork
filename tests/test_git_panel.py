@@ -149,6 +149,9 @@ class GitPanel(TaskFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card["id"], state["result"]["id"])
         self.assertEqual(card["count"], 2)
         self.assertEqual(card["delivery"], "local")
+        self.assertEqual(git_dialogs.guidance(state["edits"][0]["task"], state["git"]), [])
+        self.assertEqual(git_dialogs.guidance(dict(state["edits"][0]["task"], delivery="manual"),
+                                             state["git"]), [])
         for private in (self.args["text"], self.args["destination"], self.p.resolve("dev"), "code.py"):
             self.assertNotIn(private, str(card))
         self.p.configure([], [], [])

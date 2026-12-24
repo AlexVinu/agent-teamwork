@@ -65,6 +65,13 @@ def check_delivery(p, delivery):
         check(p.provider not in DESKTOP_CLIENTS, "Для обмена нужен локальный профиль связи")
 
 
+def require_exchange(p, task=None):
+    """Recheck the current owner preference as well as a task's original restriction."""
+    check(p.get("git", {}).get("delivery", "manual") in ("manual", "iroh")
+          and (task is None or task.get("delivery", "manual") in ("manual", "iroh")),
+          "Задача разрешена только локально. Используйте «Новая задача Git» или git-start.")
+
+
 def reference_plan(p, mode, files, repo=None, *, delivery=None):
     from . import git_tasks
 
@@ -172,6 +179,7 @@ def assign(p, file, text, to=None, area=None):
     with p.transaction():
         cfg = p.get("git", {})
         check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")
+        require_exchange(p)
         check(file in cfg["files"], "Нет разрешения на изменение файла")
         check(own_resources(p.doc,p.code), "Только владелец")
         busy = reservations(p).get(file)
@@ -235,6 +243,7 @@ def edit_result(p, key, path):
 def commit(p, key, path, base):
     from . import git_tasks
 
+    require_exchange(p)
     # A reply from a previous grant (including an unversioned legacy lease)
     # must not create a branch automatically after the same rights return.
     check(p.get("edit_epoch/" + key) == p.grant_epoch(),

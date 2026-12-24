@@ -709,6 +709,12 @@ class Project:
                 check(trail == self.delegation_trail(source), "Изменился источник")
         if kind == "task":
             check(eligible(team, sender, target, d.get("area")), "Назначение запрещено")
+            if sender == self.code and "file" in d:
+                # Authorization runs both before opening the file and just before delivery.
+                from . import changes
+
+                if d["text"].startswith(changes.PREFIX):
+                    changes.require_exchange(self)
         if kind == "answer":
             row = self.db.execute(
                 "SELECT peer,side,kind FROM q WHERE id=?", (d["parent"],)

@@ -176,11 +176,12 @@ def tests(window, state, request, task):
     ttk.Button(panel, text=tr("Проверить состав…"), command=submit).pack(anchor="e", pady=6)
 
 
-def guidance(task, mode):
+def guidance(task, cfg):
     """Show command names and an ID as text only. Never infer a route or run a command."""
     key, phase = task["id"], task["state"]
     result = []
-    if task["delivery"] != "local" and task["scope"] in ("snapshot", "history", "worktree"):
+    if (task["live"] and task["delivery"] != "local" and cfg.get("delivery") != "local"
+            and cfg["mode"] != "off" and task["scope"] in ("snapshot", "history", "worktree")):
         if phase == "working":
             result.extend(["git-send " + key, "git-collect " + key])
         elif phase == "accepted" and not task["undone"] and (task["sent"] or task["received"]):
@@ -189,7 +190,7 @@ def guidance(task, mode):
             if task["scope"] in ("history", "worktree"):
                 result = [line + " --full-history" for line in result]
             result.append(tr("На обеих сторонах явно выберите сеть и подтвердите передачу."))
-    if phase == "review" and mode == "pr":
+    if phase == "review" and cfg["mode"] == "pr":
         result.extend(["publish " + key, "git-accept-pr " + key + " --apply"])
     return [tr("Отдельно в терминале"), *result] if result else []
 
@@ -220,7 +221,7 @@ def manage(window, state, request, task, *, compare=False):
         lines.append(tr("Ожидается независимое ревью"))
     if task["undone"]:
         lines.append(tr("Изменения отменены"))
-    lines += guidance(task, state["git"]["mode"])
+    lines += guidance(task, state["git"])
     details.insert("1.0", consent.escaped("\n".join(lines)))
     details.configure(state="disabled")
     details.pack(fill="both", expand=True, pady=8)

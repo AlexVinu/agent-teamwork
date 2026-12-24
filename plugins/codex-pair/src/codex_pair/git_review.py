@@ -3,7 +3,7 @@
 import tempfile
 from pathlib import Path
 
-from . import git_data as data, git_exchange as ex, git_merge, git_stream as stream, git_tasks as tasks
+from . import changes, git_data as data, git_exchange as ex, git_merge, git_stream as stream, git_tasks as tasks
 from . import synchronization as sync
 from .files import CODE, MSG_ID, check
 from .membership import encode
@@ -39,7 +39,7 @@ def summary(task):
 
 def check_owner(p, task, reviewer, files):
     tasks.owner(p)
-    check(task.get("delivery") != "local", "Задача разрешена только локально")
+    changes.require_exchange(p, task)
     check(task["state"] == "review" and reviewer not in (task["peer"], p.code)
           and files == sorted(task["changes"]), "Нужен другой участник и точный список изменений")
     tasks.basis(p, task)

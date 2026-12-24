@@ -549,6 +549,9 @@ def launch():
 
         for control in owner_actions:
             enable(control, view.owner)
+        cfg = (state or {}).get("git", {})
+        enable(queue_edit, view.owner and cfg.get("mode") in ("commit", "pr")
+               and cfg.get("delivery") != "local")
         for control in project_actions:
             enable(control, bool(state))
         git_summary.set(git_dialogs.availability(state) if state else "")
@@ -1430,10 +1433,10 @@ def launch():
         if key == "edits":
             actions = ttk.Frame(page)
             actions.pack(fill="x", pady=(0, 6))
+            owner_actions.append(button(controls, tr("Эталон…"), reference))
+            queue_edit = button(controls, tr("Поручить правку"), lambda: compose("edit"))
             owner_actions.extend(
                 [
-                    button(controls, tr("Эталон…"), reference),
-                    button(controls, tr("Поручить правку"), lambda: compose("edit")),
                     button(controls, tr("Освободить"), release),
                     button(controls, tr("Собрать правки…"), assemble),
                     button(actions, tr("Новая задача Git…"), new_git_task),

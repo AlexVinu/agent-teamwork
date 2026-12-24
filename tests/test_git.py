@@ -201,6 +201,67 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
             self.answer()
         self.assertFalse(p.history())
 
+    async def test_local_reference_prevents_queue_edit_before_any_file_read(self):
+        p = self.p
+        args = dict(to="dev", text="update", file="example.py")
+        allowed = await consent.dispatch(p, "edit", args)
+        changes.configure(p, "commit", [args["file"]], delivery="local")
+        with patch("codex_pair.store.read_file") as read, patch.object(changes, "snapshot") as snapshot:
+            with self.assertRaisesRegex(ValueError, "локально"):
+                changes.assign(p, args["file"], args["text"], to="dev")
+            with self.assertRaises(ValueError):
+                await consent.dispatch(p, "edit", args, allowed)
+            with self.assertRaisesRegex(ValueError, "локально"):
+                await consent.dispatch(p, "delegate", dict(args, text=changes.PREFIX + "edit"))
+            read.assert_not_called()
+            snapshot.assert_not_called()
+        self.assertFalse(changes.reservations(p))
+        self.assertFalse(p.policy_state()["outbox"])
+        ordinary, = p.send("task", **args)
+        self.assertTrue(p.prepare_delivery(self.other, ordinary["id"]))
+        changes.configure(p, "commit", [args["file"]], delivery="manual")
+        key = changes.assign(p, "example.py", "manual", to="dev")["id"]
+        self.assertTrue(p.prepare_delivery(self.other, key))
+
+    async def test_local_reference_cancels_preexisting_queued_edit_and_its_reservation(self):
+        # A profile upgraded from beta.27 may already have queued an edit under local delivery.
+        p = self.p
+        job = changes.assign(p, "example.py", "edit", to="dev")
+        with p.transaction():
+            p.save("git", dict(self.cfg, delivery="local"))
+        self.assertIsNone(p.prepare_delivery(self.other, job["id"]))
+        self.assertEqual(p.db.execute("SELECT status FROM q WHERE id=?", (job["id"],)).fetchone(),
+                         ("cancelled",))
+        self.assertFalse(changes.reservations(p))
+        changes.configure(p, "commit", ["example.py"], delivery="manual")
+        self.assertIsNone(p.prepare_delivery(self.other, job["id"]))
+
+    async def test_local_reference_never_commits_an_old_queued_response(self):
+        key = self.answer()
+        with self.p.transaction():
+            self.p.save("git", dict(self.cfg, delivery="local"))
+        self.assertEqual(changes.integrate(self.p), "blocked")
+        self.assertIsNone(git_tasks.ref_tip(self.p.root, "teamwork/" + key))
+        self.assertFalse(changes.reservations(self.p))
+
+    async def test_edit_size_limit_counts_bytes_and_rolls_back_the_packet(self):
+        p = self.p
+        before = ("# " + "я"*4998 + "\n\n").encode()
+        self.assertEqual(len(before), 10000)
+        self.file.write_bytes(before)
+        (p.root / "large.py").write_bytes(before+b"\n")
+        changes.git(p, "add", "large.py", "example.py")
+        changes.git(p, "commit", "-m", "Two boundary files")
+        names = ["example.py", "large.py"]
+        p.configure(["task", "answer"], names, [])
+        changes.configure(p, "commit", names)
+        with self.assertRaisesRegex(ValueError, "10 000"):
+            changes.assign(p, "large.py", "oversize", to="dev")
+        self.assertFalse(p.policy_state()["outbox"])
+        self.assertFalse(changes.reservations(p))
+        item = changes.assign(p, "example.py", "ok", to="dev")
+        self.assertEqual(p.read(item["id"])["file"]["content"].encode(), before)
+
     async def test_file_grant_revoked_before_commit(self):
         p = self.p
         p.configure(["task", "answer"], [], [], shares=[("example.py", "dev")])

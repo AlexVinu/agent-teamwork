@@ -3,7 +3,7 @@
 import tempfile
 from pathlib import Path
 
-from . import git_archive, git_bundle, git_data as data, git_exchange as ex
+from . import changes, git_archive, git_bundle, git_data as data, git_exchange as ex
 from . import git_full, git_merge, git_stream as stream, git_tasks as tasks
 from . import synchronization as sync
 from .files import CODE, MSG_ID, check
@@ -36,6 +36,7 @@ def guard(p, plan):
     peer, full = plan["peer"], plan["full"]
     if plan["network"]["sender"]:
         task = tasks.record(p, plan["id"])
+        changes.require_exchange(p, task)
         check(task["state"] == "accepted" and not task.get("undone_by")
               and ex.matches(task, full, owner=True)
               and (task.get("sent", {}).get("delivered") or task.get("received"))

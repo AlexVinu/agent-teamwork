@@ -119,6 +119,18 @@ class Independent(ExchangeFixture, unittest.IsolatedAsyncioTestCase):
         merge.merge(self.p, self.key, confirmed=fresh)
         self.assertEqual((self.root / "other.txt").read_bytes(), b"separate change\n")
 
+    async def test_local_task_refuses_independent_transfer_before_diff_or_connection(self):
+        self.cancel(self.key)
+        task = self.start("local", who="dev", delivery="local")
+        self.key = self.finish(self.edit(task))["id"]
+        send, _ = self.pair()
+        with patch.object(merge, "evaluate") as preview, patch.object(review.stream, "bind") as bind:
+            with self.assertRaisesRegex(ValueError, "локально"):
+                await review.transfer(*send)
+            preview.assert_not_called()
+            bind.assert_not_called()
+        self.assertNotIn("peer_review", tasks.record(self.p, self.key))
+
     async def test_revocation_after_preview_or_decision_disables_review(self):
         self.deliver()
         self.deliver(True)

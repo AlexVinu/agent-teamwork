@@ -127,7 +127,8 @@ class Catalog(UpdateFixture, unittest.TestCase):
         self.reject("метаданные")
 
     def test_wrong_version_size_and_corrupted_target(self):
-        self.target.write_bytes(b"X" + self.data[1:])
+        # A fixed byte can already be the first byte of this generated fixture.
+        self.target.write_bytes(bytes([self.data[0] ^ 1]) + self.data[1:])
         self.reject("повреждён")
         self.target.write_bytes(self.data[:-8])
         self.reject("повреждён")

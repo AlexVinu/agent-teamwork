@@ -297,6 +297,20 @@ class Accepted(ExchangeFixture, unittest.IsolatedAsyncioTestCase):
             bind.assert_not_called()
         self.assertFalse((self.home / "accepted").exists())
 
+    async def test_switching_project_to_local_stops_even_an_accepted_transfer(self):
+        self.accepted()
+        send, _ = self.plans()
+        approved = await sync.transfer(*send)
+        changes.configure(self.p, "commit", self.names, delivery="local")
+        with patch.object(sync.stream, "bind") as bind, patch.object(sync, "outbound") as package:
+            with self.assertRaisesRegex(ValueError, "локально"):
+                sync.guard(self.p, approved)
+            with self.assertRaisesRegex(ValueError, "локально"):
+                await sync.transfer(*send, confirmed=approved)
+            bind.assert_not_called()
+            package.assert_not_called()
+        self.assertNotIn("shared", tasks.record(self.p, self.key))
+
     async def test_unaccepted_or_reverted_version_never_leaves_project(self):
         send, _ = self.plans()
         with self.assertRaises(ValueError):

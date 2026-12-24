@@ -2,6 +2,7 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Задача разрешена только локально. Используйте «Новая задача Git» или git-start.": "This task is local only. Use New Git task or git-start.",
     "Git не найден. Доступны сообщения и обычные задания.": "Git is missing. Messages and regular tasks are available.",
     "В работе": "In progress",
     "Весь репозиторий с историей, включая удалённые файлы": "Full repository history, including deleted files",
