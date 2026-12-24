@@ -14,6 +14,7 @@ ALPN = b"agent-teamwork/git/1"
 CHUNK = 64 * 1024
 READY = b"ready:"
 STORED = b"stored:"
+NEED_BASE = b"need-base:"
 
 
 def network(*, listen, internet, remote, sender):
@@ -48,11 +49,19 @@ def receipt(header):
     return data.digest(encode(header)).encode()
 
 
-async def send(conn, intent, header, payload, guard):
+def missing_message(intent):
+    option = "без --since" if "since" in intent else "с --complete"
+    return "У получателя нет общей базы. Согласуйте полную передачу " + option
+
+
+async def send(conn, intent, header, payload, guard, *, on_ready=None):
     guard()
-    check(await sync.exchange(conn, encode(intent)) == READY + receipt(intent),
-          "Получатель не подтвердил задачу и состав")
+    response = await sync.exchange(conn, encode(intent))
+    check(response != NEED_BASE + receipt(intent), missing_message(intent))
+    check(response == READY + receipt(intent), "Получатель не подтвердил задачу и состав")
     guard()
+    if on_ready:
+        on_ready()
     response = await sync.exchange(conn, encode(header))
     guard()
     if response == STORED + receipt(header):
@@ -78,11 +87,17 @@ async def acknowledge(stream, header):
     await writer.stopped()
 
 
-async def receive(conn, intent, check_header, persist, guard):
+async def receive(conn, intent, check_header, persist, guard, *, need_base=False):
     first = await conn.accept_bi()
     incoming = sync.decode(await first.recv().read_to_end(4096))
     guard()
     check(encode(incoming) == encode(intent), "Другой проект, получатель или задание")
+    if need_base:
+        writer = first.send()
+        await writer.write_all(NEED_BASE + receipt(intent))
+        await writer.finish()
+        await writer.stopped()
+        raise ValueError(missing_message(intent))
     await sync.write(first, READY + receipt(intent))
     second = await conn.accept_bi()
     header = sync.decode(await second.recv().read_to_end(128 * 1024))

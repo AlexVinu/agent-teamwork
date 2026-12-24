@@ -50,8 +50,11 @@ class ExchangeFixture(TaskFixture):
 
     async def exchange(self, outbound=True):
         send, recv = self.params(outbound, addresses([self.p, self.worker]))
-        reviewed = await ex.transfer(*send)
-        approved = await ex.transfer(*recv)
+        return await self.transport(send, recv, ex.transfer)
+
+    async def transport(self, send, recv, transfer):
+        reviewed = await transfer(*send)
+        approved = await transfer(*recv)
         bound = asyncio.Event()
         bind = stream.bind
 
@@ -62,10 +65,10 @@ class ExchangeFixture(TaskFixture):
             return endpoint
 
         async def run():
-            receiver = asyncio.create_task(ex.transfer(*recv, confirmed=approved))
+            receiver = asyncio.create_task(transfer(*recv, confirmed=approved))
             try:
                 await bound.wait()
-                results = await asyncio.gather(ex.transfer(*send, confirmed=reviewed), receiver,
+                results = await asyncio.gather(transfer(*send, confirmed=reviewed), receiver,
                                                return_exceptions=True)
                 for item in reversed(results):
                     if isinstance(item, BaseException):

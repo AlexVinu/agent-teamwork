@@ -20,32 +20,52 @@ def start(p, task, plan):
     base = task["base"]
     blocked = restricted(p, task["peer"])
     report = bundle.inspect(p.root, base, p.key, restricted=blocked)
-    raw = bundle.create(p.root, base)
+    common = plan.get("common")
+    raw = base.encode() if base == common else bundle.create(p.root, base, base=common)
     # Check the package itself for unexpected reachable or unreachable objects.
     with tempfile.TemporaryDirectory() as work:
-        check(bundle.fetch(Path(work), raw, base, p.key, restricted=blocked) == report,
-              "История пакета отличается от эталона")
+        root = Path(work)
+        if common:
+            verified = bundle.fetch(root, bundle.create(p.root, common), common, p.key, restricted=blocked)
+        if common != base:
+            verified = bundle.fetch(root, raw, base, p.key, base=common, restricted=blocked)
+        check(verified == report, "История пакета отличается от эталона")
     plan["history"] = report
     return raw, base
+
+
+def checkout(isolated, folder, base, branch):
+    data.git(isolated, "branch", branch, base)
+    data.git(isolated, "symbolic-ref", "HEAD", "refs/heads/" + branch)
+    data.git(isolated, "read-tree", base)
+    folder.mkdir(mode=0o700)
+    shutil.copytree(isolated / ".git", folder / ".git")
+    data.git(folder, "checkout-index", "--all")
 
 
 def install(p, plan, header, raw, folder, *, existing=False):
     """Populate only a new local copy from the independently verified repository."""
     base = header["snapshot"]
+    blocked = restricted(p, plan["peer"])
+    common = plan.get("common")
     with tempfile.TemporaryDirectory() as work:
         isolated = Path(work)
-        bundle.fetch(isolated, raw, base, p.key, restricted=restricted(p, plan["peer"]))
+        if common:
+            from . import git_sync
+
+            bundle.fetch(isolated, git_sync.previous_bytes(p, plan), common, p.key, restricted=blocked)
+        if base == common:
+            check(raw == base.encode(), "Неверная общая база")
+        else:
+            bundle.fetch(isolated, raw, base, p.key, base=common, restricted=blocked)
+        canonical = bundle.create(isolated, base) if common else raw
         original = data.blobs(isolated, base, plan["files"], p.key)
         if existing:
-            return
-        data.git(isolated, "branch", "teamwork/work-" + plan["id"], base)
-        data.git(isolated, "symbolic-ref", "HEAD", "refs/heads/teamwork/work-" + plan["id"])
-        data.git(isolated, "read-tree", base)
-        folder.mkdir(mode=0o700)
-        shutil.copytree(isolated / ".git", folder / ".git")
-        data.git(folder, "checkout-index", "--all")
+            return canonical
+        checkout(isolated, folder, base, "teamwork/work-" + plan["id"])
         check(data.copy_files(folder, original, trusted=True, key=p.key) == original,
               "При выгрузке изменились файлы")
+        return canonical
 
 
 def result_commit(root, task, updates):

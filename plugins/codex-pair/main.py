@@ -145,6 +145,8 @@ def parse():
         ("git-receive", "Принять снимок в новый отдельный каталог"),
         ("git-return", "Передать автору задачи проверенный патч"),
         ("git-collect", "Принять патч без создания коммита"),
+        ("git-send-accepted", "Вернуть принятую версию исполнителю задачи"),
+        ("git-receive-accepted", "Принять итог в новую рабочую копию"),
     ):
         command = sub.add_parser(action_name, help=message)
         command.add_argument("--full-history", action="store_true",
@@ -152,13 +154,20 @@ def parse():
         if action_name == "git-receive":
             command.add_argument("sender")
         command.add_argument("id")
+        if action_name.endswith("-accepted"):
+            command.add_argument("--complete", action="store_true",
+                                 help="Повторно согласовать всю историю при отсутствии общей базы")
+        if action_name == "git-receive-accepted":
+            command.add_argument("destination", type=Path)
+        if action_name in ("git-send", "git-receive"):
+            command.add_argument("--since", metavar="ID", help="От общей принятой версии предыдущей задачи")
         if action_name == "git-receive":
             command.add_argument("destination", type=Path)
             command.add_argument("--file", action="append", required=True, dest="files")
         mode = command.add_mutually_exclusive_group(required=True)
         mode.add_argument("--internet", action="store_true")
         mode.add_argument("--listen", metavar="IP:PORT")
-        if action_name in ("git-send", "git-return"):
+        if action_name in ("git-send", "git-return", "git-send-accepted"):
             command.add_argument("--route", metavar="IP:PORT")
     for action_name, message in (
         ("git-merge", "Проверить слияние в целевую ветку"),

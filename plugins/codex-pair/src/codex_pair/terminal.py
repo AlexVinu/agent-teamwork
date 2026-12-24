@@ -113,6 +113,20 @@ async def git_task(p, op, args):
                   if args["full_history"] else "Создать отдельный снимок указанных файлов?")
         await approve(p, prompt, plan)
         result = git_tasks.start(p, **args, confirmed=plan)
+    elif op in ("git-send-accepted", "git-receive-accepted"):
+        from . import git_sync
+
+        plan = await git_sync.transfer(p, op, args)
+        scope = ("полную историю с нуля" if plan["complete"] else
+                 "новые коммиты с общей базы" if plan["full"] else "только выбранные файлы")
+        question = (f"Передать исполнителю {scope}?" if plan["network"]["sender"] else
+                    f"Получить в новую папку {scope}? Текущая работа сохранится.")
+        if plan.get("need_base"):
+            question = "Сообщить отправителю об отсутствии базы? Повторная передача потребует согласия."
+        if plan["network"]["internet"]:
+            question = "Использовать поиск и ретрансляторы iroh через интернет? " + question
+        await approve(p, question, plan)
+        result = await git_sync.transfer(p, op, args, confirmed=plan)
     elif op in ("git-send", "git-receive", "git-return", "git-collect"):
         from . import git_exchange
 
@@ -130,6 +144,8 @@ async def git_task(p, op, args):
                 "git-return": "Передать только один коммит выбранных правок относительно полученной базы?",
                 "git-collect": "Принять пакет коммита для проверки без изменения веток проекта?",
             }[op]
+        if plan.get("need_base"):
+            question = "Запросить отсутствующую базу? Получение потребует отдельного подтверждения."
         if plan["network"]["internet"]:
             question = "Использовать поиск и ретрансляторы iroh через интернет? " + question
         await approve(p, question, patch_view(plan) if "diff" in plan else plan)

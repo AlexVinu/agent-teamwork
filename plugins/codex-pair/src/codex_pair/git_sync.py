@@ -1,0 +1,246 @@
+"""Return an accepted version to the original collaborator, always into a fresh copy."""
+
+import tempfile
+from pathlib import Path
+
+from . import git_archive, git_bundle, git_data as data, git_exchange as ex
+from . import git_full, git_stream as stream, git_tasks as tasks
+from . import synchronization as sync
+from .files import CODE, MSG_ID, check
+from .membership import encode
+
+OPS = ("git-send-accepted", "git-receive-accepted")
+MISSING = "Нет подтверждённой базы. Обе стороны могут повторить с --complete и полным просмотром"
+
+
+class MissingBase(ValueError):
+    pass
+
+
+def common(task, full):
+    if full:
+        return task["base"] if task["scope"] == "worktree" else task["snapshot"]
+    return task["snapshot"]
+
+
+def guard(p, plan):
+    ex.recipient(p, plan)
+    peer, full = plan["peer"], plan["full"]
+    if plan["network"]["sender"]:
+        task = tasks.record(p, plan["id"])
+        check(task["state"] == "accepted" and not task.get("undone_by")
+              and task["scope"] == ("worktree" if full else "snapshot")
+              and (task.get("sent", {}).get("delivered") or task.get("received"))
+              and task["accepted"]["commit"] == plan["commit"]
+              and task["epoch"] == p.grant_epoch() and task["revision"] == p.doc["revision"], ex.STALE)
+        cfg = tasks.rights(p, peer, plan["files"])
+        check(cfg["branch"] == task["source"], ex.STALE)
+    else:
+        task = ex.remote_task(p, plan["id"])
+        ex.worker_rights(p, peer, plan["files"])
+        check(task["scope"] == ("history" if full else "snapshot"), ex.STALE)
+    check(task["peer"] == peer and task["files"] == plan["files"]
+          and common(task, full) == plan["initial"], ex.STALE)
+    return task
+
+
+def source(p, task):
+    try:
+        return ex.load(p, "history", task.get("base_bundle", task["header"]))
+    except (OSError, ValueError):
+        raise MissingBase(MISSING) from None
+
+
+def target(p, task, destination):
+    prior = task.get("synced")
+    if prior:
+        path = Path(destination).expanduser().resolve(strict=True)
+        check(str(path) == prior["directory"] and path.is_dir()
+              and [path.stat().st_dev, path.stat().st_ino] == prior["folder_id"],
+              "Принятая копия уже была доставлена в другой каталог")
+        return path
+    return ex.empty_directory(p, destination)
+
+
+def intent(p, plan):
+    return dict(ex.intent(p, plan), initial=plan["initial"], complete=plan["complete"])
+
+
+def outbound(p, plan, task):
+    data.check_repository(p.root)
+    tip, decision = plan["commit"], task["accepted"]
+    parents = data.git(p.root, "rev-list", "--parents", "-1", tip).decode().split()
+    check(parents == [tip, decision["target"], task["result"]], "Изменился коммит слияния")
+    data.git(p.root, "merge-base", "--is-ancestor", tip, "refs/heads/" + task["source"])
+    if plan["full"]:
+        blocked = git_full.restricted(p, task["peer"])
+        plan["history"] = git_bundle.inspect(p.root, tip, p.key, restricted=blocked)
+        base = None if plan["complete"] else task["base"]
+        raw = git_bundle.create(p.root, tip, base=base)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            if base:
+                git_bundle.fetch(root, git_bundle.create(p.root, base), base, p.key, restricted=blocked)
+            check(git_bundle.fetch(root, raw, tip, p.key, base=base, restricted=blocked) == plan["history"],
+                  "История пакета изменилась")
+    else:
+        files = data.blobs(p.root, tip, plan["files"], p.key)
+        with tempfile.TemporaryDirectory() as work:
+            tip = data.seed(work, files)
+        plan["contents"] = {name: raw.decode() for name, (_, raw) in files.items()}
+        raw = git_archive.make(files, tip)
+    plan["header"] = dict(intent(p, plan), tip=tip, size=len(raw), sha256=data.digest(raw))
+    return raw
+
+
+def prepare(p, op, args):
+    check(op in OPS, "Неизвестная команда синхронизации")
+    full, complete = args.get("full_history", False), args.get("complete", False)
+    check(type(full) is bool and type(complete) is bool and (not complete or full), "Проверьте режим истории")
+    key = args["id"]
+    check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID")
+    sending = op == OPS[0]
+    net = stream.network(listen=args["listen"], remote=args.get("route"),
+                         internet=args["internet"], sender=sending)
+    task = tasks.record(p, key) if sending else ex.remote_task(p, key)
+    check(task["scope"] == (("worktree" if sending else "history") if full else "snapshot"),
+          "Выберите тот же режим истории, что у исходной задачи")
+    plan = {
+        "op": op, "id": key, "project": str(p.root), "profile": p.code, "network": net,
+        "kind": "accepted-history" if full else "accepted-snapshot", "full": full, "complete": complete,
+        "roster": sync.digest(p.doc), "epoch": p.grant_epoch(), "peer": task["peer"],
+        "agent": p.team.get(task["peer"], {}).get("name"), "initial": common(task, full),
+        "files": task["files"],
+    }
+    if sending:
+        plan["commit"] = task.get("accepted", {}).get("commit")
+    guard(p, plan)
+    if sending:
+        return plan, outbound(p, plan, task)
+    plan["directory"] = str(target(p, task, args["destination"]))
+    if full and not complete and not task.get("synced"):
+        try:
+            source(p, task)
+        except MissingBase:
+            plan["need_base"] = True
+    return plan, None
+
+
+def validate(p, plan, header):
+    task = guard(p, plan)
+    expected = intent(p, plan)
+    check(isinstance(header, dict) and header.keys() == expected.keys() | {"size", "sha256", "tip"}
+          and encode({k: header[k] for k in expected}) == encode(expected)
+          and type(header["size"]) is int and 0 < header["size"] <= ex.LIMITS[task["scope"]]
+          and isinstance(header["sha256"], str) and CODE.fullmatch(header["sha256"])
+          and git_bundle.algorithm(header["tip"]) == git_bundle.algorithm(plan["initial"]),
+          "Повторите сверку получателя и принятой версии")
+    previous = task.get("synced")
+    if previous:
+        check(previous["header"] == header, "Принятая версия уже сохранена")
+        target(p, task, plan["directory"])
+        ex.load(p, task["scope"], previous["baseline"])
+        return True
+    return False
+
+
+def persist(p, plan, header, raw):
+    with p.transaction():
+        if validate(p, plan, header):
+            return
+        check(len(raw) == header["size"] and data.digest(raw) == header["sha256"], "Неполный пакет")
+        task = guard(p, plan)
+        directory = target(p, task, plan["directory"])
+        tip = header["tip"]
+        if plan["full"]:
+            blocked = git_full.restricted(p, task["peer"])
+            base = None if plan["complete"] else task["snapshot"]
+            with tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                if base:
+                    git_bundle.fetch(root, source(p, task), base, p.key, restricted=blocked)
+                git_bundle.fetch(root, raw, tip, p.key, base=base, restricted=blocked)
+                data.git(root, "merge-base", "--is-ancestor", task["snapshot"], tip)
+                parents = data.git(root, "rev-list", "--parents", "-1", tip).decode().split()
+                check(len(parents) == 3, "Полученная версия не является слиянием")
+                data.blobs(root, tip, plan["files"], p.key)
+                canonical = git_bundle.create(root, tip)
+                baseline = {"sha256": data.digest(canonical), "size": len(canonical)}
+                ex.retain(p, "history", baseline, canonical)
+                git_full.checkout(root, directory, tip, "teamwork/accepted-" + task["id"])
+        else:
+            files = git_archive.read(raw, plan["files"], tip, p.key)
+            baseline = {"sha256": header["sha256"], "size": len(raw)}
+            ex.retain(p, "snapshot", baseline, raw)
+            directory.mkdir(mode=0o700)
+            check(data.seed(directory, files, checkout=True) == tip, "Изменился итоговый снимок")
+        info = directory.stat()
+        task["synced"] = {"header": header, "baseline": baseline, "directory": str(directory),
+                          "folder_id": [info.st_dev, info.st_ino]}
+        p.save(ex.REMOTE + task["id"], task)
+
+
+async def transfer(p, op, args, *, confirmed=None):
+    with p.transaction():
+        plan, raw = prepare(p, op, args)
+        if confirmed is None:
+            return plan
+        check(plan == confirmed, ex.STALE)
+        expected = intent(p, plan)
+
+    def verify():
+        guard(p, plan)
+
+    async def store(header, payload):
+        await p.verify()
+        persist(p, plan, header, payload)
+
+    async def run(conn):
+        if raw is not None:
+            with p.transaction():
+                current, payload = prepare(p, op, args)
+                check(current == confirmed and payload == raw, ex.STALE)
+            return await stream.send(conn, expected, plan["header"], raw, verify)
+        return await stream.receive(conn, expected, lambda h: validate(p, plan, h), store, verify,
+                                    need_base=plan.get("need_base", False))
+
+    info = await stream.exchange(p, plan["peer"], plan["network"], run, verify)
+    with p.transaction():
+        task = guard(p, plan)
+        if raw is not None:
+            tip = plan["header"]["tip"]
+            tasks.save(p, dict(task, shared={"tip": tip, "receipt": stream.receipt(plan["header"]).decode()}))
+        else:
+            tip = task["synced"]["header"]["tip"]
+            info["directory"] = task["synced"]["directory"]
+        return dict(info, id=task["id"], operation=op, agent=plan["agent"], tip=tip)
+
+
+def since(p, plan, old_key):
+    """Reuse only a previously acknowledged version with the very same peer."""
+    check(plan["full"] and plan["op"] in ("git-send", "git-receive")
+          and isinstance(old_key, str) and MSG_ID.fullmatch(old_key) and old_key != plan["id"],
+          "Укажите предыдущую задачу с подтверждённой полной историей")
+    if plan["network"]["sender"]:
+        previous = tasks.record(p, old_key)
+        check(previous["scope"] == "worktree" and previous["state"] == "accepted"
+              and previous.get("shared") and not previous.get("undone_by")
+              and previous["shared"]["tip"] == previous["accepted"]["commit"], MISSING)
+        tip = previous["shared"]["tip"]
+    else:
+        previous = ex.remote_task(p, old_key)
+        check(previous["scope"] == "history" and previous.get("synced"), MISSING)
+        tip = previous["synced"]["header"]["tip"]
+    check(previous["peer"] == plan["peer"] and previous["epoch"] == p.grant_epoch()
+          and previous["revision"] == p.doc["revision"], ex.STALE)
+    return tip
+
+
+def previous_bytes(p, plan):
+    old_key = plan["since"]
+    check(since(p, plan, old_key) == plan["common"], ex.STALE)
+    old = ex.remote_task(p, old_key)
+    try:
+        return ex.load(p, "history", old["synced"]["baseline"])
+    except (OSError, ValueError):
+        raise MissingBase("Нет общей базы. Согласуйте полную передачу без --since") from None

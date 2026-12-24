@@ -124,6 +124,7 @@ def verify(package, key, current):
             "src/codex_pair/git_exchange.py",
             "src/codex_pair/git_bundle.py",
             "src/codex_pair/git_full.py",
+            "src/codex_pair/git_sync.py",
             "src/codex_pair/code_trial.py",
             "src/codex_pair/governance.py",
             "src/codex_pair/settings.py",

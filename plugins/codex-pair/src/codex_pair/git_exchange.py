@@ -85,7 +85,7 @@ def close(p, key, *, confirmed=None):
         return {"id": key, "closed": True}
 
 
-def guard(p, plan):
+def recipient(p, plan):
     maintenance.ready()
     peer = plan["peer"]
     check(p.code == plan["profile"] and str(p.root) == plan["project"]
@@ -95,6 +95,15 @@ def guard(p, plan):
           and permissions.allowed(p.policy, peer, "out", "file")
           and (p.get("accept_files", False) or peer in (p.policy.get("accept_from") or [])),
           "Для обмена разрешите приём файлов от этого участника и обе стороны обмена файлами")
+
+
+def guard(p, plan):
+    recipient(p, plan)
+    peer = plan["peer"]
+    if "since" in plan:
+        from . import git_sync
+
+        check(git_sync.since(p, plan, plan["since"]) == plan["common"], STALE)
     if plan["op"] in ("git-send", "git-collect"):
         task = tasks.record(p, plan["id"])
         check(task["peer"] == peer and task["scope"] == ("worktree" if plan["full"] else "snapshot")
@@ -118,20 +127,30 @@ def destination(p, key, path):
         check(str(target) == existing["directory"], "Задача уже получена в другой каталог")
         tasks.checkout(p, existing)
         return target
+    return empty_directory(p, path)
+
+
+def empty_directory(p, path):
     target = tasks.directory(p, path)
     for (raw,) in p.db.execute("SELECT v FROM state WHERE k GLOB 'git-in/*'"):
-        check(not target.is_relative_to(json.loads(raw)["directory"]), "Папка внутри другой задачи")
+        task = json.loads(raw)
+        check(not target.is_relative_to(task["directory"])
+              and not (task.get("synced") and target.is_relative_to(task["synced"]["directory"])),
+              "Папка внутри другой задачи")
     return target
 
 
 def intent(p, plan):
     outgoing = plan["network"]["sender"]
-    return {
+    result = {
         "format": 1, "id": plan["id"], "kind": plan["kind"], "roster": plan["roster"],
         "selection": data.digest(encode(plan["files"])),
         "project": p.doc["owner"], "from": p.code if outgoing else plan["peer"],
         "to": plan["peer"] if outgoing else p.code,
     }
+    if "since" in plan:
+        result.update(since=plan["since"], common=plan["common"])
+    return result
 
 
 def outgoing(p, plan, task):
@@ -141,7 +160,7 @@ def outgoing(p, plan, task):
             payload, tip = git_full.start(p, task, plan)
             text = task["text"]
         else:
-            payload, tip = git_full.reply(p, plan, task, load(p, "history", task["header"]))
+            payload, tip = git_full.reply(p, plan, task, load(p, "history", task.get("base_bundle", task["header"])))
             text = ""
         extra = {"tip": tip, "created": task["created"]}
     elif plan["op"] == "git-send":
@@ -198,6 +217,16 @@ def prepare(p, op, args):
             check(task.get("sent"), "Сначала отправьте снимок")
     plan.update(peer=peer, agent=p.team.get(peer, {}).get("name"), files=names)
     task = guard(p, plan)
+    if args.get("since") is not None:
+        from . import git_sync
+
+        previous = args["since"]
+        plan.update(since=previous, common=git_sync.since(p, plan, previous))
+        if not sender:
+            try:
+                git_sync.previous_bytes(p, plan)
+            except git_sync.MissingBase:
+                plan["need_base"] = True
     return plan, outgoing(p, plan, task) if sender else None
 
 
@@ -232,6 +261,8 @@ def validate(p, plan, header):
     check(not old or old == header, "Этот ID уже занят другой передачей")
     if old:
         load(p, plan["kind"], old)
+        if plan["kind"] == "history" and task.get("base_bundle"):
+            load(p, "history", task["base_bundle"])
         if plan["kind"] == "result":
             load(p, "patch", task["received_patch"])
         if not patch:
@@ -259,8 +290,12 @@ def persist(p, plan, header, raw):
             return
         folder = destination(p, key, plan["directory"])
         existing = bool(remote_task(p, key, required=False))
+        extra = {}
         if plan["full"]:
-            git_full.install(p, plan, header, raw, folder, existing=existing)
+            canonical = git_full.install(p, plan, header, raw, folder, existing=existing)
+            summary = {"size": len(canonical), "sha256": data.digest(canonical)}
+            retain(p, "history", summary, canonical)
+            extra["base_bundle"] = summary
         else:
             original = git_archive.read(raw, plan["files"], header["snapshot"], p.key)
         retain(p, plan["kind"], header, raw)
@@ -275,7 +310,7 @@ def persist(p, plan, header, raw):
             "revision": p.doc["revision"], "epoch": p.grant_epoch(), "directory": str(folder),
             "folder_id": [info.st_dev, info.st_ino], "files": plan["files"], "scope": plan["kind"],
             "created": header.get("created"),
-            "header": header, "snapshot": header["snapshot"],
+            "header": header, "snapshot": header["snapshot"], **extra,
         })
 
 
@@ -311,8 +346,6 @@ async def transfer(p, op, args, *, confirmed=None):
             return plan
         check(plan == confirmed, "Передача изменилась. Проверьте заново")
         expected = intent(p, plan)
-        if raw is not None:
-            note(p, plan, False)
 
     def verify():
         guard(p, plan)
@@ -327,8 +360,10 @@ async def transfer(p, op, args, *, confirmed=None):
             with p.transaction():
                 current, payload = prepare(p, op, args)
                 check(current == confirmed and payload == raw, STALE)
-            return await stream.send(conn, expected, plan["header"], raw, verify)
-        return await stream.receive(conn, expected, lambda h: validate(p, plan, h), store, verify)
+            return await stream.send(conn, expected, plan["header"], raw, verify,
+                                     on_ready=lambda: note(p, plan, False))
+        return await stream.receive(conn, expected, lambda h: validate(p, plan, h), store, verify,
+                                    need_base=plan.get("need_base", False))
 
     info = await stream.exchange(p, plan["peer"], plan["network"], run, verify)
     if raw is not None:
