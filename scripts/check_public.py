@@ -113,6 +113,10 @@ EXPECTED = {
     "tests/test_agents.py",
     "pair",
     "requirements.txt",
+    "requirements.in",
+    "tests/requirements-build.txt",
+    "tests/check_lock.py",
+    "tests/test_lock.py",
     "scripts/install.py",
     "scripts/bundle.py",
     "scripts/Guest.command",
@@ -186,7 +190,7 @@ def main():
         ):
             errors.append((path, "unexpected mode"))
         text = git("show", ":" + path).decode()
-        if path == "requirements.txt":
+        if path in ("requirements.txt", "tests/requirements-build.txt"):
             text = re.sub(r"--hash=sha256:[0-9a-f]{64}\b", "", text)
         if path == "README.md" and "проект — полный вайбкод" not in text.lower():
             errors.append((path, "missing notice"))

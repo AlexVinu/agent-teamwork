@@ -362,6 +362,22 @@ class Install(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rebind([])
 
+    def test_linux_wheel_compatibility_before_install(self):
+        preflight = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")["preflight"]
+        with (
+            patch.dict(preflight.__globals__, {"windows": False, "intel": False,
+                                               "arch": "x86_64", "system": "Linux"}),
+            patch("sys.version_info", (3, 13, 0)),
+            patch("platform.libc_ver") as libc,
+        ):
+            for value in (("glibc", "2.33"), ("musl", "2.40"), ("", ""), ("glibc", "2.x")):
+                libc.return_value = value
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "glibc 2.34"):
+                    preflight()
+            for version in ("2.34", "2.40.1", "3.0"):
+                libc.return_value = "glibc", version
+                preflight()
+
     def test_clients(self):
         for system, arch in [
             ("Windows", "AMD64"),
@@ -376,7 +392,7 @@ class Install(unittest.TestCase):
                 patch.object(Path, "home", return_value=Path(tmp)),
                 patch("platform.system", return_value=system),
                 patch("platform.machine", return_value=arch),
-                patch("platform.libc_ver", return_value=("glibc", "2.28")),
+                patch("platform.libc_ver", return_value=("glibc", "2.34")),
                 patch("sys.version_info", (3, 13, 0)),
                 patch("venv.create"),
                 patch("shutil.which", return_value="tool"),

@@ -45,8 +45,10 @@ def preflight():
         )
     if system == "Linux":
         libc, version = platform.libc_ver()
-        if libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 28):
-            raise ValueError("Для Linux нужна glibc 2.28+")
+        parts = version.split(".")[:2]
+        if (libc != "glibc" or len(parts) != 2 or not all(p.isdecimal() for p in parts)
+                or tuple(map(int, parts)) < (2, 34)):
+            raise ValueError("Для готовых библиотек Linux нужна glibc 2.34 или новее")
 
 
 find_client = runpy.run_path(

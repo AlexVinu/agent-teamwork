@@ -14,7 +14,7 @@ Use a separate test account and a new folder. Install your chosen AI client and 
 |---|---|---|
 | macOS | Install.command | Teamwork.command |
 | Windows x64 | Install.cmd | Teamwork.cmd |
-| Linux x86-64 or ARM64 with glibc 2.28+ | `sh ./Install.command` | `sh ./pair ui` |
+| Linux x86-64 or ARM64 with glibc 2.34+ | `sh ./Install.command` | `sh ./pair ui` |
 
 The source installer uses a compatible local CPython when available. Otherwise it downloads a private CPython 3.13 and checks the archive digest before extraction. It installs pinned Python packages in a dedicated environment. On Unix, bootstrap needs curl or wget, tar and a SHA-256 utility. Windows needs PowerShell with permission to run local scripts and tar.exe. Intel Mac source builds also need Apple developer tools, Rust and OpenSSL 3. With Homebrew already installed you can opt in to installation of missing build tools. Offline bundles include Python and native modules. They do not include the AI clients.
 

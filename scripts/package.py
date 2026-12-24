@@ -116,7 +116,7 @@ def deb(bundle, output, version):
     (metadata / "control").write_text(
         f"Package: agent-teamwork-installer\nVersion: {version}\nArchitecture: {arch}\n"
         "Maintainer: Agent Teamwork\nSection: devel\nPriority: optional\n"
-        "Depends: libc6 (>= 2.28), libx11-6, libxft2, libxss1, libxext6, libxrender1\nDescription: Offline Agent Teamwork setup wizard\n"
+        "Depends: libc6 (>= 2.34), libx11-6, libxft2, libxss1, libxext6, libxrender1\nDescription: Offline Agent Teamwork setup wizard\n"
     )
     folder = staging / "opt/agent-teamwork"
     folder.parent.mkdir()

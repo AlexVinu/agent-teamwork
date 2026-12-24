@@ -1,0 +1,14 @@
+# Direct dependencies. Only requirements.txt is used for installation.
+cffi==2.1.1
+cryptography==51.0.1 ; sys_platform != 'darwin' or platform_machine != 'x86_64'
+fastmcp==4.2.11
+iroh==1.2.0 ; sys_platform != 'darwin' or platform_machine != 'x86_64'
+keyring==25.7.0
+packaging==26.4
+pydantic==2.14.4
+segno==1.6.6
+typing-extensions==4.16.0
+
+# Intel Mac builds caio, cryptography and iroh from separate reviewed archives.
+maturin==1.16.0 ; sys_platform == 'darwin' and platform_machine == 'x86_64'
+setuptools==84.2.1 ; sys_platform == 'darwin' and platform_machine == 'x86_64'

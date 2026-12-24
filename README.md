@@ -2,7 +2,7 @@
 
 [English guide](docs/README.en.md) · [Developer guide](docs/development.md)
 
-**Проект — полный вайбкод.** Код и документация созданы с помощью ИИ. Экспериментальная версия 0.9.0-beta.6 для macOS, Windows и Linux. Перед работой с реальными данными прочитайте [SECURITY.md](SECURITY.md).
+**Проект — полный вайбкод.** Код и документация созданы с помощью ИИ. Экспериментальная версия 0.9.0-beta.7 для macOS, Windows и Linux. Перед работой с реальными данными прочитайте [SECURITY.md](SECURITY.md).
 
 [Скачать Agent Teamwork · ZIP](https://github.com/AlexVinu/agent-teamwork/archive/refs/heads/main.zip) · [Дорожная карта до 1.0](ROADMAP.md)
 
@@ -45,7 +45,7 @@
 |---|---|
 | macOS Apple Silicon | CPython 3.11–3.14. Основная тестовая платформа |
 | macOS Intel | CPython 3.12–3.14 x86_64. Экспериментальная сборка из исходников |
-| Linux x86-64 и ARM64 | CPython 3.11–3.14, venv и glibc 2.28+ |
+| Linux x86-64 и ARM64 | CPython 3.11–3.14, venv и glibc 2.34+ |
 | Windows x64 | CPython 3.13–3.14 x64, локальный диск NTFS. Экспериментальная установка без WSL |
 | Android, iOS, Windows ARM64 | Сборок нет |
 

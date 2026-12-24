@@ -9,6 +9,8 @@
 !/Install.command
 !/pair
 !/requirements.txt
+!/requirements.in
+!/tests/requirements-build.txt
 !/scripts/
 !/scripts/*.py
 !/tests/

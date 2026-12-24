@@ -27,7 +27,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    # Intel builds caio, cryptography and iroh from source in two isolated environments.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 85 || 50 }}
     env:
       PYTHONUTF8: '1'
       TEAMWORK_CI_KEYRING_TEST: '1'
@@ -52,6 +53,14 @@ jobs:
       - name: Verify installed notices
         shell: bash
         run: python scripts/license_audit.py --installed "$HOME/.local/share/codex-teamwork/market/plugins/codex-pair"
+      - name: Reproduce reviewed wheels and Intel archives twice for all 17 targets
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          python -I -m venv "$RUNNER_TEMP/resolve"
+          "$RUNNER_TEMP/resolve/bin/python" -I -m pip --disable-pip-version-check install \
+            --require-hashes --no-deps --only-binary=:all: -r tests/requirements-build.txt
+          "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/check_lock.py \
+            --uv "$RUNNER_TEMP/resolve/bin/uv"
       - name: Exercise Windows launcher and tests
         if: runner.os == 'Windows'
         shell: pwsh
@@ -95,7 +104,6 @@ jobs:
             macOS) "$base/bin/python" -IB tests/smoke_desktop.py ;;
           esac
       - name: Recover a missing dependency in the disposable installation
-        if: matrix.os != 'macos-15-intel'
         shell: bash
         run: |
           python - <<'PYTHON'
@@ -103,9 +111,11 @@ jobs:
           from pathlib import Path
           base = Path.home() / ".local/share/codex-teamwork/venv"
           exe = base / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+          # Damage a wheel without invalidating the cached source builds on Intel.
           subprocess.run([exe, "-I", "-c", "import cffi, pathlib; pathlib.Path(cffi.__file__).rename(pathlib.Path(cffi.__file__).with_suffix('.bak'))"], check=True)
           subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/install.py", "runtime"], check=True)
           subprocess.run([exe, "-I", "-c", "from cffi import FFI; FFI()"], check=True)
+          subprocess.run([exe, "-IB", "-m", "pip", "check"], check=True)
           PYTHON
       - name: Build and verify offline DMG without publishing
         if: runner.os == 'macOS'
