@@ -209,10 +209,21 @@ class Panel:
                     directions=d.get("directions"),
                     expected=d.get("expected"),
                 )
+            elif op in ("preview_git", "apply_git"):
+                from . import git_panel
+
+                check(d.get("revision") == p.doc.get("revision"), "Состав команды изменился")
+                if op == "preview_git":
+                    return git_panel.perform(p, d["action"], d["args"])
+                check(isinstance(d.get("confirmed"), dict), "Подтвердите действие Git")
+                result = git_panel.perform(p, d["action"], d["args"], confirmed=d["confirmed"])
             elif op == "preview_reference":
-                return changes.reference_plan(p, d["mode"], d["files"], d.get("repo"))
+                return changes.reference_plan(p, d["mode"], d["files"], d.get("repo"),
+                                              delivery=d.get("delivery"))
             elif op == "reference":
-                changes.configure(p, d["mode"], d["files"], d.get("repo"), confirmed=d.get("confirmed"))
+                check(isinstance(d.get("confirmed"), dict), "Подтвердите эталон Git")
+                changes.configure(p, d["mode"], d["files"], d.get("repo"),
+                                  delivery=d.get("delivery"), confirmed=d["confirmed"])
             elif op in ("preview_dispatch", "dispatch"):
                 check(d.get("action") in ("send", "delegate", "answer", "edit"),
                       "Неизвестное действие")
@@ -395,7 +406,8 @@ class Workspace:
                 "provider": provider,
                 "folders": self.panels[agent.id].folders(),
             }
-        check(self.desktop or d["op"] not in ("open_chat", "preview_chat", "end_chat"),
+        check(self.desktop or d["op"] not in ("open_chat", "preview_chat", "end_chat",
+                                              "preview_git", "apply_git"),
               "Откройте настольную панель")
         panel = self.panels.get(d.get("agent"))
         check(panel, "Выберите аккаунт агента")

@@ -181,8 +181,9 @@ def confirm(window, title, text, accept):
 
     dialog.protocol("WM_DELETE_WINDOW", cancel)
     dialog.bind("<Escape>", lambda _: cancel())
-    ttk.Button(bar, text=tr("Подтвердить"), command=submit).pack(side="right")
-    dismiss = ttk.Button(bar, text=tr("Отмена"), command=cancel)
+    if accept is not None:
+        ttk.Button(bar, text=tr("Подтвердить"), command=submit).pack(side="right")
+    dismiss = ttk.Button(bar, text=tr("Отмена") if accept is not None else tr("Закрыть"), command=cancel)
     dismiss.pack(side="right", padx=6)
     dismiss.focus_set()
 
@@ -695,6 +696,7 @@ def assembly_summary(plan):
 def reference(window, state, request):
     import tkinter as tk
     from tkinter import ttk
+    from . import git_dialogs
 
     dialog = tk.Toplevel(window)
     dialog.title(tr("Эталон Git"))
@@ -704,6 +706,7 @@ def reference(window, state, request):
     panel.pack(fill="both", expand=True)
     current = state.get("git", {"mode": "off"})
     mode = tk.StringVar(dialog, value=current["mode"])
+    ttk.Label(panel, text=git_dialogs.availability(state), wraplength=500).pack(anchor="w", pady=4)
     for value, label in (
         ("off", tr("Выключить Git")),
         ("commit", tr("Локальный коммит в отдельной ветке")),
@@ -721,6 +724,7 @@ def reference(window, state, request):
     repo = ttk.Entry(panel, width=48)
     repo.insert(0, current.get("repo", ""))
     repo.pack(fill="x", pady=6)
+    delivery = git_dialogs.delivery_choice(panel, current.get("delivery", "manual"))
     ttk.Label(panel, text=tr("Файлы из «Прав» для правок")).pack(anchor="w")
     files = tk.Listbox(panel, selectmode="multiple", exportselection=False, height=7)
     files.pack(fill="both", expand=True, pady=4)
@@ -736,6 +740,7 @@ def reference(window, state, request):
             "revision": state["revision"],
             "mode": mode.get(),
             "repo": repo.get().strip(),
+            "delivery": delivery() if mode.get() != "off" else "manual",
             "files": [files.get(i) for i in files.curselection()],
         }
         dialog.destroy()

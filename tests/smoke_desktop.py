@@ -61,6 +61,64 @@ def sample():
     }
 
 
+def exercise_git(window, invoke):
+    state = sample()
+    files = ["main.py", "test_main.py"]
+    state["git"] = dict(mode="commit", branch="main", base="a" * 40, files=files)
+    state["policy"]["files"] = files
+    state["reservations"] = {"main.py": {"agent": "gamma"}}
+    state["git_runtime"] = dict(git=True, gh=False, test_isolation=None)
+    captured = []
+
+    def request(op, **fields):
+        captured.append((op, fields))
+
+    desktop.dialogs.reference(window, state, request)
+    dialog = window.grab_current()
+    delivery = next(w for w in widgets(dialog) if w.winfo_class() == "TCombobox")
+    delivery.current(2)
+    invoke(dialog, "Проверить эталон…")
+    op, fields = captured.pop()
+    assert op == "preview_reference" and fields["delivery"] == "iroh"
+    desktop.git_dialogs.create(window, state, request)
+    dialog = window.grab_current()
+    dialog.update_idletasks()
+    assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
+    member, delivery = [w for w in widgets(dialog) if w.winfo_class() == "TCombobox"]
+    assert member.get() == "beta"
+    delivery.current(2)
+    delivery.event_generate("<<ComboboxSelected>>")
+    assert next(w for w in widgets(dialog) if w.winfo_class() == "TEntry").instate(["disabled"])
+    box = next(w for w in widgets(dialog) if w.winfo_class() == "Listbox")
+    assert "gamma" in box.get(0)
+    box.selection_set(0, "end")
+    next(w for w in widgets(dialog) if w.winfo_class() == "Text").insert("1.0", "Update")
+    next(w for w in widgets(dialog) if w.winfo_class() == "TCheckbutton").invoke()
+    invoke(dialog, "Проверить задачу…")
+    op, fields = captured.pop()
+    assert op == "preview_git" and fields["action"] == "start" and fields["args"] == {
+        "delivery": "iroh", "files": files, "destination": None, "to": "beta",
+        "text": "Update", "parallel": True, "full_history": False,
+    }
+    task = dict(id="1"*32, directory=None, files=files, live=True, agent="beta", state="review",
+                received=True, sent=True, delivery="iroh", scope="snapshot", requested=False,
+                undone=False, branch="teamwork/test", source="main", base="b"*40)
+    desktop.git_dialogs.manage(window, state, request, task)
+    invoke(window.grab_current(), "Тесты…")
+    dialog = window.grab_current()
+    next(w for w in widgets(dialog) if w.winfo_class() == "TEntry").insert(0, "test_main.py")
+    invoke(dialog, "Проверить состав…")
+    op, fields = captured.pop()
+    assert op == "preview_git" and fields["action"] == "test"
+    assert fields["args"]["tests"] == ["test_main.py"]
+    conflict = dict(action="merge", plan={"clean": False, "conflicts": {"main.py": "demo"}})
+    desktop.git_dialogs.preview(window, conflict, lambda: captured.append(False))
+    dialog = window.grab_current()
+    assert all(w.cget("text") != "Подтвердить" for w in widgets(dialog) if w.winfo_class() == "TButton")
+    invoke(dialog, "Закрыть")
+    assert not captured
+
+
 def exercise(window):
     errors = []
     completed = []
@@ -223,6 +281,7 @@ def exercise(window):
             menu.invoke("Светлая тема")
             assert buttons["Права"].cget("text") == "Права"
             assert window.cget("background") == "#f3f6f5"
+            exercise_git(window, invoke)
             captured = []
 
             def save(dialog, revision, fields):

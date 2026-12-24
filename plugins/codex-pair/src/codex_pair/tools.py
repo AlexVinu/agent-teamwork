@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import shutil
 from functools import lru_cache
 from typing import Annotated, Literal
 
@@ -16,8 +17,13 @@ Seconds = Annotated[int, Field(strict=True, ge=0, le=90)]
 
 
 def status(p):
+    from . import git_sandbox, git_tasks
+
     return {
         "git": p.get("git", {"mode": "off"}),
+        "git_runtime": {"git": bool(shutil.which("git")), "gh": bool(shutil.which("gh")),
+                        "test_isolation": git_sandbox.backend()},
+        "git_tasks": git_tasks.cards(p),
         "reservations": changes.reservations(p),
         "sync": p.sync_status(),
         "project": str(p.root),

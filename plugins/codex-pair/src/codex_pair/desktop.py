@@ -14,6 +14,7 @@ from . import (
     codex_profile,
     consent,
     desktop_export,
+    git_dialogs,
     governance,
     invites,
     language,
@@ -205,6 +206,10 @@ def launch():
                 settings.update(previous, state)
                 notice.set(tr("Проект скрыт. История и настройки сохранены."))
                 return
+            if op == "preview_git":
+                notice.set(tr("Проверьте параметры"))
+                git_dialogs.preview(window, result, lambda: request("apply_git", **fields, confirmed=result))
+                return
             if op == "preview_assemble":
                 notice.set(tr("Проверьте параметры"))
                 dialogs.confirm(
@@ -311,11 +316,11 @@ def launch():
                 summary = (
                     dialogs.dispatch_summary(result)
                     if dispatch
-                    else json.dumps(result, ensure_ascii=False, indent=2)
+                    else consent.display(result)
                 )
                 if not dispatch:
                     summary = (
-                        tr("Новый эталон отменит перечисленные ожидающие правки.\n\n")
+                        tr("Новый эталон закроет перечисленные задачи. Копии и ветки сохранятся.\n\n")
                         + summary
                     )
                 notice.set(tr("Проверьте параметры"))
@@ -377,6 +382,13 @@ def launch():
                 notice.set(tr("Проект · ") + state["project"])
             render()
             settings.update(previous, state)
+            if op == "apply_git":
+                done = state["result"]
+                if tables["edits"].exists(done["id"]):
+                    tables["edits"].selection_set(done["id"])
+                    tables["edits"].see(done["id"])
+                git_dialogs.outcome(window, fields["action"], done)
+                return
             if op == "assemble":
                 bundle = state["result"]
                 messagebox.showinfo(
@@ -539,6 +551,7 @@ def launch():
             enable(control, view.owner)
         for control in project_actions:
             enable(control, bool(state))
+        git_summary.set(git_dialogs.availability(state) if state else "")
         enable(quarantine_button, view.head)
         enable(copy_settings_button, view.has_roster)
         connection.set(view.connection)
@@ -1219,12 +1232,35 @@ def launch():
         if not busy and state:
             dialogs.reference(window, state, request)
 
+    def new_git_task():
+        if not busy and state:
+            git_dialogs.create(window, state, request)
+
+    def manage_git(*, compare=False):
+        if busy or not state:
+            return
+        selected = tables["edits"].selection()
+        row = next((e for e in state["edits"] if e["id"] in selected), None)
+        if not row or len(selected) != 1:
+            notice.set(tr("Выберите одну правку"))
+            return
+        if row.get("task"):
+            git_dialogs.manage(window, state, request, row["task"], compare=compare)
+        elif compare:
+            request("review", args={"id": row["id"]})
+        else:
+            notice.set(tr("Действия Git станут доступны после получения коммита."))
+
     def assemble():
         if busy or not state:
             return
         selected = tables["edits"].selection()
         if not 2 <= len(selected) <= 20:
             notice.set(tr("Выберите от 2 до 20 разных правок"))
+            return
+        if any(e.get("task", {}).get("scope", "edit") != "edit"
+               for e in state["edits"] if e["id"] in selected):
+            notice.set(tr("Сборка доступна для однофайловых правок. Задачи проверяйте по отдельности."))
             return
         request("preview_assemble", ids=list(selected), revision=state["revision"])
 
@@ -1235,6 +1271,12 @@ def launch():
         row = next((e for e in state["edits"] if e["id"] in selected), None)
         if not row or len(selected) != 1:
             notice.set(tr("Выберите одну правку"))
+            return
+        if row.get("task"):
+            if row["task"]["state"] in ("opening", "working", "review"):
+                git_dialogs.ask(request, state, "cancel", id=row["id"])
+            else:
+                notice.set(tr("Резерв снят"))
             return
         if messagebox.askyesno(
             tr("Освободить файл"),
@@ -1348,12 +1390,11 @@ def launch():
         dialogs.compose(window, state, request, op, incoming)
 
     def inspect(key):
+        if key == "edits":
+            return manage_git(compare=True)
         selected = tables[key].selection()
-        if key == "edits" and len(selected) != 1:
-            notice.set(tr("Выберите одну правку"))
-            return
         if selected:
-            request("review" if key == "edits" else "read", args={"id": selected[0]})
+            request("read", args={"id": selected[0]})
 
     def reassign():
         if busy or not state:
@@ -1387,14 +1428,20 @@ def launch():
             lambda k=key: inspect(k),
         )
         if key == "edits":
+            actions = ttk.Frame(page)
+            actions.pack(fill="x", pady=(0, 6))
             owner_actions.extend(
                 [
                     button(controls, tr("Эталон…"), reference),
                     button(controls, tr("Поручить правку"), lambda: compose("edit")),
                     button(controls, tr("Освободить"), release),
                     button(controls, tr("Собрать правки…"), assemble),
+                    button(actions, tr("Новая задача Git…"), new_git_task),
+                    button(actions, tr("Действия с задачей…"), manage_git),
                 ]
             )
+            git_summary = tk.StringVar(window)
+            ttk.Label(actions, textvariable=git_summary, wraplength=410).pack(side="left", padx=8)
         elif key == "chat":
             button(controls, tr("Написать всем"), lambda: compose("send"))
         elif key == "board":
@@ -1428,7 +1475,7 @@ def launch():
                 )
             )
         columns = (
-            (tr("Файл"), tr("Состояние"), tr("Коммит"))
+            (tr("Файлы"), tr("Состояние"), tr("Участник"), tr("Тесты"), tr("Коммит"))
             if key == "edits"
             else (tr("Участник"), tr("Тип"), tr("Состояние"), tr("Текст"))
         )
@@ -1440,7 +1487,7 @@ def launch():
         )
         for col in columns:
             table.heading(col, text=col)
-            table.column(col, width=360 if col in (tr("Текст"), tr("Коммит")) else 120)
+            table.column(col, width=360 if col in (tr("Текст"), tr("Файлы")) else 120)
         scroll = ttk.Scrollbar(page, command=table.yview)
         scroll.pack(side="right", fill="y")
         table.configure(yscrollcommand=scroll.set)

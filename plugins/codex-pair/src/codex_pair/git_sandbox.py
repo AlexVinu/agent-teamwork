@@ -100,7 +100,9 @@ def backend():
 
 
 def command(engine, folder, canary, tests):
-    python = Path(sys.executable).resolve(strict=True)
+    # The source installer copies the venv launcher. It would need pyvenv.cfg
+    # outside the sandbox to locate its stdlib. Use the same base runtime directly.
+    python = Path(getattr(sys, "_base_executable", None) or sys.executable).resolve(strict=True)
     lib = Path(sysconfig.get_path("stdlib")).resolve(strict=True)
     check(folder.is_absolute() and not folder.is_relative_to(lib), UNAVAILABLE)
     if engine == "sandbox-exec":

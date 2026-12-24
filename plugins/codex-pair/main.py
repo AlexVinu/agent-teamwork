@@ -121,13 +121,17 @@ def parse():
     accepted_pr = sub.add_parser("git-accept-pr", help="Проверить уже слитый PR и результат в GitHub")
     accepted_pr.add_argument("id")
     accepted_pr.add_argument("--apply", action="store_true", help="Подтвердить локальное принятие")
-    start = sub.add_parser("git-start", help="Подготовить локальную копию задачи без отправки")
+    start = sub.add_parser("git-start", help="Подготовить задачу Git без отправки")
+    for parser in (cfg, start):
+        parser.add_argument("--delivery", choices=("manual", "local", "iroh"),
+                            help="manual — копия с отдельным согласием на обмен, local — без P2P, "
+                                 "iroh — передача по команде git-send без копии у владельца")
     start.add_argument("to")
-    start.add_argument("destination", type=Path)
+    start.add_argument("destination", type=Path, nargs="?", help="Папка локальной копии, кроме iroh")
     start.add_argument("--file", action="append", required=True, dest="files")
     start.add_argument("--text", required=True)
     start.add_argument("--full-history", action="store_true",
-                       help="Рабочая копия всего проекта с общей историей, только для владельца")
+                       help="Весь проект с историей, только при полном доверии")
     start.add_argument("--parallel", action="store_true", help="Разрешить показанные пересечения")
     listing = sub.add_parser("git-tasks", help="Состояние локальных задач Git")
     listing.add_argument("id", nargs="?")

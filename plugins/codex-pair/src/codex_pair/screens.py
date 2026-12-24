@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from . import activity, consent, desktop_export, governance, invites, team_controls
+from . import activity, consent, desktop_export, git_tasks, governance, invites, team_controls
 from . import settings as team_settings
 from .directory import hierarchy
 from .language import tr
@@ -23,6 +23,15 @@ def snapshot(p):
             "SELECT e.*,r.sha FROM edits e LEFT JOIN results r ON r.id=e.id ORDER BY e.rowid DESC LIMIT 100"
         )
     ]
+    legacy = {row["id"]: row for row in edits}
+    tasks = []
+    for card in git_tasks.cards(p, panel=True):
+        key = card["id"]
+        row = legacy.pop(key, None) or {
+            "id": key, "path": ", ".join(card["files"]), "base": card["base"],
+            "state": card["state"], "detail": None, "sha": card["result"],
+        }
+        tasks.append(dict(row, task=card, sha=card["accepted"] or row["sha"]))
     return {
         **status(p),
         "policy_state": p.policy_state(),
@@ -46,7 +55,7 @@ def snapshot(p):
         "groups": p.progress(),
         "invite": p.doc,
         "active_link": invites.link(p),
-        "edits": edits,
+        "edits": tasks + list(legacy.values()),
     }
 
 
@@ -154,7 +163,14 @@ def agents(state, search=""):
 def rows(state, key):
     if key == "edits":
         for item in state[key]:
-            yield item["id"], (item["path"], activity.title(item["state"]), item["sha"] or "—")
+            task = item.get("task", {})
+            phase = activity.title(item["state"])
+            if task.get("received") and task["state"] == "working":
+                phase = activity.title("received")
+            if task.get("undone"):
+                phase = tr("Изменения отменены")
+            yield item["id"], (item["path"], phase, task.get("agent", "—"),
+                               task.get("tests") or "—", (item["sha"] or "—")[:12])
     else:
         yield from messages(state, key)
 

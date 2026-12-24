@@ -65,6 +65,34 @@ class TaskFixture:
 
 
 class GitTasks(TaskFixture, unittest.IsolatedAsyncioTestCase):
+    async def test_delivery_cli_and_reservation_require_exact_project_and_recipient(self):
+        parse = runpy.run_path(str(Path(__file__).resolve().parents[1] / "plugins/codex-pair/main.py"))["parse"]
+        with patch("sys.argv", ["pair", "git-start", "dev", "--delivery", "iroh", "--file",
+                               "code.py", "--text", "Edit"]):
+            args = parse()
+        self.assertEqual((args["delivery"], args["destination"]), ("iroh", None))
+        p = self.p
+        params = p, "dev", None, self.names, "Change both"
+        with patch.object(changes, "snapshots") as read:
+            with self.assertRaisesRegex(ValueError, "приём"):
+                tasks.start(*params, delivery="iroh")
+            read.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "каталог"):
+            tasks.start(*params)
+        with self.assertRaisesRegex(ValueError, "исполнитель"):
+            self.start(delivery="iroh")
+        plan = changes.reference_plan(p, "commit", self.names, delivery="iroh")
+        with self.assertRaises(ValueError):
+            changes.configure(p, "commit", self.names, delivery="local", confirmed=plan)
+        p.configure(["task", "answer"], self.names, [], accept_from=["dev"])
+        preview = tasks.start(*params, delivery="iroh")
+        with self.assertRaises(ValueError):
+            tasks.start(*params, delivery="iroh", full_history=True, confirmed=preview)
+        p.configure(["task", "answer"], self.names, [])
+        with self.assertRaises(ValueError):
+            tasks.start(*params, delivery="iroh", confirmed=preview)
+        self.assertEqual(tasks.active(p), [])
+
     async def test_batched_reads_require_exact_entries_even_for_duplicate_blobs(self):
         files = {f"part-{i}.txt": ("100644", b"same\n" if i % 2 else b"") for i in range(20)}
         tree = data.write_tree(self.root, files)

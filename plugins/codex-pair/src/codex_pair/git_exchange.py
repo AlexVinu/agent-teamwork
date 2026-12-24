@@ -132,6 +132,14 @@ def recipient(p, plan):
           "Для обмена разрешите приём файлов от этого участника и обе стороны обмена файлами")
 
 
+def matches(task, full, *, owner):
+    if task.get("delivery") == "local":
+        return False
+    if full:
+        return task["scope"] in ("worktree", "history") if owner else task["scope"] == "history"
+    return task["scope"] == "snapshot"
+
+
 def guard(p, plan):
     recipient(p, plan)
     peer = plan["peer"]
@@ -141,7 +149,7 @@ def guard(p, plan):
         check(git_sync.since(p, plan, plan["since"]) == plan["common"], STALE)
     if plan["op"] in ("git-send", "git-collect"):
         task = tasks.record(p, plan["id"])
-        check(task["peer"] == peer and task["scope"] == ("worktree" if plan["full"] else "snapshot")
+        check(task["peer"] == peer and matches(task, plan["full"], owner=True)
               and task["state"] == "working" and task["files"] == plan["files"]
               and task.get("snapshot", task["base"]) == plan["snapshot"], STALE)
         tasks.basis(p, task)
@@ -249,8 +257,8 @@ def prepare(p, op, args):
     else:
         task = remote_task(p, key) if op == "git-return" else tasks.record(p, key)
         peer, names = task["peer"], task["files"]
-        scope = ("history" if op == "git-return" else "worktree") if full else "snapshot"
-        check(task["scope"] == scope,
+        check(task.get("delivery") != "local", "Задача разрешена только локально")
+        check(matches(task, full, owner=op != "git-return"),
               "Проверьте режим задачи. По умолчанию разрешён только ограниченный снимок")
         plan["snapshot"] = task["snapshot"] if "snapshot" in task else task["base"]
         if op == "git-return":

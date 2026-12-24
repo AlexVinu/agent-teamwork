@@ -18,9 +18,7 @@ class MissingBase(ValueError):
 
 
 def common(task, full):
-    if full:
-        return task["base"] if task["scope"] == "worktree" else task["snapshot"]
-    return task["snapshot"]
+    return task["base"] if full and "base" in task else task["snapshot"]
 
 
 def approval(p, original, key, tip):
@@ -39,7 +37,7 @@ def guard(p, plan):
     if plan["network"]["sender"]:
         task = tasks.record(p, plan["id"])
         check(task["state"] == "accepted" and not task.get("undone_by")
-              and task["scope"] == ("worktree" if full else "snapshot")
+              and ex.matches(task, full, owner=True)
               and (task.get("sent", {}).get("delivered") or task.get("received"))
               and task["epoch"] == p.grant_epoch() and task["revision"] == p.doc["revision"], ex.STALE)
         cfg = tasks.rights(p, peer, plan["files"])
@@ -133,7 +131,7 @@ def prepare(p, op, args):
     net = stream.network(listen=args["listen"], remote=args.get("route"),
                          internet=args["internet"], sender=sending)
     task = tasks.record(p, key) if sending else ex.remote_task(p, key)
-    check(task["scope"] == (("worktree" if sending else "history") if full else "snapshot"),
+    check(ex.matches(task, full, owner=sending),
           "Выберите тот же режим истории, что у исходной задачи")
     plan = {
         "op": op, "id": key, "project": str(p.root), "profile": p.code, "network": net,
@@ -273,7 +271,7 @@ def since(p, plan, old_key):
           "Укажите предыдущую задачу с подтверждённой полной историей")
     if plan["network"]["sender"]:
         previous = tasks.record(p, old_key)
-        check(previous["scope"] == "worktree" and previous["state"] == "accepted"
+        check(ex.matches(previous, True, owner=True) and previous["state"] == "accepted"
               and previous.get("shared") and not previous.get("undone_by"), MISSING)
         tip = previous["shared"]["tip"]
         approval(p, previous, previous["shared"].get("approval", old_key), tip)

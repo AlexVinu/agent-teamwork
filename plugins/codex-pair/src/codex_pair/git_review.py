@@ -39,6 +39,7 @@ def summary(task):
 
 def check_owner(p, task, reviewer, files):
     tasks.owner(p)
+    check(task.get("delivery") != "local", "Задача разрешена только локально")
     check(task["state"] == "review" and reviewer not in (task["peer"], p.code)
           and files == sorted(task["changes"]), "Нужен другой участник и точный список изменений")
     tasks.basis(p, task)

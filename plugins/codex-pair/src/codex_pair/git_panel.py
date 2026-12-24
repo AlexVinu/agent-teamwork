@@ -1,0 +1,81 @@
+"""The native panel calls the same owner checks and Git operations as the CLI."""
+
+from . import git_checks, git_exchange, git_merge, git_tasks as tasks
+from .files import check
+
+FIELDS = {
+    "start": {"to", "files", "text", "destination", "full_history", "parallel", "delivery"},
+    "review": {"id", "received"},
+    "finish": {"id", "received"},
+    "test": {"id", "tests", "files"},
+    "merge": {"id"},
+    "revert": {"id"},
+    "cancel": {"id"},
+}
+INVALID = "Проверьте параметры действия Git"
+
+
+def merge(p, key, confirmed):
+    """Do not record an interrupted merge during preview. Recovery needs its own click."""
+    with p.transaction():
+        task = tasks.record(p, key)
+        check(task["state"] == "review", "Нужна задача на ревью")
+        if git_merge.applied(p, task):
+            receipt = dict(id=key, project=str(p.root), profile=p.code, branch=task["source"],
+                           recovery=True, decision=task["decision"])
+            if confirmed is None:
+                return receipt
+            check(confirmed == receipt, tasks.STALE)
+            return git_merge.accept(p, task, task["decision"])
+        if confirmed is None:
+            return git_merge.evaluate(p, task)[0]
+    check(not confirmed.get("recovery"), tasks.STALE)
+    return git_merge.merge(p, key, confirmed=confirmed)
+
+
+def perform(p, action, args, *, confirmed=None):
+    """A closed list of local operations. Never execute arbitrary commands supplied by the UI."""
+    tasks.owner(p)
+    check(isinstance(action, str) and action in FIELDS and isinstance(args, dict)
+          and args.keys() == FIELDS[action], INVALID)
+    plan = None
+    if confirmed is not None:
+        check(action != "review" and isinstance(confirmed, dict)
+              and confirmed.keys() == {"action", "plan"} and confirmed["action"] == action
+              and isinstance(confirmed["plan"], dict) and confirmed["plan"], INVALID)
+        plan = confirmed["plan"]
+    if action == "start":
+        check(args["destination"] is None or isinstance(args["destination"], str), INVALID)
+        result = tasks.start(p, **args, confirmed=plan)
+    elif action in ("finish", "review"):
+        key = args["id"]
+        check(type(args["received"]) is bool, INVALID)
+        patch = git_exchange.received(p, key) if args["received"] else None
+        if action == "review":
+            reviewed = tasks.review(p, key, patch=patch)
+            result = {k: reviewed[k] for k in (
+                "project", "id", "agent", "base", "branch", "result", "origin",
+                "received_commit", "files", "changes", "diff", "diff_sha256", "patch_sha256",
+            ) if k in reviewed}
+        else:
+            result = tasks.finish(p, key, patch=patch, confirmed=plan)
+    elif action == "test":
+        check(isinstance(args["files"], list), INVALID)
+        result = git_checks.run(p, args["id"], args["tests"], args["files"], confirmed=plan)
+    elif action == "merge":
+        result = merge(p, args["id"], plan)
+    elif action == "revert":
+        result = git_merge.revert(p, args["id"], confirmed=plan)
+    else:
+        result = tasks.cancel(p, args["id"], confirmed=plan)
+    if plan is None:
+        return {"action": action, "plan": result}
+    if action == "test":
+        return {"id": args["id"], **{k: result[k] for k in (
+            "status", "total", "failed", "skipped", "errors", "unexpected"
+        ) if k in result}}
+    compact = {key: result[key] for key in ("id", "state", "branch", "directory", "result", "delivery")
+               if result.get(key) is not None}
+    if "accepted" in result:
+        compact["commit"] = result["accepted"]["commit"]
+    return compact

@@ -29,13 +29,15 @@ class Trial:
     def assign(self, part):
         full = part != "selected"
         files = sorted(EDIT if full else CONFLICT)
-        args = self.p, "beta", self.root / ("work-" + part), files, "Synthetic " + part
+        args = self.p, "beta", None, files, "Synthetic " + part
         # Both endpoints derive these disposable task IDs from the public roster.
         # The production consent, revision, Git and network checks are unchanged.
         options = dict(full_history=full, parallel=not full)
         with patch.object(tasks, "secrets", SimpleNamespace(token_hex=lambda n: self.key(part))):
             plan = tasks.start(*args, **options)
-        return tasks.start(*args, **options, confirmed=plan)
+        task = tasks.start(*args, **options, confirmed=plan)
+        check(task["directory"] is None and not task.get("sent"), "Unexpected checkout or network")
+        return task
 
     def key(self, part):
         return git.digest((self.p.doc["owner"] + "-" + part).encode())[:32]
@@ -53,7 +55,7 @@ class Trial:
             git.git(p.root, "rm", "-q", "--", "retired.txt")
             git.git(p.root, "commit", "-qm", "Remove retired fixture")
             p.configure(["task", "answer"], sorted(EDIT), [], peers=["beta"], accept_from=["beta"])
-            changes.configure(p, "commit", sorted(EDIT))
+            changes.configure(p, "commit", sorted(EDIT), delivery="iroh")
             self.run.stage = "parallel"
             base = self.assign("full")["base"]
             check(self.assign("selected")["base"] == base, "Different task bases")
@@ -151,10 +153,10 @@ class Trial:
 
     def finish(self, part):
         key = self.key(part)
-        packet = ex.received(self.p, key)
-        preview = tasks.finish(self.p, key, patch=packet)
+        preview = tasks.finish(self.p, key)
+        check(preview["origin"] == "iroh", "Unverified patch")
         check(set(preview["changes"]) == set(EDIT if part == "full" else CONFLICT), "Unexpected files")
-        tasks.finish(self.p, key, patch=packet, confirmed=preview)
+        tasks.finish(self.p, key, confirmed=preview)
 
     def integrate(self):
         p, key, other = self.p, self.key("full"), self.key("selected")

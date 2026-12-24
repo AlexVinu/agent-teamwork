@@ -1,7 +1,8 @@
-"""Human-controlled local task copies. The project's current branch is never checked out here."""
+"""Owner-approved Git tasks with local copies or a separately authorized handoff."""
 
 import json
 import secrets
+import tempfile
 import time
 from pathlib import Path
 
@@ -48,6 +49,39 @@ def records(p):
 
 def active(p):
     return [task for task in records(p) if task["state"] in ACTIVE]
+
+
+def cards(p, *, panel=False):
+    """Bounded status only. Keep the text, diff, tests, local paths and peer IDs out of MCP."""
+    if not governance.own_resources(p.doc, p.code):
+        return []
+    current, history = [], []
+    revision, epoch, team = p.doc.get("revision"), p.grant_epoch(), p.team
+    for task in records(p):
+        live = task["epoch"] == epoch and task["revision"] == revision
+        if not panel and (not live or task["peer"] not in team or
+                          (task["peer"] != p.code and not p.allowed(task["peer"]))):
+            continue
+        card = {k: task[k] for k in ("id", "state", "scope", "agent", "base")}
+        card.update(
+            count=len(task["files"]), delivery=task.get("delivery", "manual"),
+            sent=task.get("sent", {}).get("delivered", False), received=bool(task.get("received")),
+            result=task.get("result"), accepted=task.get("accepted", {}).get("commit"),
+            shared=task.get("shared", {}).get("tip"), undone=bool(task.get("undone_by")),
+            review=task.get("peer_review", {}).get("response", {}).get("decision"),
+            tests=task.get("tests", {}).get("status"), publication=task.get("publication", {}).get("state"),
+        )
+        if panel:
+            card.update(files=task["files"], directory=task.get("directory"), live=live,
+                        suite=task.get("tests", {}).get("suite", []), branch=task["branch"],
+                        source=task["source"], requested=bool(task.get("peer_review")))
+        if task["state"] in ACTIVE:
+            current.append(card)
+        elif len(history) < 100:
+            history.append(card)
+        if len(current) == 100:
+            break
+    return (current + history)[:100]
 
 
 def list_tasks(p, key=None):
@@ -167,7 +201,7 @@ def directory(p, path):
     return target
 
 
-def _start(p, to, destination, files, text, full_history, parallel, key):
+def _start(p, to, destination, files, text, full_history, parallel, key, delivery):
     names = data.paths(files)
     check(isinstance(to, str) and type(full_history) is bool and type(parallel) is bool,
           "Проверьте параметры задачи")
@@ -175,7 +209,18 @@ def _start(p, to, destination, files, text, full_history, parallel, key):
     secret_check(text, key=p.key)
     peer = p.resolve(to)
     cfg = rights(p, peer, names)
-    target = directory(p, destination)
+    configured = cfg.get("delivery", "manual")
+    if delivery is None:
+        delivery = configured
+    changes.check_delivery(p, delivery)
+    check(configured in ("manual", delivery), "Способ передачи не совпадает с настройкой проекта")
+    remote = delivery == "iroh"
+    if remote:
+        check(destination is None, "Для iroh папку выбирает исполнитель при получении")
+        target = None
+    else:
+        check(destination is not None, "Укажите новый каталог для локальной копии")
+        target = str(directory(p, destination))
     busy = overlaps(changes.reservations(p), names)
     check(not busy or parallel,
           "Файлы уже заняты. Проверьте git-tasks и используйте --parallel для совместного ревью")
@@ -185,38 +230,51 @@ def _start(p, to, destination, files, text, full_history, parallel, key):
             check(prior and prior["scope"] != "edit"
                   and (not prior.get("sent") or path in prior["sent"].get("overlap", [])),
                   "Исполнитель не согласовал параллельную работу. Сначала завершите его задачу")
-    original = originals(p, cfg, names)
     check(isinstance(key, str) and MSG_ID.fullmatch(key) and not p.get(PREFIX + key),
           "Задача уже существует")
     plan = {
         "id": key, "project": str(p.root), "profile": p.code, "revision": p.doc["revision"],
         "epoch": p.grant_epoch(), "agent": to, "peer": peer, "text": text,
-        "directory": str(target), "files": names, "original": fingerprints(original),
+        "directory": target, "files": names, "delivery": delivery,
         "source": cfg["branch"], "base": cfg["base"], "branch": "teamwork/" + key,
-        "scope": "worktree" if full_history else "snapshot",
+        "scope": ("history" if remote else "worktree") if full_history else "snapshot",
         "parallel": parallel, "overlap": busy,
     }
+    if remote:
+        from . import git_exchange, synchronization
+
+        git_exchange.recipient(p, dict(plan, roster=synchronization.digest(p.doc)))
+    original = originals(p, cfg, names)
+    plan["original"] = fingerprints(original)
     if cfg["mode"] == "pr":
         from . import git_hub
         plan["github"] = git_hub.reference(p)
     return plan, original
 
 
-def start(p, to, destination, files, text, *, full_history=False, parallel=False, confirmed=None):
+def start(p, to, destination, files, text, *, full_history=False, parallel=False, delivery=None,
+          confirmed=None):
     """Reserve durably before creating files. An interrupted copy is never discarded."""
     check(confirmed is None or isinstance(confirmed, dict), "Проверьте параметры задачи")
     key = secrets.token_hex(16) if confirmed is None else confirmed.get("id")
     if confirmed is not None and "github" in confirmed:
         from . import git_hub
         with p.transaction():
-            plan, _ = _start(p, to, destination, files, text, full_history, parallel, key)
+            plan, _ = _start(p, to, destination, files, text, full_history, parallel, key, delivery)
             check(confirmed == plan, STALE)
         git_hub.verify(p, plan["github"])
     with p.transaction():
-        plan, _ = _start(p, to, destination, files, text, full_history, parallel, key)
+        plan, original = _start(p, to, destination, files, text, full_history, parallel, key, delivery)
         if confirmed is None:
             return plan
         check(plan == confirmed, "Изменились параметры задачи. Проверьте заново")
+        if plan["delivery"] == "iroh":
+            task = dict(plan, state="working", created=int(time.time()))
+            if task["scope"] == "snapshot":
+                with tempfile.TemporaryDirectory() as work:
+                    task["snapshot"] = data.seed(Path(work), original)
+            save(p, task)
+            return task
         save(p, dict(plan, state="opening", created=int(time.time())))
     with p.transaction():
         task = record(p, key)
@@ -238,6 +296,7 @@ def start(p, to, destination, files, text, *, full_history=False, parallel=False
 
 
 def checkout(p, task):
+    check(task.get("directory"), "Рабочую копию создаёт исполнитель при получении")
     folder = Path(task["directory"])
     check(folder.resolve(strict=True) == folder and folder.is_dir(), "Путь рабочей копии изменился")
     info = folder.stat()
@@ -263,6 +322,12 @@ def checkout(p, task):
 
 
 def prepare(p, task, patch):
+    if task.get("delivery") == "iroh":
+        from . import git_exchange
+
+        received = git_exchange.received(p, task["id"])
+        check(patch is None or patch == received, "Патч отличается от полученного по iroh")
+        patch = received
     original = inputs(p, task)
     local = patch is None
     if local:

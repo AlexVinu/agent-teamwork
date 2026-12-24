@@ -72,10 +72,11 @@ async def policy(p, args):
 async def git_action(p, op, args):
     if op == "reference":
         params = args["mode"], args["file"], args["repo"]
+        delivery = args.get("delivery")
         with p.transaction():
-            plan = changes.reference_plan(p, *params)
+            plan = changes.reference_plan(p, *params, delivery=delivery)
         await approve(p, "Изменить эталон и отменить перечисленные задания?", plan)
-        result = changes.configure(p, *params, confirmed=plan)
+        result = changes.configure(p, *params, delivery=delivery, confirmed=plan)
     elif op == "assemble":
         plan = review.assembly_plan(p, args["ids"])
         await approve(p, "Создать локальную ветку без слияния и публикации?", plan)
@@ -143,6 +144,10 @@ async def git_task(p, op, args):
         plan = git_tasks.start(p, **args)
         prompt = ("Открыть все файлы и общую историю Git в доверенной локальной копии?"
                   if args["full_history"] else "Создать отдельный снимок указанных файлов?")
+        if plan.get("delivery") == "iroh":
+            scope = "всей истории Git" if args["full_history"] else "выбранных файлов"
+            prompt = (f"Зарезервировать задачу для передачи {scope} через iroh? "
+                      "Отправка потребует отдельного подтверждения в git-send.")
         if "github" in plan:
             prompt = "Сначала сверить указанную ветку с GitHub через git fetch? " + prompt
         await approve(p, prompt, plan)

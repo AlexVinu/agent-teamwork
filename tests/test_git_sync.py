@@ -66,6 +66,62 @@ class Accepted(ExchangeFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.transport(*pair, sync.transfer))["transferred"], 0)
         self.assertEqual((new / "code.py").read_bytes(), b"local = True\n")
 
+    def prepare_remote(self, full):
+        self.cancel(self.key)
+        self.full = full
+        changes.configure(self.p, "commit", self.names, delivery="iroh")
+        args = self.p, "helper", None, self.names, "Change both"
+        plan = tasks.start(*args, full_history=full)
+        self.assertEqual(plan["delivery"], "iroh")
+        self.assertIsNone(plan["directory"])
+        self.task = tasks.start(*args, full_history=full, confirmed=plan)
+        self.key = self.task["id"]
+        self.assertNotIn("sent", self.task)
+        self.assertNotIn("folder_id", self.task)
+        entries = data.git(self.root, "worktree", "list", "--porcelain").splitlines()
+        self.assertEqual(sum(row.startswith(b"worktree ") for row in entries), 1)
+        with self.assertRaisesRegex(ValueError, "полученного"):
+            tasks.finish(self.p, self.key, patch=b"manual")
+
+    async def test_project_iroh_snapshot_never_requires_an_owner_copy(self):
+        self.prepare_remote(False)
+        await self.exchange()
+        self.assertFalse((self.folder / "other.txt").exists())
+        self.change()
+        await self.exchange(False)
+        with self.assertRaisesRegex(ValueError, "отличается"):
+            tasks.finish(self.p, self.key, patch=b"manual")
+        plan = tasks.review(self.p, self.key)
+        self.assertEqual(plan["origin"], "iroh")
+        self.assertEqual(tasks.finish(self.p, self.key, confirmed=plan)["state"], "review")
+        git_merge.merge(self.p, self.key, confirmed=git_merge.merge(self.p, self.key))
+        done = await self.transport(*self.plans(addresses([self.p, self.worker])), sync.transfer)
+        self.assertFalse((Path(done["directory"]) / "other.txt").exists())
+
+    async def test_project_iroh_history_acceptance_and_followup_without_an_owner_copy(self):
+        self.prepare_remote(True)
+        commit = self.accepted()
+        done = await self.transport(*self.plans(addresses([self.p, self.worker])), sync.transfer)
+        self.assertEqual(done["tip"], commit)
+        self.since, self.folder = self.key, self.home / "next"
+        args = self.p, "helper", None, self.names, "Next change"
+        view = tasks.start(*args, full_history=True)
+        self.key = tasks.start(*args, full_history=True, confirmed=view)["id"]
+        self.assertEqual((await self.exchange())["transferred"], len(commit))
+        self.assertEqual(data.oid(data.git(self.folder, "rev-parse", "HEAD")), commit)
+
+    async def test_local_delivery_forbids_worker_transfer_or_override(self):
+        self.cancel(self.key)
+        cfg = changes.configure(self.p, "commit", self.names, delivery="local")
+        self.assertEqual(changes.configure(self.p, "commit", self.names), cfg)
+        for delivery in ("manual", "iroh", "unknown"):
+            with self.assertRaises(ValueError):
+                self.start("blocked", who="helper", delivery=delivery)
+        self.key = self.start("local", who="helper")["id"]
+        with self.assertRaisesRegex(ValueError, "только локально"):
+            self.simulate()
+        self.assertNotIn("sent", tasks.record(self.p, self.key))
+
     async def test_selected_copies_cannot_request_an_arbitrary_commit(self):
         commit = self.accepted()
         for profile, op, args in self.plans():

@@ -13,6 +13,7 @@ from .governance import own_resources
 from .store import secret_check
 
 PREFIX = "[teamwork-edit-v1] "
+DELIVERIES = ("manual", "local", "iroh")
 
 
 def git(p, *args, data=b"", index=None):
@@ -56,13 +57,26 @@ def remote(p):
     return repo
 
 
-def reference_plan(p, mode, files, repo=None):
+def check_delivery(p, delivery):
+    from .agents import DESKTOP_CLIENTS
+
+    check(delivery in DELIVERIES, "Выберите способ передачи задачи Git")
+    if delivery == "iroh":
+        check(p.provider not in DESKTOP_CLIENTS, "Для обмена нужен локальный профиль связи")
+
+
+def reference_plan(p, mode, files, repo=None, *, delivery=None):
     from . import git_tasks
 
     check(own_resources(p.doc,p.code), "Только владелец")
     check(mode in ("off", "commit", "pr"), "Режим Git")
+    if delivery is None:
+        delivery = p.get("git", {}).get("delivery", "manual") if mode != "off" else "manual"
+    check_delivery(p, delivery)
     cfg = {"mode": mode, "files": list(dict.fromkeys(files)) if mode != "off" else []}
     if mode != "off":
+        if delivery != "manual":
+            cfg["delivery"] = delivery
         cfg.update(current(p))
         if mode == "pr":
             cfg["repo"] = remote(p)
@@ -86,12 +100,12 @@ def reference_plan(p, mode, files, repo=None):
     }
 
 
-def configure(p, mode, files, repo=None, *, confirmed=None):
+def configure(p, mode, files, repo=None, *, delivery=None, confirmed=None):
     from . import git_tasks
 
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
-        plan = reference_plan(p, mode, files, repo)
+        plan = reference_plan(p, mode, files, repo, delivery=delivery)
         if confirmed is not None:
             check(confirmed == plan, "Эталон или задания изменились. Проверьте заново")
         cfg = plan["next"]

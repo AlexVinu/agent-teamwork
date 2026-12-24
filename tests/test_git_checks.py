@@ -243,6 +243,20 @@ class Sandbox(unittest.TestCase):
                 self.sample(b"pass")
             start.assert_not_called()
 
+    def test_copied_venv_launcher_is_not_needed_inside_sandbox(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            copied = folder / "copied-python"
+            copied.touch()
+            base = str(Path(sys.executable).resolve())
+            with patch.object(sys, "executable", str(copied)), \
+                    patch.object(sys, "_base_executable", base, create=True):
+                for engine in ("sandbox-exec", "bubblewrap"):
+                    cmd = sandbox.command(engine, folder, folder / "outside", ["test_it.py"])
+                    self.assertEqual(cmd[cmd.index("-IBS") - 1], base)
+                    self.assertNotIn(str(copied), cmd)
+                    self.assertNotIn("pyvenv.cfg", " ".join(cmd))
+
     def test_unsupported_systems_are_explicit(self):
         with patch.object(sys, "platform", "win32"):
             self.assertIsNone(sandbox.backend())
