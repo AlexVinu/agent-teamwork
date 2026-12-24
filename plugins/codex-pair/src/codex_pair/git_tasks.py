@@ -181,14 +181,23 @@ def _start(p, to, destination, files, text, full_history, parallel, key):
         "scope": "worktree" if full_history else "snapshot",
         "parallel": parallel, "overlap": overlaps,
     }
+    if cfg["mode"] == "pr":
+        from . import git_hub
+        plan["github"] = git_hub.reference(p)
     return plan, original
 
 
 def start(p, to, destination, files, text, *, full_history=False, parallel=False, confirmed=None):
     """Reserve durably before creating files. An interrupted copy is never discarded."""
+    check(confirmed is None or isinstance(confirmed, dict), "Проверьте параметры задачи")
+    key = secrets.token_hex(16) if confirmed is None else confirmed.get("id")
+    if confirmed is not None and "github" in confirmed:
+        from . import git_hub
+        with p.transaction():
+            plan, _ = _start(p, to, destination, files, text, full_history, parallel, key)
+            check(confirmed == plan, STALE)
+        git_hub.verify(p, plan["github"])
     with p.transaction():
-        check(confirmed is None or isinstance(confirmed, dict), "Проверьте параметры задачи")
-        key = secrets.token_hex(16) if confirmed is None else confirmed.get("id")
         plan, _ = _start(p, to, destination, files, text, full_history, parallel, key)
         if confirmed is None:
             return plan
@@ -254,6 +263,9 @@ def prepare(p, task, patch):
                 patch_sha256=data.digest(patch), changes=fingerprints(result), diff=patch.decode())
     if via_peer and task["received"].get("tip"):
         plan["received_commit"] = task["received"]["tip"]
+    if p.get("git")["mode"] == "pr":
+        from . import git_hub
+        plan["github"] = git_hub.reference(p)
     return plan, result
 
 
@@ -278,6 +290,11 @@ def create_branch(root, branch, commit, *, verify):
 
 def finish(p, key, *, patch=None, confirmed=None):
     """Recreate the reviewed patch. Only write the task ref after the second check."""
+    if isinstance(confirmed, dict) and "github" in confirmed:
+        from . import git_hub
+        plan = finish(p, key, patch=patch)
+        check(confirmed == plan, STALE)
+        git_hub.verify(p, plan["github"])
     with p.transaction():
         owner(p)
         task = record(p, key)

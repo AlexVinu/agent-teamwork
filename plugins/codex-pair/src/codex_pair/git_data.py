@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -34,9 +35,34 @@ def oid(raw):
     return value
 
 
+def github_env():
+    return dict(GH_HOST="github.com", GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
+                GH_NO_EXTENSION_UPDATE_NOTIFIER="1", GH_PAGER="cat", GH_NO_TTY="1")
+
+
+def github_transport(args):
+    """Only explicit GitHub commands in disposable repositories may contact the service."""
+    check(args[0] in ("fetch", "ls-remote", "push") and args.count("--") == 1, "Команда GitHub")
+    destination = args.index("--") + 1
+    check(destination < len(args)
+          and re.fullmatch(r"https://github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git",
+                           args[destination])
+          and all("://" not in arg for i, arg in enumerate(args) if i != destination),
+          "Проверьте адрес GitHub")
+    helper = shutil.which("gh")
+    check(helper, "Нужен авторизованный GitHub CLI")
+    # Git appends get/store/erase itself. No project values enter this helper command.
+    command = "!" + shlex.quote(Path(helper).absolute().as_posix()) + " auth git-credential"
+    return [
+        "-c", "credential.helper=", "-c", "credential.helper=" + command,
+        "-c", "http.followRedirects=false", "-c", "fetch.fsckObjects=true",
+        "-c", "fetch.negotiationAlgorithm=noop",
+    ]
+
+
 def run(root, *args, data=b"", index=None, date=None, codes=(0,), limit=MAX_WIRE,
-        local_fetch=False):
-    """No shell, network, hooks, user templates, signing programs or inherited Git variables."""
+        local_fetch=False, github=False):
+    """No network by default. Local bundle imports and GitHub use separate transports."""
     executable = shutil.which("git")
     check(executable, "Установите Git для работы с кодом. Обмен текстом остаётся доступен.")
     env = child_env()
@@ -53,11 +79,16 @@ def run(root, *args, data=b"", index=None, date=None, codes=(0,), limit=MAX_WIRE
         env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"@{int(date)} +0000"
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
+    transport = []
+    if github:
+        check(not local_fetch, "Нельзя совмещать локальную передачу и GitHub")
+        transport = github_transport(args)
+        env.update(github_env(), GIT_ALLOW_PROTOCOL="https")
     command = [
         executable, "--no-pager", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
         "-c", "core.attributesFile=" + os.devnull, "-c", "core.autocrlf=false",
         "-c", "submodule.recurse=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-        "-c", "commit.gpgSign=false", "-c", "protocol.allow=never", *args,
+        "-c", "commit.gpgSign=false", "-c", "protocol.allow=never", *transport, *args,
     ]
     with tempfile.TemporaryFile() as buffer:
         try:

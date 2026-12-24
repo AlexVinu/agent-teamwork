@@ -19,8 +19,7 @@ PREFIX = "[teamwork-edit-v1] "
 def git(p, *args, data=None, index=None):
     env = child_env()
     env.pop("CODEX_HOME", None)
-    if args[0] in ("push", "ls-remote") and "SSH_AUTH_SOCK" in os.environ:
-        env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
+    env["GIT_ALLOW_PROTOCOL"] = ""
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     if index:
@@ -59,7 +58,7 @@ def remote(p):
         )
         check(len(urls) == 1, "Нужен один адрес origin для чтения и отправки")
         match = re.fullmatch(
-            r"(?:https://github.com/|git[@]github\.com:)([a-zA-Z0-9_-]+/[a-zA-Z0-9_][a-zA-Z0-9_.-]*?)(?:\.git)?",
+            r"(?:https://github\.com/|git[@]github\.com:)([a-zA-Z0-9_-]+/[a-zA-Z0-9_][a-zA-Z0-9_.-]*?)(?:\.git)?",
             urls[0],
         )
         check(match, "Нужен адрес GitHub без встроенных учётных данных")
@@ -282,54 +281,10 @@ def commit(p, key, path, base):
     return branch, sha
 
 
-def publish(p, branch, sha, cfg):
-    check(remote(p) == cfg["repo"], "Изменён origin")
-    check(
-        git(p, "ls-remote", "--heads", "origin", "refs/heads/" + cfg["branch"])
-        .split()[0]
-        .decode()
-        == cfg["base"],
-        "Удалённый эталон изменился",
-    )
-    check(
-        remote(p) == cfg["repo"]
-        and p.get("git") == cfg
-        and current(p) == {"base": cfg["base"], "branch": cfg["branch"]},
-        "Изменён эталон или режим публикации",
-    )
-    git(
-        p,
-        "push",
-        "--no-follow-tags",
-        "--recurse-submodules=no",
-        "origin",
-        sha + ":refs/heads/" + branch,
-    )
-    pr = subprocess.run(
-        [
-            "gh",
-            "pr",
-            "create",
-            "--draft",
-            "--repo",
-            "github.com/" + cfg["repo"],
-            "--base",
-            cfg["branch"],
-            "--head",
-            branch,
-            "--title",
-            "Teamwork " + branch,
-            "--body",
-            "Generated change. Review the diff before merging.",
-        ],
-        cwd=p.root,
-        check=False,
-        env={k: v for k, v in child_env().items() if k != "CODEX_HOME"},
-        capture_output=True,
-        timeout=60,
-    )
-    check(pr.returncode == 0, "Проверьте gh и наличие ветки на GitHub")
-    return pr.stdout.decode().strip()
+def publish(p, plan, guard):
+    from . import git_hub
+
+    return git_hub.publish(p, plan, guard)
 
 
 def integrate(p):
@@ -366,34 +321,9 @@ def integrate(p):
 
 
 def publication(p, key, confirmed=None):
-    """Prepare a preview, or publish exactly the preview approved at the terminal."""
-    from .review import verified
+    from . import git_hub
 
-    with p.db:
-        p.db.execute("BEGIN IMMEDIATE")
-        cfg = p.get("git", {})
-        check(cfg.get("mode") == "pr", "Включите режим PR")
-        path, _, _, sha = verified(p, key, cfg)
-        check(p.db.execute("SELECT state FROM edits WHERE id=?", (key,)).fetchone()
-              == ("committed",), "Повторная публикация запрещена")
-        check(remote(p) == cfg["repo"], "Изменён origin")
-        diff = git(p, "diff", "--no-color", "--no-ext-diff", "--no-textconv",
-                   cfg["base"], sha, "--", path).decode()
-        secret_check(diff, key=p.key)
-        branch = "teamwork/" + key
-        preview = {"repository":cfg["repo"],"target":cfg["branch"],"base":cfg["base"],
-                   "branch":branch,"commit":sha,"path":path,"revision":p.doc["revision"],
-                   "diff":diff,"epoch":p.grant_epoch()}
-        if confirmed is None:
-            return preview
-        check(preview == confirmed, "Изменились параметры публикации")
-        # Reserve before network I/O. Never automatically retry a partial push.
-        p.db.execute("UPDATE edits SET state='pr_error' WHERE id=?", (key,))
-    url = publish(p, branch, sha, cfg)
-    with p.db:
-        p.db.execute("UPDATE edits SET state='published',detail=? WHERE id=? AND state='pr_error'",
-                     (url,key))
-    return url
+    return git_hub.publication(p, key, confirmed, single=True, sender=publish)
 
 
 def release_plan(p, key):

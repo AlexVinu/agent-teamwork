@@ -151,6 +151,8 @@ EXPECTED = {
     "tests/test_git_bundle.py",
     "tests/test_git_sync.py",
     PLUGIN + "src/codex_pair/git_sync.py",
+    PLUGIN + "src/codex_pair/git_hub.py",
+    "tests/test_git_hub.py",
     PLUGIN + "src/codex_pair/git_bundle.py",
     PLUGIN + "src/codex_pair/git_full.py",
     PLUGIN + "src/codex_pair/git_archive.py",

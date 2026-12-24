@@ -95,6 +95,25 @@ class Integration(TaskFixture, unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data.git(self.root, "status", "--porcelain"), b"")
                 self.assertEqual((self.root / "lib/settings.json").read_bytes(), b'{"value": 1}\n')
 
+    async def test_fallback_conflict_reads_canonical_scratch_path(self):
+        key = self.finish(self.edit(self.start()))["id"]
+        self.commit("code.py", b"n = 3\n")
+        folder = self.home / "canonical"
+        folder.mkdir()
+        alias = folder / ".." / folder.name
+        read = merge.read_file
+
+        def verify_path(root, name):
+            self.assertEqual(root, folder)
+            return read(root, name)
+
+        with (patch.object(merge, "merge_tree", return_value=None),
+              patch.object(merge, "tempfile") as temp,
+              patch.object(merge, "read_file", side_effect=verify_path)):
+            temp.TemporaryDirectory.return_value = nullcontext(str(alias))
+            view = merge.merge(self.p, key)
+        self.assertIn("<<<<<<<", view["conflicts"]["code.py"])
+
     async def test_target_advance_requires_new_consent_even_for_same_diff(self):
         p = self.p
         task = self.finish(self.edit(self.start()))

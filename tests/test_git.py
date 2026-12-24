@@ -265,6 +265,10 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         changes.git(p, "remote", "add", "origin", url)
         with patch.object(changes.shutil, "which", return_value="gh"):
             self.assertEqual(changes.remote(p), "demo/repo")
+            changes.git(p, "remote", "set-url", "origin", url.replace("github.com", "githubXcom"))
+            with self.assertRaises(ValueError):
+                changes.remote(p)
+            changes.git(p, "remote", "set-url", "origin", url)
             changes.git(p, "config", "remote.origin.mirror", "true")
             with self.assertRaises(ValueError):
                 changes.remote(p)
@@ -372,6 +376,12 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     changes.publication(p, key, preview)
                 call.assert_called_once()
+            retry = changes.publication(p, key)
+            self.assertEqual(retry["state"], "pr_error")
+            self.assertNotEqual(retry, preview)
+            with patch.object(changes, "publish", return_value="draft") as send:
+                self.assertEqual(changes.publication(p, key, retry), "draft")
+                send.assert_called_once()
 
     async def test_terminal_git_requires_review_and_detects_policy_regrant(self):
         import contextlib

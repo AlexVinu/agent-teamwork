@@ -117,6 +117,7 @@ def parse():
     checkout.add_argument("id")
     checkout.add_argument("destination", type=Path)
     sub.add_parser("rollback").add_argument("id")
+    sub.add_parser("git-fetch", help="Сверить целевую ветку GitHub без изменения проекта")
     start = sub.add_parser("git-start", help="Подготовить локальную копию задачи без отправки")
     start.add_argument("to")
     start.add_argument("destination", type=Path)
@@ -360,14 +361,16 @@ async def execute(args):
                 consent.dismiss(p, key)
                 print("Запрос отклонён")
         elif op == "publish":
-            preview = changes.publication(p, args["id"])
+            from codex_pair import git_hub, git_tasks
+            publish = git_hub.publication if p.get(git_tasks.PREFIX + args["id"]) else changes.publication
             check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
-            print(consent.display(preview))
+            preview = publish(p, args["id"])
+            print(consent.escaped(terminal.patch_view(preview)))
             check(input(
-                "Отправить эту ветку на GitHub и создать черновик PR? Введите SHA коммита: "
+                "Сверить GitHub и при отсутствии ветки или PR отправить ветку и создать черновик? Введите SHA коммита: "
             ).strip() == preview["commit"], "Публикация отменена")
             await p.verify()
-            print(changes.publication(p, args["id"], preview))
+            print(publish(p, args["id"], preview))
         elif op == "reassign":
             preview = reassignment.plan(p, args["id"], args["to"])
             print(reassignment.summary(preview))

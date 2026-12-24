@@ -107,10 +107,17 @@ def patch_view(plan):
 async def git_task(p, op, args):
     from . import git_data, git_tasks
 
-    if op == "git-start":
+    if op == "git-fetch":
+        from . import git_hub
+        plan = git_hub.reference(p)
+        await approve(p, "Сверить эту ветку с GitHub через git fetch во временной папке?", plan)
+        result = git_hub.verify(p, plan)
+    elif op == "git-start":
         plan = git_tasks.start(p, **args)
         prompt = ("Открыть все файлы и общую историю Git в доверенной локальной копии?"
                   if args["full_history"] else "Создать отдельный снимок указанных файлов?")
+        if "github" in plan:
+            prompt = "Сначала сверить указанную ветку с GitHub через git fetch? " + prompt
         await approve(p, prompt, plan)
         result = git_tasks.start(p, **args, confirmed=plan)
     elif op in ("git-send-accepted", "git-receive-accepted"):
@@ -206,7 +213,10 @@ async def git_task(p, op, args):
             print(consent.escaped(patch_view(result)))
             return
         plan = git_tasks.finish(p, args["id"], patch=loaded())
-        await approve(p, "Создать один коммит в локальной ветке задачи для ревью?", patch_view(plan))
+        question = "Создать один коммит в локальной ветке задачи для ревью?"
+        if "github" in plan:
+            question = "Сначала сверить указанную ветку с GitHub через git fetch? " + question
+        await approve(p, question, patch_view(plan))
         result = git_tasks.finish(p, args["id"], patch=loaded(), confirmed=plan)
     print(consent.display(result))
 

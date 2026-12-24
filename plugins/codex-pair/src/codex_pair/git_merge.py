@@ -133,7 +133,8 @@ def evaluate(p, task, *, undo=False, confirmed=None):
     }
     permitted = accepted["changes"] if undo else task["changes"]
     with tempfile.TemporaryDirectory() as work:
-        folder = Path(work)
+        # Windows TEMP can use an 8.3 alias. Compare open handles to the canonical path.
+        folder = Path(work).resolve(strict=True)
         isolated(p.root, folder)
         tree, status, paths, method = trial(folder, target, result, undo)
         plan.update(method=method, clean=not status)
