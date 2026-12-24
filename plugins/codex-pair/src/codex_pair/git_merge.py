@@ -35,8 +35,12 @@ def trial(folder, target, result, undo):
         if preview is not None:
             return (*preview, "git merge-tree")
     data.git(folder, "checkout", "--detach", "-q", target)
-    cmd = ("revert", "--no-commit", "-m", "1", result) if undo else (
-        "merge", "--no-commit", "--no-ff", "--no-edit", result)
+    if undo:
+        parents = data.git(folder, "rev-list", "--parents", "-1", result).split()
+        mainline = ("-m", "1") if len(parents) == 3 else ()
+        cmd = ("revert", "--no-commit", *mainline, result)
+    else:
+        cmd = ("merge", "--no-commit", "--no-ff", "--no-edit", result)
     _, status = data.run(folder, *cmd, codes=(0, 1))
     if status:
         failed = data.git(folder, "diff", "--name-only", "--diff-filter=U", "-z")
@@ -105,7 +109,20 @@ def commit(root, tree, plan):
     return data.oid(data.git(root, *args, date=plan["date"]))
 
 
-def evaluate(p, task, *, undo=False, confirmed=None):
+def verify_receipt(root, task):
+    """Local merges have two parents. An approved GitHub squash can have just one."""
+    accepted = task["accepted"]
+    tip, target = accepted["commit"], accepted["target"]
+    parents = data.git(root, "rev-list", "--parents", "-1", tip).decode().split()
+    expected = [target, task["result"]]
+    if accepted.get("pull") and accepted.get("parents") == [target]:
+        expected = [target]
+    check(parents == [tip, *expected] and accepted["result"] == task["result"]
+          and data.oid(data.git(root, "rev-parse", tip + "^{tree}")) == accepted["tree"],
+          "Изменился принятый коммит")
+
+
+def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
     """Always recompute against HEAD, including when a previous review was clean."""
     data.check_repository(p.root)
     source = task["source"]
@@ -115,8 +132,7 @@ def evaluate(p, task, *, undo=False, confirmed=None):
               "Нет принятой задачи для отмены")
         tasks.owner_revert(p, task)
         result = accepted["commit"]
-        parents = data.git(p.root, "rev-list", "--parents", "-1", result).decode().split()
-        check(parents == [result, accepted["target"], task["result"]], "Изменились родители слияния")
+        verify_receipt(p.root, task)
     else:
         check(task["state"] == "review", "Нужна задача на ревью")
         tasks.basis(p, task)
@@ -142,10 +158,13 @@ def evaluate(p, task, *, undo=False, confirmed=None):
             plan.update(conflicts=conflicts(folder, tree, paths, permitted, p.key), diff="")
             return plan, {}
         updates, diff, checks = checked_tree(folder, target, tree, permitted, p.key)
+        plan.update(tree=tree, changes=tasks.fingerprints(updates), checks=checks, diff=diff.decode(),
+                    diff_sha256=data.digest(diff))
+        if preview_only:
+            return plan, updates
         when = int(time.time()) if confirmed is None else confirmed.get("date")
         check(type(when) is int and when > 0, "Проверьте время предложения")
-        plan.update(tree=tree, changes=tasks.fingerprints(updates), checks=checks, diff=diff.decode(),
-                    diff_sha256=data.digest(diff), date=when)
+        plan["date"] = when
         plan["commit"] = commit(folder, tree, plan)
     return plan, updates
 
@@ -204,17 +223,22 @@ def merge(p, key, *, confirmed=None):
         decision = {k: plan[k] for k in ("commit", "target", "tree", "result", "reference",
                                          "changes", "checks", "diff_sha256", "epoch", "revision")}
         tasks.save(p, dict(task, decision=decision))
+    return complete(p, key, decision)
+
+
+def complete(p, key, decision):
+    """Advance the local branch only after the durable approval and the last rights check."""
     with p.transaction():
         task = tasks.record(p, key)
         check(task.get("decision") == decision and task["state"] == "review",
               "Решение изменилось или задача уже закрыта")
         tasks.basis(p, task)
         tasks.approved_result(p, task)
-        check(not changes.single_reservations(p) and clean_target(p, task["source"]) == plan["target"],
+        check(not changes.single_reservations(p) and clean_target(p, task["source"]) == decision["target"],
               "Изменились целевая ветка или резерв")
         data.git(p.root, "merge", "--ff-only", "--no-edit", "--no-stat", "--no-autostash",
-                 "--no-overwrite-ignore", plan["commit"])
-        check(changes.current(p) == {"branch": task["source"], "base": plan["commit"]},
+                 "--no-overwrite-ignore", decision["commit"])
+        check(changes.current(p) == {"branch": task["source"], "base": decision["commit"]},
               "Проверьте вершину ветки после слияния")
         return accept(p, task, decision)
 

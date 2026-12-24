@@ -107,7 +107,18 @@ def patch_view(plan):
 async def git_task(p, op, args):
     from . import git_data, git_tasks
 
-    if op == "git-fetch":
+    if op == "git-accept-pr":
+        from . import git_pull
+        plan = git_pull.request(p, args["id"])
+        await approve(p, "Проверить этот PR и коммиты целевой ветки через GitHub?", plan)
+        view = git_pull.inspect(p, plan)
+        if not args["apply"]:
+            print(consent.escaped(patch_view(view)))
+            return
+        await approve(p, "Повторно сверить GitHub и принять этот коммит в локальную ветку?",
+                      patch_view(view))
+        result = git_pull.inspect(p, plan, confirmed=view)
+    elif op == "git-fetch":
         from . import git_hub
         plan = git_hub.reference(p)
         await approve(p, "Сверить эту ветку с GitHub через git fetch во временной папке?", plan)

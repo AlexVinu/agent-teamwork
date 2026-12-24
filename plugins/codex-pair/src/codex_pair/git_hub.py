@@ -51,12 +51,13 @@ def gh(root, *args):
     return proc.stdout
 
 
-def fetch(root, plan):
+def fetch(root, plan, *, depth=1):
     """Use a disposable ref. Do not write FETCH_HEAD or update the user's remotes."""
     ref = "refs/heads/" + plan["target"]
     target = "refs/heads/teamwork/verified-target"
     data.git(root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-             "--no-auto-maintenance", "--depth=1", "--", plan["url"], ref + ":" + target,
+             "--no-auto-maintenance", "--depth=" + str(depth), "--filter=tree:0",
+             "--", plan["url"], ref + ":" + target,
              github=True)
     return data.oid(data.git(root, "rev-parse", "--verify", target + "^{commit}"))
 
@@ -90,9 +91,9 @@ def heads(root, plan):
     return refs.get(head)
 
 
-def pull(root, plan):
+def pull(root, plan, *, details=False):
     value = gh(root, "list", "--repo", "github.com/" + plan["repository"], "--head", plan["branch"],
-               "--state", "all", "--limit", "2", "--json", FIELDS)
+               "--state", "all", "--limit", "2", "--json", FIELDS + (",mergeCommit" if details else ""))
     try:
         rows = json.loads(value)
     except ValueError:
@@ -108,7 +109,7 @@ def pull(root, plan):
           "Существующий PR относится к другой правке")
     url = f'https://github.com/{plan["repository"]}/pull/{row["number"]}'
     check(isinstance(row.get("url"), str) and row["url"].casefold() == url.casefold(), "Чужой адрес PR")
-    return url
+    return dict(row, url=url) if details else url
 
 
 def push(root, plan):
@@ -159,6 +160,8 @@ def proposal(p, key, *, single):
     """Rebuild the approved tree, ref, destination and public metadata on each attempt."""
     plan = reference(p)
     cfg = p.get("git")
+    branch = "teamwork/" + key
+    parent = plan["base"]
     if single:
         from .review import verified
 
@@ -169,19 +172,22 @@ def proposal(p, key, *, single):
         plan["path"] = path
     else:
         task = tasks.record(p, key)
-        check(task["state"] == "review" and task["base"] == plan["base"], STALE)
+        check(task["state"] == "review", STALE)
         tasks.basis(p, task)
         tasks.approved_result(p, task)
+        parent = task["base"]
+        branch = task["branch"]
+        data.git(p.root, "merge-base", "--is-ancestor", parent, plan["base"])
         commit = task["result"]
         info = task.get("publication", {})
         state = info.get("state", "committed")
         plan.update(files=sorted(task["changes"]), agent=task["agent"], peer=task["peer"])
     check(state in ("committed", "pr_error"), "Ветка уже опубликована")
-    diff = data.git(p.root, *data.DIFF, plan["base"], commit)
+    diff = data.git(p.root, *data.DIFF, parent, commit)
     data.validate_patch(diff, p.key)
     metadata = data.git(p.root, "cat-file", "commit", commit).decode()
     secret_check(metadata, key=p.key)
-    return dict(plan, id=key, commit=commit, branch="teamwork/" + key, diff=diff.decode(),
+    return dict(plan, id=key, commit=commit, parent=parent, branch=branch, diff=diff.decode(),
                 metadata=metadata, state=state, attempt=info.get("attempt", 0),
                 title="Teamwork " + key, body="Review the changes for Teamwork task " + key + ".")
 

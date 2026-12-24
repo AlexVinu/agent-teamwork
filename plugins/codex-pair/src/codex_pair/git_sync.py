@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from . import git_archive, git_bundle, git_data as data, git_exchange as ex
-from . import git_full, git_stream as stream, git_tasks as tasks
+from . import git_full, git_merge, git_stream as stream, git_tasks as tasks
 from . import synchronization as sync
 from .files import CODE, MSG_ID, check
 from .membership import encode
@@ -68,9 +68,8 @@ def intent(p, plan):
 
 def outbound(p, plan, task):
     data.check_repository(p.root)
-    tip, decision = plan["commit"], task["accepted"]
-    parents = data.git(p.root, "rev-list", "--parents", "-1", tip).decode().split()
-    check(parents == [tip, decision["target"], task["result"]], "Изменился коммит слияния")
+    tip = plan["commit"]
+    git_merge.verify_receipt(p.root, task)
     data.git(p.root, "merge-base", "--is-ancestor", tip, "refs/heads/" + task["source"])
     if plan["full"]:
         blocked = git_full.restricted(p, task["peer"])

@@ -42,6 +42,8 @@ class GithubFixture(TaskFixture):
             self.assertEqual(args[i], URL)
             args[i] = self.remote.as_uri()
             self.network.append(args[0])
+            if args[0] == "fetch":
+                args = ["-c", "fetch.fsckObjects=true", "-c", "fetch.negotiationAlgorithm=noop", *args]
             kwargs["local_fetch"] = True
         return self.real(root, *args, **kwargs)
 
