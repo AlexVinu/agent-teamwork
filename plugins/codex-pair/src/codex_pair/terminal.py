@@ -26,6 +26,17 @@ async def approve(p, question, view):
     await p.verify()
 
 
+async def plan(p, jobs, order, apply):
+    proposed = await consent.group(p, jobs)
+    view = {"order": order, "preview": proposed}
+    if not apply:
+        print(consent.display(view))
+        return
+    await approve(p, "Отправить проверенную группу этим получателям?", view)
+    result = await consent.group(p, jobs, proposed)
+    print(consent.display({"order": order, "tasks": result}))
+
+
 async def policy(p, args):
     with p.transaction():
         state = dict(status(p), policy_state=p.policy_state())

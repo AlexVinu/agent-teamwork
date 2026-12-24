@@ -17,7 +17,7 @@ GROUPS = {
     "fastmcp": ("mcp", "interactions", "desktop_chat"),
     "providers": ("agents", "gemini", "model_cli", "inference"),
     "network": ("network_processes", "device_check", "diagnostics"),
-    "team": ("team", "panel","governance"),
+    "team": ("team", "panel", "governance", "jobs"),
     "safety": ("consent", "privacy", "vault", "quarantine", "transfer"),
     "git": ("git",),
 }

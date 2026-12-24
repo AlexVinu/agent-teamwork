@@ -25,6 +25,7 @@ from . import (
     vault,
 )
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
+from .jobs import validate as validate_jobs
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import check_database, private, status_io, worker_lock
 from .privacy import secret_check
@@ -1029,32 +1030,15 @@ class Project:
             return self.enqueue(*args, **kw)
 
     def distribute(self, jobs):
-        check(
-            isinstance(jobs, list) and 1 <= len(jobs) <= 50, "Нужно от 1 до 50 частей"
-        )
+        jobs = validate_jobs(jobs)
         with self.transaction():
             result = []
             reviews = {}
             for job in jobs:
-                check(
-                    isinstance(job, dict)
-                    and isinstance(job.get("text"), str)
-                    and job["text"].strip()
-                    and set(job) <= {"text", "area", "to", "file", "after", "review_of", "source"},
-                    "Неверная часть",
-                )
-                args = job.copy()
+                args = job
                 after = args.pop("after", [])
-                check(
-                    isinstance(after, list)
-                    and all(type(n) is int and 1 <= n <= len(result) for n in after)
-                    and len(set(after)) == len(after),
-                    "Зависимости должны ссылаться на разные предыдущие части",
-                )
                 if "review_of" in args:
                     n = args.pop("review_of")
-                    check(type(n) is int and 1 <= n <= len(result),
-                          "Проверять можно только предыдущую часть")
                     author = result[n - 1]
                     author_key = self.resolve(author["to"])
                     if not args.get("to"):

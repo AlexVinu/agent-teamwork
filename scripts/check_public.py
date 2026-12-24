@@ -16,9 +16,13 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/codex_profile.py",
     PLUGIN + "src/codex_pair/device_check.py",
     PLUGIN + "src/codex_pair/diagnostics.py",
+    PLUGIN + "src/codex_pair/jobs.py",
     PLUGIN + "src/codex_pair/code_trial.py",
     "tests/test_device_check.py",
     "tests/test_diagnostics.py",
+    "tests/test_jobs.py",
+    "tests/check_properties.py",
+    "tests/requirements-properties.txt",
     "tests/codex_loopback.py",
     "tests/device_cli.py",
     "tests/headless_clients.py",
@@ -195,7 +199,7 @@ def main():
         ):
             errors.append((path, "unexpected mode"))
         text = git("show", ":" + path).decode()
-        if path in ("requirements.txt", "tests/requirements-build.txt"):
+        if path in ("requirements.txt", "tests/requirements-build.txt", "tests/requirements-properties.txt"):
             text = re.sub(r"--hash=sha256:[0-9a-f]{64}\b", "", text)
         if path == "README.md" and "проект — полный вайбкод" not in text.lower():
             errors.append((path, "missing notice"))

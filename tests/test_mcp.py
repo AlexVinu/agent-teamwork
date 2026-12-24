@@ -91,6 +91,12 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     ("pair_distribute", {"jobs": [{"text": "x", "after": [0]}]}),
                     ("pair_distribute", {"jobs": [{"text": "x"}] * 51}),
                     ("pair_distribute", {"jobs": [{"text": "x", "extra": 1}]}),
+                    ("pair_distribute", {"jobs": [{"text": " "}]}),
+                    ("pair_distribute", {"jobs": [{"text": "x", "file": "../unapproved"}]}),
+                    ("pair_distribute", {"jobs": [{"text": "x", "review_of": 1}]}),
+                    ("pair_distribute", {"jobs": [{"text": "x"}, {"text": "y", "after": [1, 1]}]}),
+                    ("pair_distribute", {"jobs": [{"text": "x"}, {"text": "y", "review_of": True}]}),
+                    ("pair_distribute", {"jobs": [{"text": "x"}, {"text": "y", "after": ["1"]}]}),
                 ):
                     reply = await client.call_tool(name, args, raise_on_error=False)
                     self.assertTrue(reply.is_error, (name, args))

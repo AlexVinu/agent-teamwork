@@ -1,7 +1,8 @@
 """Edit task groups on the desktop. Final routing always runs inside Project."""
 
-from . import activity, consent, controls, permissions
+from . import activity, consent, controls, jobs as task_groups, permissions
 from .files import check
+from .jobs import part as checked_part
 from .language import tr
 from .membership import LABEL, eligible
 from .privacy import safe_error
@@ -42,8 +43,6 @@ def files_for(state, people, recipient):
 
 
 def part(state, index, text, recipient="", area="", file="", after="", review=""):
-    check(1 <= index <= 50, "Нужно от 1 до 50 частей")
-    check(text.strip() and len(text) <= 16000, "Введите задание до 16000 символов")
     job = {"text": text}
     area = area.strip()
     if area:
@@ -68,22 +67,16 @@ def part(state, index, text, recipient="", area="", file="", after="", review=""
             ),
             "Укажите номера предыдущих частей через запятую",
         )
-        numbers = list(map(int, values))
-        check(
-            len(numbers) == len(set(numbers)) and all(0 < n < index for n in numbers),
-            "Зависимости должны ссылаться на разные предыдущие части",
-        )
-        job["after"] = numbers
+        job["after"] = list(map(int, values))
     if review:
         check(
             review.isascii()
             and review.isdigit()
-            and len(review) <= 2
-            and 0 < int(review) < index,
+            and len(review) <= 2,
             "Проверять можно только предыдущую часть",
         )
         job["review_of"] = int(review)
-    return job
+    return checked_part(job, index)
 
 
 def drop(jobs, index):
@@ -213,6 +206,8 @@ def editor(window, state, index, existing, accept):
                 after.get(),
                 review.get() if review.current() > 0 else "",
             )
+            if "source" in existing:
+                result = checked_part(dict(result, source=existing["source"]), index)
         except ValueError as exc:
             messagebox.showerror(
                 tr("Часть задания"), tr(safe_error(exc)), parent=dialog
@@ -227,6 +222,17 @@ def editor(window, state, index, existing, accept):
     refresh_file(selected=existing.get("file"))
     ttk.Button(panel, text=tr("Сохранить часть"), command=save).pack(anchor="e")
     body.focus_set()
+
+
+def import_draft(state, raw):
+    _, jobs = task_groups.ordered(task_groups.loads(raw))
+    for job in jobs:
+        people = candidates(state, job.get("area"))
+        target = job.get("to")
+        check(people and (not target or target in people), "Нет доступного исполнителя в этой области")
+        if "file" in job:
+            check(job["file"] in files_for(state, people, target), "Передача файла запрещена")
+    return jobs
 
 
 def compose(window, state, request):
@@ -289,6 +295,32 @@ def compose(window, state, request):
         feedback.set("")
         submit.configure(state="normal" if jobs else "disabled")
         add.configure(state="disabled" if len(jobs) >= 50 else "normal")
+        load.configure(state="disabled" if jobs else "normal")
+
+    def paste():
+        from tkinter.scrolledtext import ScrolledText
+
+        child, body, close = popup(dialog, tr("Импорт плана"))
+        ttk.Label(body, text=tr("Вставьте массив JSON с id и text. Импорт ничего не отправляет.")).pack(anchor="w")
+        raw = ScrolledText(body, width=70, height=12, wrap="word")
+        raw.pack(fill="both", expand=True, pady=8)
+        error = tk.StringVar()
+        ttk.Label(body, textvariable=error).pack(anchor="w")
+
+        def accept():
+            try:
+                if jobs:
+                    return
+                draft = import_draft(state, raw.get("1.0", "end-1c"))
+            except ValueError as exc:
+                error.set(tr(safe_error(exc)))
+                return
+            jobs.extend(draft)
+            close()
+            redraw(1)
+
+        ttk.Button(body, text=tr("Проверить план"), command=accept).pack(anchor="e")
+        raw.focus_set()
 
     def change(new=False):
         if not new and not table.selection():
@@ -328,6 +360,8 @@ def compose(window, state, request):
     add.pack(side="left")
     ttk.Button(footer, text=tr("Изменить"), command=change).pack(side="left", padx=5)
     ttk.Button(footer, text=tr("Убрать"), command=remove).pack(side="left")
+    load = ttk.Button(footer, text=tr("Импорт плана"), command=paste)
+    load.pack(side="left", padx=5)
     submit = ttk.Button(footer, text=tr("Проверить отправку…"), command=preview)
     submit.pack(side="right")
     redraw(1)

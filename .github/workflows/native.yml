@@ -61,6 +61,13 @@ jobs:
             --require-hashes --no-deps --only-binary=:all: -r tests/requirements-build.txt
           "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/check_lock.py \
             --uv "$RUNNER_TEMP/resolve/bin/uv"
+      - name: Generate dependency plans and replay interrupted queues offline
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          python -IB -m pip --isolated --disable-pip-version-check install --require-hashes \
+            --no-deps --only-binary=:all: --target "$RUNNER_TEMP/property-tools" -r tests/requirements-properties.txt
+          "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/check_properties.py \
+            --dependencies "$RUNNER_TEMP/property-tools"
       - name: Exercise Windows launcher and tests
         if: runner.os == 'Windows'
         shell: pwsh

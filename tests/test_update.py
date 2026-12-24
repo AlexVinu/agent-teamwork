@@ -345,8 +345,10 @@ class Update(UpdateFixture, unittest.TestCase):
                 self.plugin.mkdir()
                 (self.plugin / "main.py").write_text("raise RuntimeError('unverified')")
                 update.host_manifest(self.base, "gemini").write_text("{}")
-            output = subprocess.check_output([str(launcher), "--version"], env=env, cwd=self.home, timeout=35)
-            self.assertIn(OLD.encode(), output)
+            run = subprocess.run([str(launcher), "--version"], env=env, cwd=self.home, timeout=35,
+                                 stdout=subprocess.PIPE)
+            self.assertIn(OLD.encode(), run.stdout)
+            self.assertEqual(run.returncode, 0)
             self.assertEqual(original, update.check_clients(self.base))
             self.assertFalse(pending.exists())
             self.assertFalse((self.base / "maintenance/stop").exists())
@@ -355,6 +357,12 @@ class Update(UpdateFixture, unittest.TestCase):
         for partial in (False, True):
             backup = pending / "venv/old"
             backup.parent.mkdir(parents=True)
+            previous = pending / launcher.name / "old"
+            previous.parent.mkdir()
+            shutil.copy2(launcher, previous)
+            original_launcher = previous.read_bytes()
+            with launcher.open("ab") as stream:
+                stream.write(b"\nexit 1\n")
             (self.base / "venv").rename(backup)
             if partial:
                 exe = self.base / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -363,9 +371,17 @@ class Update(UpdateFixture, unittest.TestCase):
                 exe.chmod(0o700)
             output = subprocess.check_output([str(launcher), "--version"], env=env, cwd=self.home, timeout=60)
             self.assertIn(OLD.encode(), output)
+            self.assertEqual(launcher.read_bytes(), original_launcher)
             self.assertFalse(pending.exists())
             self.assertFalse(list((self.base / "maintenance").glob("bootstrap*")))
             self.assertEqual(original, update.check_clients(self.base))
+
+        # A failed command must still return its actual status after recovery.
+        (self.base / "maintenance/stop").touch()
+        result = subprocess.run([str(launcher), "--invalid-command"], env=env, cwd=self.home, timeout=30,
+                                capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((self.base / "maintenance/stop").exists())
 
     def test_client_command_options_checked(self):
         for key in ("env", "args"):

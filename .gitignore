@@ -11,6 +11,7 @@
 !/requirements.txt
 !/requirements.in
 !/tests/requirements-build.txt
+!/tests/requirements-properties.txt
 !/scripts/
 !/scripts/*.py
 !/tests/

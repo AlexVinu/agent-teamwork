@@ -6,7 +6,7 @@ import logging
 import os
 from functools import wraps
 
-from . import __version__, consent, maintenance
+from . import __version__, consent, jobs, maintenance
 from .agents import DESKTOP_CLIENTS, Agent
 from .files import check
 from .store import Project
@@ -61,6 +61,8 @@ def create_server(root, provider="codex", expected=None):
             nonlocal agent
             project = None
             try:
+                if op == "distribute":
+                    kwargs["jobs"] = jobs.validate(kwargs["jobs"])
                 with maintenance.session(f"mcp-{id(asyncio.current_task())}"):
                     async with connecting:
                         if agent is None:

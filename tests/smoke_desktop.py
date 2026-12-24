@@ -142,6 +142,18 @@ def exercise(window):
             assert len(parts.get_children()) == 1
             invoke(group, "Убрать")
             assert not parts.get_children()
+            invoke(group, "Импорт плана")
+            paste = window.grab_current()
+            assert paste.title() == "Импорт плана"
+            body = next(w for w in widgets(paste) if w.winfo_class() == "Text")
+            body.insert("1.0", '[{"id":"a","text":"loop","after":["a"]}]')
+            invoke(paste, "Проверить план")
+            assert window.grab_current() is paste and not parts.get_children()
+            body.delete("1.0", "end")
+            body.insert("1.0", '[{"id":"review","text":"check","review_of":"work"},{"id":"work","text":"write"}]')
+            invoke(paste, "Проверить план")
+            assert window.grab_current() is group and len(parts.get_children()) == 2
+            assert parts.set("1", "text") == "write" and str(parts.set("2", "check")) == "1"
             group.destroy()
             from codex_pair import planning
 

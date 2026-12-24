@@ -14,6 +14,7 @@ from codex_pair import (
     changes,
     codex_profile,
     consent,
+    jobs,
     maintenance,
     reassignment,
     terminal,
@@ -147,7 +148,10 @@ def parse():
             cmd.add_argument("--source")
         cmd.add_argument("text")
         cmd.add_argument("--file")
-    sub.add_parser("distribute").add_argument("jobs", type=json.loads)
+    sub.add_parser("distribute").add_argument("jobs")
+    plan = sub.add_parser("plan", help="Проверить и упорядочить план без отправки")
+    plan.add_argument("jobs", help="Массив JSON с id, text и необязательными after, review_of и criteria")
+    plan.add_argument("--apply", action="store_true", help="Запросить подтверждение отправки всей группы")
     collect = sub.add_parser("collect")
     collect.add_argument("batch")
     collect.add_argument("--seconds", type=int, default=30)
@@ -156,7 +160,17 @@ def parse():
     sub.add_parser("wait").add_argument("id")
     for name in ("status", "inbox", "revoke", "mcp"):
         sub.add_parser(name)
-    return vars(cli.parse_args())
+    args = vars(cli.parse_args())
+    if args["op"] in ("distribute", "plan"):
+        try:
+            data = jobs.loads(args["jobs"])
+            if args["op"] == "plan":
+                args["order"], args["jobs"] = jobs.ordered(data)
+            else:
+                args["jobs"] = jobs.validate(data)
+        except ValueError as exc:
+            cli.error(str(exc))
+    return args
 
 
 async def main():
@@ -266,6 +280,8 @@ async def execute(args):
             from codex_pair.diagnostics import report
 
             print(json.dumps(report(p), indent=2))
+        elif op == "plan":
+            await terminal.plan(p, **args)
         elif op == "requests":
             print(json.dumps(consent.receipts(p), indent=2))
         elif op in ("approve-request", "decline-request"):

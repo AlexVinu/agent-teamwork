@@ -1,30 +1,16 @@
 """Typed actions shared by the CLI, the desktop panel and FastMCP."""
 
 import json
-from typing import Annotated, Required
+from typing import Annotated
 
-from pydantic import Field, with_config
-from typing_extensions import TypedDict
+from pydantic import Field
 
 from . import changes, review
+from .jobs import Job as Job, Jobs
 from .privacy import safe_error as mcp_error  # noqa: F401 - shared public error boundary
 from .store import check, secret_check
 
 Seconds = Annotated[int, Field(ge=0, le=90)]
-Index = Annotated[int, Field(ge=1, le=49)]
-
-
-@with_config(extra="forbid")
-class Job(TypedDict, total=False):
-    text: Required[str]
-    to: str
-    area: str
-    file: str
-    source: str
-    review_of: Index
-    after: Annotated[
-        list[Index], Field(max_length=49, json_schema_extra={"uniqueItems": True})
-    ]
 
 
 def status(p):
@@ -71,9 +57,7 @@ class Actions:
         """Assign by name or automatically. Supply the incoming task ID as source for a subtask. Check pair_status if confirmation is pending."""
         return self.p.send("task", text, to=to, area=area, file=file, source=source)
 
-    async def distribute(
-        self, jobs: Annotated[list[Job], Field(min_length=1, max_length=50)]
-    ):
+    async def distribute(self, jobs: Jobs):
         """Assign parts atomically. Use after for earlier 1-based parts and review_of for independent review. Replies are not forwarded."""
         return self.p.distribute(jobs)
 

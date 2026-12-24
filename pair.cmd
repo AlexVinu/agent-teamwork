@@ -12,7 +12,10 @@ if exist "%base%\pending-install\venv\old\Scripts\python.exe" set "backup=%base%
 if exist "%base%\pending-install\runtime\old\python.exe" set "backup=%base%\pending-install\runtime\old\python.exe"
 set "RANDOM="
 set "stage=bootstrap%RANDOM%%RANDOM%"
-if defined recover if exist "%base%\recover.py" (
+if not defined recover goto ready
+if not exist "%base%\recover.py" exit /b 1
+rem Read recovery and final dispatch together. Rollback may replace this batch file.
+(
   if defined backup (
     rem Windows can lock either interpreter tree while its executable is in use.
     if exist "%base%\maintenance\%stage%" exit /b 1
@@ -31,10 +34,14 @@ if defined recover if exist "%base%\recover.py" (
   )
   if exist "%base%\pending-install" exit /b 1
   if exist "%base%\maintenance\stop" exit /b 1
-  rem Recovery can restore an older launcher. Transfer control to it.
-  "%base%\pair.cmd" %*
-  exit /b 1
+  if exist "%base%\runtime\python.exe" (
+    "%base%\runtime\python.exe" -IB -X utf8 "%base%\market\plugins\codex-pair\main.py" %*
+  ) else (
+    "%base%\venv\Scripts\python.exe" -IB -X utf8 "%base%\market\plugins\codex-pair\main.py" %*
+  )
+  exit /b
 )
+:ready
 if exist "%base%\runtime\python.exe" goto bundled
 if not exist "%base%\venv\Scripts\python.exe" (
   echo Run Install.cmd first.
