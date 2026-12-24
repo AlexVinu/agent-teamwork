@@ -164,13 +164,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("runtime", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--verify-lifecycle", action="store_true")
     args = parser.parse_args()
     version = json.loads((ROOT / "gemini-extension.json").read_bytes())["version"]
     package = {"Linux": deb, "Windows": exe}[platform.system()]
     args.output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Path(tmp).resolve() / "bundle"
-        build(args.runtime, bundle)
+        build(args.runtime, bundle, lifecycle=args.verify_lifecycle)
         if platform.system() == "Linux":
             appimage(bundle, args.output.resolve())
         package(bundle, args.output.resolve(), version)

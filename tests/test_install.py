@@ -343,6 +343,59 @@ class Install(unittest.TestCase):
             self.assertFalse((base / "gemini").exists())
             self.assertTrue((base / "agents").exists())
 
+    def test_windows_recovery_is_a_new_stdlib_only_directory(self):
+        from codex_pair.native import recovery_python
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "pending-install").mkdir()
+            (base / "maintenance").mkdir()
+            source = base / "runtime"
+            for name in ("python.exe", "python313.dll", "Lib/test.py", "DLLs/native.pyd",
+                         "Lib/site-packages/hook.pth", "Scripts/other.exe", "unrelated"):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+            for name in ("../outside", "bootstrap00/extra", "bootstrap", "bootstrap.."):
+                with self.assertRaises(ValueError):
+                    recovery_python(base, source, name)
+            recovery_python(base, source, "bootstrap123")
+            stage = base / "maintenance/bootstrap123"
+            self.assertEqual({p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()},
+                             {"python.exe", "python313.dll", "Lib/test.py", "DLLs/native.pyd"})
+            with self.assertRaises(FileExistsError):
+                recovery_python(base, source, "bootstrap123")
+            self.assertTrue((stage / "python.exe").is_file())
+
+    def test_full_install_waits_for_catalog_check_before_recovering(self):
+        from codex_pair.native import worker_lock
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)):
+            app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")
+            cache = app["base"] / "catalog-cache"
+            cache.mkdir(parents=True)
+            pending = app["base"] / "pending-install"
+            pending.mkdir()
+            with worker_lock(cache), self.assertRaisesRegex(ValueError, "каталога обновлений"):
+                app["install"]([])
+            self.assertTrue(pending.exists())
+            self.assertFalse((app["base"] / "recover.py").exists())
+
+    def test_incomplete_launcher_never_replaces_the_active_one(self):
+        replace = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")["replace_launcher"]
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = Path(tmp) / "pair"
+            launcher.write_bytes(b"original")
+
+            def fail(src, dest):
+                dest.write_bytes(b"partial")
+                raise OSError("no space")
+
+            with patch("shutil.copy2", side_effect=fail), self.assertRaises(OSError):
+                replace(ROOT / "pair", launcher)
+            self.assertEqual(launcher.read_bytes(), b"original")
+            self.assertEqual(list(launcher.parent.iterdir()), [launcher])
+
     def test_rebind_local_launchers(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)):
             app = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")

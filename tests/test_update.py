@@ -350,6 +350,22 @@ class Update(UpdateFixture, unittest.TestCase):
             self.assertEqual(original, update.check_clients(self.base))
             self.assertFalse(pending.exists())
             self.assertFalse((self.base / "maintenance/stop").exists())
+        # A full repair may be interrupted after moving the previous venv
+        # away or after writing only a fraction of the new one.
+        for partial in (False, True):
+            backup = pending / "venv/old"
+            backup.parent.mkdir(parents=True)
+            (self.base / "venv").rename(backup)
+            if partial:
+                exe = self.base / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                exe.parent.mkdir(parents=True)
+                exe.write_bytes(b"incomplete")
+                exe.chmod(0o700)
+            output = subprocess.check_output([str(launcher), "--version"], env=env, cwd=self.home, timeout=60)
+            self.assertIn(OLD.encode(), output)
+            self.assertFalse(pending.exists())
+            self.assertFalse(list((self.base / "maintenance").glob("bootstrap*")))
+            self.assertEqual(original, update.check_clients(self.base))
 
     def test_client_command_options_checked(self):
         for key in ("env", "args"):

@@ -1,6 +1,8 @@
 """OS-specific worker locking and filesystem checks."""
 
+import filecmp
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -98,6 +100,9 @@ def status_io(operation, *args, **kwargs):
 
 # Only the installer owns these paths. Never snapshot or roll back user state.
 INSTALL_ENTRIES = (
+    # Restore a usable interpreter before switching back to older launchers.
+    "runtime",
+    "venv",
     "market",
     "gemini",
     "pair",
@@ -105,8 +110,6 @@ INSTALL_ENTRIES = (
     "Teamwork.command",
     "Teamwork.cmd",
     "recover.py",
-    "runtime",
-    "venv",
 )
 
 
@@ -139,6 +142,12 @@ def restore_install(base):
             if target.exists():
                 if failed.exists():
                     raise ValueError("Установка изменилась во время восстановления")
+                if old.is_file() and target.is_file():
+                    # The next invocation must still have a launcher even if
+                    # the recovery process itself is interrupted here.
+                    if old.stat().st_mode != target.stat().st_mode or not filecmp.cmp(old, target, shallow=False):
+                        old.replace(target)
+                    continue
                 target.rename(failed)
             if old.exists():
                 old.rename(target)
@@ -214,9 +223,37 @@ def recover(base):
     marker.unlink(missing_ok=True)
 
 
+def recovery_python(base, source, name):
+    """Stage only the Windows interpreter and stdlib, outside the two trees being swapped."""
+    if not re.fullmatch(r"bootstrap[0-9]{2,10}", name) or not (base / "pending-install").is_dir():
+        raise ValueError("Неизвестный каталог восстановления")
+    maintenance = base / "maintenance"
+    _regular_entry(maintenance)
+    dest = maintenance / name
+    dest.mkdir(mode=0o700)
+    try:
+        for path in source.iterdir():
+            if re.fullmatch(r"python(?:3[0-9]*)?\.(?:exe|dll|zip)|LICENSE\.txt", path.name, re.I):
+                shutil.copy2(path, dest / path.name)
+            elif path.name.lower() in ("lib", "dlls"):
+                shutil.copytree(path, dest / path.name, symlinks=True,
+                                ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
+        if not (dest / "python.exe").is_file():
+            raise ValueError("Отсутствует исполняемый файл Python")
+    except BaseException:
+        shutil.rmtree(dest)
+        raise
+
+
 if __name__ == "__main__":
+    import sys
     from pathlib import Path
 
     base = Path(__file__).resolve().parent
     with worker_lock(base / "maintenance"):
-        recover(base)
+        if os.name == "nt" and len(sys.argv) == 3 and sys.argv[1] == "--bootstrap":
+            recovery_python(base, Path(sys.base_prefix), sys.argv[2])
+        elif len(sys.argv) == 1:
+            recover(base)
+        else:
+            raise SystemExit(1)

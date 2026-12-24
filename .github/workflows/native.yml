@@ -120,7 +120,7 @@ jobs:
       - name: Build and verify offline DMG without publishing
         if: runner.os == 'macOS'
         run: |
-          python -IB scripts/bundle.py "$HOME"/.local/share/codex-teamwork/cpython-3.13.18-* .work/Teamwork --dmg
+          python -IB scripts/bundle.py "$HOME"/.local/share/codex-teamwork/cpython-3.13.18-* .work/Teamwork --dmg --verify-lifecycle
           hdiutil verify .work/Teamwork.dmg
       - name: Build and verify offline DEB, AppImage or EXE without publishing
         if: runner.os == 'Linux' || runner.os == 'Windows'
@@ -130,7 +130,7 @@ jobs:
           import subprocess, sys
           from pathlib import Path
           runtime, = (Path.home() / ".local/share/codex-teamwork").glob("cpython-3.13.18-*")
-          subprocess.run([sys.executable, "-IB", "scripts/package.py", runtime, ".work/packages"], check=True)
+          subprocess.run([sys.executable, "-IB", "scripts/package.py", runtime, ".work/packages", "--verify-lifecycle"], check=True)
           PYTHON
       - uses: actions/setup-node@v6
         id: node

@@ -100,6 +100,7 @@ EXPECTED = {
     "plugins/claude/.mcp.json",
     "gemini-extension.json",
     "tests/test_install.py",
+    "tests/installed_lifecycle.py",
     PLUGIN + "skills/teamwork-settings/SKILL.md",
     ".agents/plugins/marketplace.json",
     "README.md",

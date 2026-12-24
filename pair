@@ -14,8 +14,17 @@ if [ "${1-}" = install ]; then
 fi
 if { test -f "$BASE/maintenance/stop" || test -d "$BASE/pending-install"; } && test -f "$BASE/recover.py"; then
   runtime="$BASE/runtime/bin/python"
-  if ! test -x "$runtime"; then runtime="$BASE/venv/bin/python"; fi
-  "$runtime" -IB "$BASE/recover.py"
+  if ! test -x "$runtime" || test -f "$BASE/pending-install/runtime/absent"; then
+    runtime="$BASE/venv/bin/python"
+  fi
+  # A full installer can be interrupted with the active interpreter absent
+  # or only partially populated. Use the complete backup without site hooks.
+  for backup in "$BASE/pending-install/runtime/old" "$BASE/pending-install/venv/old"; do
+    if test -x "$backup/bin/python"; then runtime="$backup/bin/python"; break; fi
+  done
+  "$runtime" -IBS "$BASE/recover.py"
+  if test -d "$BASE/pending-install" || test -f "$BASE/maintenance/stop"; then exit 1; fi
+  if test -x "$BASE/pair"; then exec "$BASE/pair" "$@"; fi
 fi
 if test -x "$BASE/runtime/bin/python"; then
   exec "$BASE/runtime/bin/python" -IB "$BASE/market/plugins/codex-pair/main.py" "$@"

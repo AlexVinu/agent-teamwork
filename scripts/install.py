@@ -303,11 +303,18 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None,
     native = runpy.run_path(str(root / "plugins/codex-pair/src/codex_pair/native.py"))
     lock = native["worker_lock"]
     with lock(folder):
-        for session in folder.glob("*-*"):
+        for session in (*folder.glob("*-*"), base / "catalog-cache"):
+            native["_regular_entry"](session)
             if session.is_dir():
+                active = session.with_name(session.name + ".lock") if os.name == "nt" else session / "active.lock"
+                native["_regular_entry"](active)
+                if not active.exists():
+                    continue
                 try:
                     lock(session).close()
                 except OSError as exc:
+                    if session == base / "catalog-cache":
+                        raise ValueError("Дождитесь окончания проверки каталога обновлений") from exc
                     raise ValueError("Закройте панель и активные подключения") from exc
         native["recover"](base)
         if not bundled and (base / "runtime").exists():
@@ -349,7 +356,22 @@ def rebind_clients(selected):
             manifest.write_text(json.dumps(data), encoding="utf-8")
 
 
+def replace_launcher(source, dest):
+    """Keep the previous launcher usable until the entire new file is ready."""
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        candidate = Path(tmp) / dest.name
+        shutil.copy2(source, candidate)
+        if not windows:
+            candidate.chmod(0o700)
+        candidate.replace(dest)
+
+
 def install_locked(paths, progress, create_shortcut, registered, tools, graphical):
+    # Arm recovery before replacing either interpreter. First-time installs
+    # have no working copy to recover and can be retried from the installer.
+    replace_launcher(root / "plugins/codex-pair/src/codex_pair/native.py", base / "recover.py")
+    for name in (("pair.cmd", "Teamwork.cmd") if windows else ("pair", "Teamwork.command")):
+        replace_launcher(root / name, base / name)
     if bundled:
         restore_bundle(progress)
     else:
@@ -368,7 +390,6 @@ def install_locked(paths, progress, create_shortcut, registered, tools, graphica
         if (previous / ".mcp.json").is_file():
             plugin.mkdir(parents=True)
             shutil.copy2(previous / ".mcp.json", plugin / ".mcp.json")
-    shutil.copy2(root / "plugins/codex-pair/src/codex_pair/native.py", base / "recover.py")
     for path in [".agents/plugins", "plugins/codex-pair"]:
         shutil.copytree(
             root / path,
@@ -379,12 +400,6 @@ def install_locked(paths, progress, create_shortcut, registered, tools, graphica
     # Keep notices inside the managed tree so rollback restores the matching set.
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(root / name, plugin / name)
-    for name in (
-        ("pair.cmd", "Teamwork.cmd") if windows else ("pair", "Teamwork.command")
-    ):
-        shutil.copy2(root / name, base / name)
-        if not windows:
-            (base / name).chmod(0o700)
     rebind_clients(paths)
     if python.is_file():
         subprocess.run(

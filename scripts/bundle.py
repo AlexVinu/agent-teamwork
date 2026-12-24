@@ -91,7 +91,7 @@ def macos_libraries(embedded, site_dir):
         check_macos_load_paths(data)
 
 
-def build(runtime, output):
+def build(runtime, output, *, lifecycle=False):
     lock = LEGAL["check_review"](ROOT)
     target_id = LEGAL["TARGETS"][(platform.system(), platform.machine().lower())]
     runtime = runtime.resolve(strict=True)
@@ -189,6 +189,9 @@ def build(runtime, output):
                                  runtime=base / "runtime", target=target_id)
         subprocess.run([base / ("pair.cmd" if WINDOWS else "pair"), "--help"],
                        env=env, check=True, stdout=subprocess.DEVNULL)
+        if lifecycle:
+            subprocess.run([python, "-IB", ROOT / "tests/installed_lifecycle.py"],
+                           env=env, check=True, timeout=600)
 
 
 def stage_guest(built, target):
@@ -267,6 +270,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("runtime", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--verify-lifecycle", action="store_true")
     formats = parser.add_mutually_exclusive_group()
     formats.add_argument("--dmg", action="store_true")
     formats.add_argument(
@@ -276,6 +280,8 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     if args.guest:
+        if args.verify_lifecycle:
+            parser.error("Use --verify-lifecycle with a full installer")
         guest_archive(args.runtime, args.output)
         sys.exit(0)
     if args.dmg:
@@ -283,9 +289,9 @@ if __name__ == "__main__":
         from graphical import mac_app
 
         args.output.mkdir(parents=True)
-        build(args.runtime, mac_app(args.output.resolve(), setup=True))
+        build(args.runtime, mac_app(args.output.resolve(), setup=True), lifecycle=args.verify_lifecycle)
     else:
-        build(args.runtime, args.output.resolve())
+        build(args.runtime, args.output.resolve(), lifecycle=args.verify_lifecycle)
     if args.dmg:
         subprocess.run(
             [
