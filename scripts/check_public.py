@@ -67,6 +67,7 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/maintenance.py",
     PLUGIN + "src/codex_pair/update.py",
     "tests/test_update.py",
+    "tests/test_update_state.py",
     "scripts/sign_update.py",
     PLUGIN + "src/codex_pair/presets.py",
     PLUGIN + "src/codex_pair/roles.py",

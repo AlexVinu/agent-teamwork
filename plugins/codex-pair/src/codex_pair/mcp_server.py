@@ -100,4 +100,4 @@ async def serve(root, provider="codex", expected=None):
     # This process is dedicated to stdio. Never echo SDK validation data to stderr.
     logging.disable(logging.CRITICAL)
     server = create_server(root, provider, expected)
-    await server.run_async(transport="stdio", show_banner=False, log_level="CRITICAL")
+    await maintenance.serve_stdio(server, "stdio-" + provider)

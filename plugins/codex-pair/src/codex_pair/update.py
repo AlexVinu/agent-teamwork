@@ -1,7 +1,7 @@
 """Offline, publisher-signed application-only updates. No runtime or schema migration."""
 
-import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,6 +16,7 @@ from packaging.requirements import Requirement
 
 from . import __version__, maintenance
 from .files import check
+from .native import install_transaction
 from .privacy import safe_error
 
 LIMIT = 8 * 1024 * 1024
@@ -66,7 +67,14 @@ def publisher_key(path):
     return path.read_bytes()
 
 
+def unique_fields(pairs):
+    data = dict(pairs)
+    check(len(data) == len(pairs), "Повторяющееся поле в описании обновления")
+    return data
+
+
 def verify(package, key, current):
+    check(package.is_file() and not package.is_symlink(), "Нужен обычный файл обновления")
     with package.open("rb") as stream:
         raw = stream.read(LIMIT + 1)
     check(64 < len(raw) <= LIMIT, "Неверный размер пакета")
@@ -74,7 +82,7 @@ def verify(package, key, current):
         Ed25519PublicKey.from_public_bytes(key).verify(raw[:64], raw[64:])
     except InvalidSignature as exc:
         raise ValueError("Неверная подпись издателя") from exc
-    data = json.loads(raw[64:].decode("utf-8"))
+    data = json.loads(raw[64:].decode("utf-8"), object_pairs_hook=unique_fields)
     check(
         data["format"] == "teamwork-app-2" and data["from"] == current,
         "Пакет несовместим с этой установкой",
@@ -91,7 +99,8 @@ def verify(package, key, current):
         "Неполные лицензионные уведомления",
     )
     files.update(notices)
-    target = json.loads(files[".codex-plugin/plugin.json"])["version"]
+    check(all(isinstance(value, str) for value in files.values()), "Неверное содержимое пакета")
+    target = json.loads(files[".codex-plugin/plugin.json"], object_pairs_hook=unique_fields)["version"]
     check(version(target) > version(current), "Повтор или понижение версии")
     check(
         {
@@ -170,41 +179,45 @@ def check_tree(folder, files, *, configured=False):
     check(actual == expected, "Отсутствуют файлы обновления")
 
 
-def probe(folder, target):
-    output = subprocess.check_output(
-        [sys.executable, "-IB", folder / "main.py", "--version"], timeout=20
-    )
-    check(output.strip() == f"Agent Teamwork {target}".encode(), "Версия не совпадает")
-    subprocess.run(
-        [sys.executable, "-IB", folder / "main.py", "--help"],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        timeout=20,
-    )
-
-    # Exercise registration and schema production without logging into a provider.
+def probe(folder, target, providers=()):
+    # Negotiate stdio with the candidate using the same launch arguments as
+    # the installer. No client login, project, user-supplied PATH or tool call.
     script = """
 import asyncio, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / 'src'))
-from codex_pair.mcp_server import create_server
 from codex_pair.tools import OPERATIONS
-async def check():
-    server = create_server(Path(sys.argv[1]))
-    from fastmcp import Client
-    async with Client(server) as client:
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
+async def check(provider):
+    args = ['-IB', '-X', 'utf8', str(Path(sys.argv[1]) / 'main.py'), '--provider', provider, 'mcp']
+    transport = StdioTransport(command=sys.executable, args=args, keep_alive=False)
+    async with asyncio.timeout(35), Client(transport) as client:
         tools = await client.list_tools()
+        info = client.server_info
+        if not info or info.name != 'codex-pair' or info.version != sys.argv[2]:
+            raise ValueError('FastMCP version')
         if not tools or {t.name for t in tools} != {'pair_' + op for op in OPERATIONS}:
             raise ValueError('FastMCP')
-asyncio.run(check())
+async def main():
+    await asyncio.gather(*(check(provider) for provider in sys.argv[3:]))
+asyncio.run(main())
 """
-    subprocess.run(
-        [sys.executable, "-IB", "-c", script, folder],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=30,
-    )
+    python = console_python(sys.executable, windows=sys.platform == "win32")
+    with tempfile.TemporaryDirectory() as home:
+        env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "LANG", "LC_ALL") if k in os.environ}
+        env.update({k: home for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR")})
+        env.update(PATH=os.defpath, FASTMCP_ENV_FILE=os.devnull, FASTMCP_TELEMETRY_MODE="off")
+        options = dict(cwd=home, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        entry = [python, "-IB", "-X", "utf8", folder / "main.py"]
+        output = subprocess.check_output([*entry, "--version"], timeout=20, **options)
+        check(output.strip() == f"Agent Teamwork {target}".encode(), "Версия не совпадает")
+        subprocess.run([*entry, "--help"], check=True, stdout=subprocess.DEVNULL, timeout=20, **options)
+        subprocess.run(
+            [python, "-IB", "-X", "utf8", "-c", script, folder, target, *(providers or ["codex"])],
+            check=True, stdout=subprocess.DEVNULL, timeout=60, **options,
+        )
 
 
 def console_python(executable, *, windows):
@@ -215,27 +228,45 @@ def console_python(executable, *, windows):
     return path
 
 
+def client_file(base, path, provider):
+    for parent in path.relative_to(base).parents:
+        folder = base / parent
+        check(not folder.is_symlink() and not getattr(folder, "is_junction", lambda: False)(),
+              "Небезопасный каталог " + provider)
+    check(not path.is_symlink(), "Небезопасный дескриптор " + provider)
+    if not path.exists():
+        return None
+    check(path.is_file() and path.stat().st_nlink == 1 and path.stat().st_size < 128 * 1024,
+          "Неверный дескриптор " + provider)
+    return path.read_bytes()
+
+
+def host_manifest(base, provider):
+    if provider == "claude":
+        return base / "market/plugins/claude/.claude-plugin/plugin.json"
+    return base / "gemini/gemini-extension.json"
+
+
 def check_clients(base):
     """Check local launch descriptors without changing client settings or logging in."""
     plugin = base / "market/plugins/codex-pair"
     launchers = {
         "codex": (plugin / ".mcp.json", "codex_pair"),
         "claude": (base / "market/plugins/claude/.mcp.json", "agent_teamwork"),
-        "gemini": (base / "gemini/gemini-extension.json", "agent_teamwork"),
+        "gemini": (host_manifest(base, "gemini"), "agent_teamwork"),
     }
     descriptors = {}
     for provider, (path, name) in launchers.items():
-        check(not path.is_symlink(), "Небезопасный дескриптор " + provider)
-        if not path.exists():
+        raw = client_file(base, path, provider)
+        if raw is None:
             continue
-        check(
-            path.is_file() and path.stat().st_size < 128 * 1024,
-            "Неверный дескриптор " + provider,
-        )
-        raw = path.read_bytes()
-        descriptors[provider] = hashlib.sha256(raw).digest()
+        manifest = None
+        if provider == "claude":
+            manifest = client_file(base, host_manifest(base, provider), provider)
+            check(manifest, "Проверьте описание плагина Claude Code")
+        descriptors[provider] = (raw, manifest)
         try:
-            servers = json.loads(raw)["mcpServers"]
+            servers = json.loads(raw, object_pairs_hook=unique_fields)["mcpServers"]
             server = servers[name]
             args = server["args"]
             executable = Path(server["command"])
@@ -247,6 +278,7 @@ def check_clients(base):
             and executable.is_file()
             and executable == console_python(sys.executable, windows=sys.platform == "win32")
             and isinstance(args, list)
+            and all(isinstance(arg, str) for arg in args)
             and len(args) >= 4
             and args[:-4] in ([], ["-IB", "-X", "utf8"])
             and set(server) <= {"command", "args", "tool_timeout_sec", "env"}
@@ -258,6 +290,27 @@ def check_clients(base):
         )
 
     return descriptors
+
+
+def plan_manifests(base, descriptors, current, target):
+    """Only change the version in the installer's own Claude and Gemini metadata."""
+    expected = dict(descriptors)
+    replacements = {}
+    for provider in ("claude", "gemini"):
+        if provider not in descriptors:
+            continue
+        raw, companion = descriptors[provider]
+        data = json.loads(companion or raw, object_pairs_hook=unique_fields)
+        check(
+            isinstance(data, dict) and data.get("name") == "agent-teamwork"
+            and isinstance(data.get("version"), str) and version(data["version"]) <= version(current),
+            "Проверьте версию плагина " + provider,
+        )
+        data["version"] = target
+        revised = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
+        replacements[host_manifest(base, provider)] = revised
+        expected[provider] = (raw, revised) if companion else (revised, None)
+    return expected, replacements
 
 
 def install(base, package, current, confirm, *, preview=None):
@@ -274,8 +327,9 @@ def install(base, package, current, confirm, *, preview=None):
         candidate = Path(tmp) / "candidate"
         stage(candidate, files)
         check_tree(candidate, files)
-        probe(candidate, target)
         descriptors = check_clients(base)
+        expected, replacements = plan_manifests(base, descriptors, current, target)
+        probe(candidate, target, descriptors)
         with maintenance.gate(base):
             clients = maintenance.sessions(base)
             links = maintenance.connections(base)
@@ -299,16 +353,17 @@ def install(base, package, current, confirm, *, preview=None):
                 == current,
                 "Версия установки изменилась",
             )
-            check(
-                set(maintenance.sessions(base)) <= set(clients)
-                and maintenance.connections(base) == links,
-                "Состав процессов или задач изменился. Повторите проверку.",
-            )
             check(publisher_key(key) == trusted, "Ключ издателя изменился")
+            check(verify(package, trusted, current) == (target, files), "Пакет обновления изменился")
             check(check_clients(base) == descriptors, "Регистрация клиентов изменилась")
             check_tree(candidate, files)
+            check(
+                maintenance.sessions(base) == clients and maintenance.connections(base) == links,
+                "Состав процессов или задач изменился. Повторите проверку.",
+            )
             with maintenance.shutdown(base):
                 config = plugin / ".mcp.json"
+                check(publisher_key(key) == trusted, "Ключ издателя изменился")
                 check(
                     check_clients(base) == descriptors,
                     "Регистрация клиентов изменилась",
@@ -316,26 +371,20 @@ def install(base, package, current, confirm, *, preview=None):
                 if config.exists():
                     shutil.copy2(config, candidate / config.name)
                 check_tree(candidate, files, configured="codex" in descriptors)
-                backup = (
-                    Path(tempfile.mkdtemp(prefix="previous-", dir=base)) / "codex-pair"
-                )
-                pending = base / "pending-plugin"
-                check(not pending.exists(), "Нужно восстановить прерванное обновление")
-                plugin.rename(pending)
-                try:
+                # The same launcher journal covers all three hosts across a crash.
+                with install_transaction(base, False, application_only=True) as backup:
+                    check(check_clients(base) == descriptors, "Регистрация клиентов изменилась")
+                    plugin.rename(base / "pending-install/replaced-plugin")
                     candidate.rename(plugin)
-                    probe(plugin, target)
+                    for path, content in replacements.items():
+                        path.write_bytes(content)
+                    probe(plugin, target, descriptors)
                     check_tree(plugin, files, configured="codex" in descriptors)
+                    check(publisher_key(key) == trusted, "Ключ издателя изменился")
                     check(
-                        check_clients(base) == descriptors,
+                        check_clients(base) == expected,
                         "Регистрация клиентов изменилась",
                     )
-                    pending.rename(backup)
-                except BaseException:
-                    if plugin.exists():
-                        plugin.rename(candidate)
-                    pending.rename(plugin)
-                    raise
                 print("Обновлено. Резервная копия", backup)
                 print("Связь выключена. Перезапустите клиенты.")
                 return True

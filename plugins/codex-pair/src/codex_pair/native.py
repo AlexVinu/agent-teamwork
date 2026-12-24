@@ -148,8 +148,8 @@ def restore_install(base):
 
 
 @contextmanager
-def install_transaction(base, bundled):
-    """Install under the maintenance gate. Preserve the last working Python too."""
+def install_transaction(base, bundled, *, application_only=False):
+    """Keep the plugin and host manifests in a single recoverable transaction."""
     pending = base / "pending-install"
     _regular_entry(pending)
     if pending.exists():
@@ -159,7 +159,10 @@ def install_transaction(base, bundled):
 
         backup = Path(scratch) / "backup"
         backup.mkdir()
-        for name in INSTALL_ENTRIES:
+        # The stable launcher already knows how to restore a subset of these
+        # entries. An app update must never copy the interpreter or user state.
+        entries = ("market", "gemini") if application_only else INSTALL_ENTRIES
+        for name in entries:
             if name == ("venv" if bundled else "runtime"):
                 continue
             target = base / name
@@ -175,13 +178,13 @@ def install_transaction(base, bundled):
                 shutil.copy2(target, record / "old")
             else:
                 (record / "absent").touch()
+        saved = base / ("previous-" + os.urandom(8).hex())
         backup.rename(pending)
         try:
-            yield
+            yield saved / "codex-pair"
             # Preserve the original plugin outside the active Python path.
             old_plugin = pending / "replaced-plugin"
             if old_plugin.is_dir():
-                saved = base / ("previous-" + os.urandom(8).hex())
                 saved.mkdir(mode=0o700)
                 old_plugin.rename(saved / "codex-pair")
             # A single rename commits the installation after all probes.

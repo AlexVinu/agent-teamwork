@@ -350,6 +350,4 @@ def server(provider, base=None):
 
 async def serve(provider):
     logging.disable(logging.CRITICAL)
-    await server(provider).run_async(
-        transport="stdio", show_banner=False, log_level="CRITICAL"
-    )
+    await maintenance.serve_stdio(server(provider), "desktop-stdio-" + provider)
