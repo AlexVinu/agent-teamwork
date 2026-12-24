@@ -1,5 +1,6 @@
 *
 !/.gitignore
+!/.gitattributes
 !/.agents/
 !/.agents/plugins/
 !/.agents/plugins/marketplace.json

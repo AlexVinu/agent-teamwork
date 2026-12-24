@@ -549,7 +549,8 @@ class Governance(unittest.IsolatedAsyncioTestCase):
             a.visible(a.read(response))
         with self.assertRaisesRegex(ValueError, "совпадение"):
             await a.wait(key, 0)
-        with patch.object(changes, "commit", return_value=("branch", "fake")) as commit:
+        result = {"id": key, "scope": "edit", "state": "review", "branch": "branch", "result": "fake"}
+        with patch.object(changes, "commit", return_value=result) as commit:
             self.assertIsNone(changes.integrate(a))
             commit.assert_not_called()
             self.assertEqual(
@@ -614,8 +615,12 @@ class Governance(unittest.IsolatedAsyncioTestCase):
                 await stack.enter_async_context(listening(p, routes[p.code], routes))
                 for p in (a, b, c)
             ]
-            with self.assertRaises(ValueError):
-                await active[0].deliver(b.code, item)
+            with patch.object(synchronization, "write", wraps=synchronization.write) as send:
+                with self.assertRaisesRegex(ValueError, "расходятся"):
+                    await active[0].deliver(b.code, item)
+            conflict = [call for call in send.await_args_list if call.args[1] == b"conflict"]
+            self.assertEqual(len(conflict), 1)
+            self.assertTrue(conflict[0].kwargs.get("final"))
             for p, other, variant in ((a, b, blue), (b, a, red)):
                 self.assertTrue(p.paused())
                 self.assertTrue(p.conflict(other.code))

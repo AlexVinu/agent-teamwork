@@ -1,14 +1,13 @@
 """Owner-only, single-file edit leases backed by isolated Git trees."""
 
 import json
-import os
 import re
 import shutil
 import subprocess
-import tempfile
+import time
 from pathlib import Path
 
-from .account import child_env
+from . import git_data
 from .files import check, read_file
 from .governance import own_resources
 from .store import secret_check
@@ -16,39 +15,19 @@ from .store import secret_check
 PREFIX = "[teamwork-edit-v1] "
 
 
-def git(p, *args, data=None, index=None):
-    env = child_env()
-    env.pop("CODEX_HOME", None)
-    env["GIT_ALLOW_PROTOCOL"] = ""
-    env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    if index:
-        env["GIT_INDEX_FILE"] = str(index)
-    proc = subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull, *args],
-        cwd=p.root,
-        check=False,
-        input=data,
-        env=env,
-        capture_output=True,
-        timeout=60,
-    )
-    check(not proc.returncode, "Ошибка Git: " + args[0])
-    return proc.stdout
+def git(p, *args, data=b"", index=None):
+    """Compatibility entry point for the original one-file queue."""
+    return git_data.git(p.root, *args, data=data, index=index)
 
 
 def current(p):
-    check(own_resources(p.doc,p.code), "Эталон задаёт владелец")
-    check(
-        Path(git(p, "rev-parse", "--show-toplevel").decode().strip()).resolve()
-        == p.root,
-        "Выберите корень Git",
-    )
+    check(own_resources(p.doc, p.code), "Эталон задаёт владелец")
+    git_data.check_repository(p.root)
+    top, _, raw = git(p, "rev-parse", "--show-toplevel", "--verify", "HEAD").rstrip(b"\n").rpartition(b"\n")
+    check(top and Path(top.decode()).resolve() == p.root, "Выберите корень Git")
     branch = git(p, "symbolic-ref", "--short", "HEAD").decode().strip()
-    check(
-        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", branch), "Неподдерживаемая ветка"
-    )
-    return {"base": git(p, "rev-parse", "HEAD").decode().strip(), "branch": branch}
+    check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", branch), "Неподдерживаемая ветка")
+    return {"base": git_data.oid(raw), "branch": branch}
 
 
 def remote(p):
@@ -91,8 +70,9 @@ def reference_plan(p, mode, files, repo=None):
                 cfg["repo"] == repo,
                 "Укажите точное имя владельца и репозитория GitHub из origin",
             )
-        for name in files:
-            snapshot(p, cfg, name)
+        # A reference may cover more than one batch of up to 20 files per task.
+        for start in range(0, len(cfg["files"]), 20):
+            snapshots(p, cfg, cfg["files"][start:start + 20])
     return {
         "project": str(p.root),
         "profile": p.code,
@@ -121,34 +101,27 @@ def configure(p, mode, files, repo=None, *, confirmed=None):
     return cfg
 
 
-def snapshot(p, cfg, name, *, read=git):
-    check(
-        name in cfg["files"]
-        and (
-            name in p.policy["files"]
-            or any(p.policy.get("file_peers", {}).get(name, []))
-        ),
-        "Нет разрешения на изменение файла",
-    )
+def snapshots(p, cfg, names):
+    names = git_data.paths(names)
+    policy = p.policy
+    check(all(name in cfg["files"] and (name in policy["files"] or policy.get("file_peers", {}).get(name))
+              for name in names), "Нет разрешения на изменение файла")
     check(current(p) == {k: cfg[k] for k in ("base", "branch")}, "Эталон устарел")
-    check(re.fullmatch(r"[A-Za-z0-9_][a-zA-Z0-9_./-]*", name), "Неподдерживаемый путь")
-    raw = read_file(p.root, name).encode()
-    entry = read(p, "ls-tree", "-z", cfg["base"], "--", name)
-    check(
-        entry.startswith((b"100644 blob ", b"100755 blob "))
-        and entry.endswith(b"\t" + name.encode() + b"\0"),
-        "Нужен обычный файл из эталона",
-    )
-    check(
-        read(p, "cat-file", "blob", cfg["base"] + ":" + name) == raw
-        and not read(p, "status", "--porcelain", "--", name),
-        "Есть локальные изменения",
-    )
-    return raw, entry[:6].decode()
+    files = git_data.blobs(p.root, cfg["base"], names, p.key)
+    check(all(read_file(p.root, name).encode() == raw for name, (_, raw) in files.items())
+          and not git(p, "status", "--porcelain", "-z", "--", *names), "Есть локальные изменения")
+    return files
 
 
-def single_reservations(p):
+def snapshot(p, cfg, name):
+    mode, raw = snapshots(p, cfg, [name])[name]
+    return raw, mode
+
+
+def single_reservations(p, *, untracked=False):
     """Expose active assignments only for editable paths in the current project."""
+    from . import git_tasks
+
     if not own_resources(p.doc,p.code):
         return {}
     allowed = set(p.get("git", {}).get("files", []))
@@ -161,7 +134,7 @@ def single_reservations(p):
             "SELECT e.path,e.id,q.peer,e.state FROM edits e LEFT JOIN q ON e.id=q.id "
             "WHERE e.state IN ('pending','committed','published','pr_error')"
         )
-        if path in allowed
+        if path in allowed and (not untracked or state == "pending" or not p.get(git_tasks.PREFIX + key))
     }
 
 
@@ -200,6 +173,7 @@ def assign(p, file, text, to=None, area=None):
             (job["id"], file, cfg["base"]),
         )
         p.save("edit_epoch/" + job["id"], p.grant_epoch())
+        p.save("edit_created/" + job["id"], int(time.time()))
         return job
 
 
@@ -245,6 +219,8 @@ def edit_result(p, key, path):
 
 
 def commit(p, key, path, base):
+    from . import git_tasks
+
     # A reply from a previous grant (including an unversioned legacy lease)
     # must not create a branch automatically after the same rights return.
     check(p.get("edit_epoch/" + key) == p.grant_epoch(),
@@ -255,30 +231,41 @@ def commit(p, key, path, base):
     before, mode = snapshot(p, cfg, path)
     check(before == original, "Изменился исходник")
     check(before != content.encode(), "Нет изменений")
-    if path.endswith(".py"):
-        compile(content, path, "exec")
-    if path.endswith(".json"):
-        json.loads(content)
+    peer = p.read(key)["to"]
+    git_tasks.rights(p, peer, [path])
+    check(not p.get(git_tasks.PREFIX + key), "Уже существует задача Git")
+    created = p.get("edit_created/" + key, git_data.SNAPSHOT_TIME)
+    raw = git_data.file_content(path, content.encode(), p.key, syntax=True)
+    tree = git_data.write_tree(p.root, {path: (mode, raw)}, base)
     branch = "teamwork/" + key
-    with tempfile.TemporaryDirectory() as folder:
-        index = Path(folder) / "index"
-        git(p, "read-tree", base, index=index)
-        blob = (
-            git(p, "hash-object", "-w", "--stdin", data=content.encode())
-            .decode()
-            .strip()
-        )
-        git(p, "update-index", "--cacheinfo", mode, blob, path, index=index)
-        git(p, "diff", "--cached", "--check", base, index=index)
-        tree = git(p, "write-tree", index=index).decode().strip()
-        sha = (
-            git(p, "commit-tree", tree, "-p", base, "-m", "Teamwork: update " + path)
-            .decode()
-            .strip()
-        )
-        snapshot(p, cfg, path)
-        git(p, "update-ref", "refs/heads/" + branch, sha, "")
-    return branch, sha
+    sha = git_data.oid(git_data.git(p.root, "commit-tree", tree, "-p", base,
+                                     "-m", "Teamwork " + key, date=created))
+    snapshot(p, cfg, path)
+    git_tasks.create_branch(p.root, branch, sha, verify={cfg["branch"]: base})
+    return {
+        "id": key, "project": str(p.root), "profile": p.code, "revision": p.doc["revision"],
+        "epoch": p.grant_epoch(), "agent": p.team[peer]["name"], "peer": peer,
+        "source": cfg["branch"], "base": base, "branch": branch, "files": [path],
+        "state": "review", "scope": "edit", "origin": "queue", "result": sha, "created": created,
+        "original": git_tasks.fingerprints({path: (mode, original)}),
+        "changes": git_tasks.fingerprints({path: (mode, raw)}),
+    }
+
+
+def verify_queue(p, task):
+    """Keep the original message and its access checks bound to this task."""
+    key = task["id"]
+    path, = task["files"]
+    row = p.db.execute(
+        "SELECT path,base,sha FROM edits JOIN results USING(id) WHERE id=? "
+        "AND state IN ('committed','published','pr_error')", (key,)
+    ).fetchone()
+    check(row == (path, task["base"], task["result"]) and p.read(key)["to"] == task["peer"]
+          and p.get("edit_epoch/" + key) == task["epoch"], "Изменилось исходное задание")
+    before, after = edit_result(p, key, path)
+    check(git_data.digest(before) == task["original"][path]["sha256"]
+          and git_data.digest(after.encode()) == task["changes"][path]["sha256"],
+          "Содержимое ответа изменилось")
 
 
 def publish(p, plan, guard):
@@ -288,6 +275,8 @@ def publish(p, plan, guard):
 
 
 def integrate(p):
+    from . import git_tasks
+
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
         if p.paused():
@@ -302,10 +291,7 @@ def integrate(p):
         key, path, base, _ = row
         state, detail = "blocked", "Проверьте ответ и эталон"
         try:
-            branch, sha = commit(p, key, path, base)
-            p.db.execute("INSERT INTO results VALUES(?,?)", (key, sha))
-            state, detail = "committed", branch
-
+            task = commit(p, key, path, base)
         except (
             ValueError,
             OSError,
@@ -314,6 +300,10 @@ def integrate(p):
             subprocess.SubprocessError,
         ):
             pass
+        else:
+            p.db.execute("INSERT INTO results VALUES(?,?)", (key, task["result"]))
+            git_tasks.save(p, task)
+            state, detail = "committed", task["branch"]
         p.db.execute(
             "UPDATE edits SET state=?,detail=? WHERE id=?", (state, detail, key)
         )
@@ -321,9 +311,10 @@ def integrate(p):
 
 
 def publication(p, key, confirmed=None):
-    from . import git_hub
+    from . import git_hub, git_tasks
 
-    return git_hub.publication(p, key, confirmed, single=True, sender=publish)
+    legacy = not p.get(git_tasks.PREFIX + key)
+    return git_hub.publication(p, key, confirmed, single=legacy, sender=publish)
 
 
 def release_plan(p, key):
@@ -331,7 +322,7 @@ def release_plan(p, key):
     row = p.db.execute(
         "SELECT path,state,base FROM edits WHERE id=?", (key,)
     ).fetchone()
-    check(row and row[1] != "released", "Нет активного резервирования")
+    check(row and row[1] not in ("released", "accepted"), "Нет активного резервирования")
     path, state, base = row
     return {
         "project": str(p.root),
@@ -346,6 +337,8 @@ def release_plan(p, key):
 
 
 def release(p, key, *, expected=None, confirmed=None):
+    from . import git_tasks
+
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")
         plan = release_plan(p, key)
@@ -354,6 +347,10 @@ def release(p, key, *, expected=None, confirmed=None):
         if expected is not None:
             check(p.db.execute("SELECT path,state,base FROM edits WHERE id=?", (key,)).fetchone()
                   == tuple(expected), "Резервирование изменилось")
+        if p.get(git_tasks.PREFIX + key):
+            check(git_tasks.record(p, key)["scope"] == "edit", "Проверьте резервирование")
+            git_tasks.cancel(p, key, confirmed=git_tasks.cancel(p, key))
+            return
         check(
             p.db.execute(
                 "UPDATE edits SET state='released' WHERE id=?", (key,)

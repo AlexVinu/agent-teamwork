@@ -165,6 +165,7 @@ def proposal(p, key, *, single):
     if single:
         from .review import verified
 
+        check(not p.get(tasks.PREFIX + key), "Используйте проверку задачи Git")
         path, _, _, commit = verified(p, key, cfg)
         check(p.get("edit_epoch/" + key) == p.grant_epoch(), STALE)
         state, = p.db.execute("SELECT state FROM edits WHERE id=?", (key,)).fetchone()
@@ -203,11 +204,11 @@ def store(p, plan, *, single, url=None):
             "commit": plan["commit"], "repository": plan["repository"], "target": plan["target"]}
     if url:
         info["url"] = url
-    if single:
+    if single or tasks.record(p, key)["scope"] == "edit":
         p.save("edit_pr/" + key, info)
         p.db.execute("UPDATE edits SET state=?,detail=coalesce(?,detail) WHERE id=?",
                      (info["state"], url, key))
-    else:
+    if not single:
         tasks.save(p, dict(tasks.record(p, key), publication=info))
 
 

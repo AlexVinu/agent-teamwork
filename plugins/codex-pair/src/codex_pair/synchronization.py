@@ -195,10 +195,13 @@ def reconcile(p, peer, offered):
     return p.doc
 
 
-async def write(stream, data):
+async def write(stream, data, *, final=False):
     writer = stream.send()
     await writer.write_all(data)
     await writer.finish()
+    if final:
+        # Closing the connection immediately after finish can discard this response.
+        await writer.stopped()
 
 
 async def exchange(conn, request):
@@ -279,10 +282,7 @@ async def incoming(link, conn, peer):
     if hello.get("purpose") == "hold":
         check(link.network_peer(peer), "Маршрут изменился")
         quarantine.accept(p, peer, hello)
-        sender = stream.send()
-        await sender.write_all(HELD + digest(hello).encode())
-        await sender.finish()
-        await sender.stopped()
+        await write(stream, HELD + digest(hello).encode(), final=True)
         return "hold", None
     check(
         set(hello) == {"revision", "purpose", "digest"}
@@ -334,7 +334,7 @@ async def incoming(link, conn, peer):
             try:
                 reconcile(p, peer, offered)
             finally:
-                await write(stream, b"conflict")
+                await write(stream, b"conflict", final=True)
             raise ValueError(governance.CONFLICT)
         check(
             response == digest(current).encode(),

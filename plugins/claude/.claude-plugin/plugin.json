@@ -1,6 +1,6 @@
 {
   "name": "agent-teamwork",
-  "version": "0.9.0-beta.22",
+  "version": "0.9.0-beta.23",
   "description": "Work with Codex, Claude Code and Gemini CLI agents. Requires the local Agent Teamwork runtime.",
   "license": "MIT"
 }

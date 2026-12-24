@@ -2,8 +2,10 @@
 
 import hashlib
 import io
+import os
 import re
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -134,6 +136,35 @@ class Licenses(unittest.TestCase):
         target.write_text("changed")
         with self.assertRaises(ValueError):
             AUDIT["check_installed"](ROOT, self.folder)
+
+    def test_windows_checkout_matches_signed_notices_byte_for_byte(self):
+        names = ("LICENSE", "THIRD_PARTY_NOTICES.md")
+        for name in (*names, ".gitattributes"):
+            (self.folder / name).write_bytes((ROOT / name).read_bytes())
+        (self.folder / "control.txt").write_bytes(b"fixture\n")
+
+        def git(*args):
+            subprocess.run(
+                ["git", "-c", "core.autocrlf=true", "-c", "core.hooksPath=" + os.devnull, *args],
+                cwd=self.folder, check=True, stderr=subprocess.PIPE, timeout=15,
+                env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                         GIT_ATTR_NOSYSTEM="1"),
+            )
+
+        git("init", "--quiet", "--template=")
+        git("add", "--all")
+        git("checkout-index", "--all", "--prefix=checkout/")
+        checkout = self.folder / "checkout"
+        self.assertEqual((checkout / "control.txt").read_bytes(), b"fixture\r\n")
+        installed = self.folder / "installed"
+        installed.mkdir()
+        for name in names:
+            (installed / name).write_bytes((checkout / name).read_text(encoding="utf-8").encode())
+        AUDIT["check_installed"](checkout, installed)
+        changed = installed / "LICENSE"
+        changed.write_bytes(changed.read_bytes().replace(b"\n", b"\r\n"))
+        with self.assertRaisesRegex(ValueError, "altered notice"):
+            AUDIT["check_installed"](checkout, installed)
 
     def test_bad_installer_input_stops_before_changing_profile(self):
         install = runpy.run_path(str(ROOT / "scripts/install.py"), run_name="test")["install"]

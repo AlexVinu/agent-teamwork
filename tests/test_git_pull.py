@@ -1,5 +1,6 @@
 """Read back reviewed PRs against a real local bare Git server and a synthetic CLI."""
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +41,25 @@ class PullFixture(GithubFixture):
 
 
 class Pull(PullFixture, unittest.IsolatedAsyncioTestCase):
+    async def test_queue_uses_same_draft_receipt_and_squash_acceptance(self):
+        p = self.p
+        key = changes.assign(p, "code.py", "update", to="dev")["id"]
+        peer = p.resolve("dev")
+        p.receive(peer, {"id": "b" * 32, "kind": "answer", "parent": key, "sender": peer,
+                         "to": p.code, "project": p.code, "text": json.dumps({"content": "n = 2\n"})})
+        self.assertEqual(changes.integrate(p), "committed")
+        self.assertFalse(self.network)
+        self.assertEqual(changes.publication(p, key), hub.publication(p, key))
+        request = self.publish(tasks.record(p, key))
+        self.assertEqual(p.get("edit_pr/" + key)["url"], LINK)
+        self.assertEqual(changes.reservations(p)["code.py"]["state"], "published")
+        tip = self.merged(request, single=True)
+        self.assertEqual(self.apply(request)["accepted"]["commit"], tip)
+        self.assertEqual(changes.current(p)["base"], tip)
+        self.assertEqual((self.root / "code.py").read_bytes(), b"n = 2\n")
+        self.assertFalse(changes.reservations(p))
+        self.assertEqual(self.network.count("create"), 1)
+
     async def test_only_confirmed_merge_commit_reaches_local_checkout(self):
         p = self.p
         task = self.ready()

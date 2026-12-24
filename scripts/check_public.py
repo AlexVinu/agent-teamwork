@@ -106,6 +106,7 @@ EXPECTED = {
     "scripts/intel.py",
     PLUGIN + "src/codex_pair/native.py",
     ".gitignore",
+    ".gitattributes",
     ".claude-plugin/marketplace.json",
     "plugins/claude/.claude-plugin/plugin.json",
     "plugins/claude/.mcp.json",

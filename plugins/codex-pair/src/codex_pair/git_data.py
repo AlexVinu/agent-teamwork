@@ -1,6 +1,7 @@
 """Local Git primitives for selected text snapshots and reviewed task branches."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -152,14 +153,35 @@ def file_content(name, data, key, *, syntax=False):
 
 
 def blobs(root, version, names, key, *, syntax=False):
-    """Read exact tree entries without consulting worktree filters."""
+    """Ask Git for all selected modes and sizes before reading any blob."""
+    names = paths(names)
+    check(isinstance(version, str) and OID.fullmatch(version), "Неверная версия Git")
+    invalid = "Изменился тип или путь файла"
+    listing = git(root, "ls-tree", "-lz", "--full-tree", version, "--", *names)
+    entries = {}
+    for row in listing.split(b"\0"):
+        if not row:
+            continue
+        meta, _, raw_name = row.partition(b"\t")
+        name = raw_name.decode()
+        fields = meta.split()
+        check(name in names and name not in entries and len(fields) == 4, invalid)
+        mode, kind, object_id, size = fields
+        check(mode.decode() in MODES and kind == b"blob" and len(oid(object_id)) == len(version), invalid)
+        check(size.isdigit() and int(size) <= MAX_FILE, "Нужен текстовый файл до 64 КиБ")
+        entries[name] = (mode.decode(), object_id, int(size))
+    check(entries.keys() == set(names), invalid)
+    request = b"".join(entries[name][1] + b"\n" for name in names)
+    limit = sum(size + 100 for _, _, size in entries.values())
+    batch = io.BytesIO(git(root, "cat-file", "--batch", data=request, limit=limit))
     result = {}
-    for name in paths(names):
-        entry = git(root, "ls-tree", "-z", version, "--", name)
-        check(entry.startswith((b"100644 blob ", b"100755 blob "))
-              and entry.endswith(b"\t" + name.encode() + b"\0"), "Изменился тип или путь файла")
-        raw = git(root, "cat-file", "blob", version + ":" + name, limit=MAX_FILE)
-        result[name] = (entry[:6].decode(), file_content(name, raw, key, syntax=syntax))
+    for name in names:
+        mode, expected, size = entries[name]
+        check(batch.readline().split() == [expected, b"blob", str(size).encode()], invalid)
+        raw = batch.read(size)
+        check(len(raw) == size and batch.read(1) == b"\n", invalid)
+        result[name] = (mode, file_content(name, raw, key, syntax=syntax))
+    check(not batch.read(1), invalid)
     return result
 
 
@@ -274,12 +296,7 @@ def apply_patch(original, patch, key):
         # Reject ignored hunks, renames, appended metadata and noncanonical input.
         check(git(work, *DIFF, base, tree) == patch, "Проверьте точный патч от исходного снимка")
         git(work, "diff", "--check", base, tree)
-        result = {}
-        for name in changed:
-            mode = original[name][0]
-            entry = git(work, "ls-tree", "-z", tree, "--", name)
-            check(entry.startswith((mode + " blob ").encode()) and entry.endswith(b"\t" + name.encode() + b"\0"),
-                  "Удаление или смена режима запрещены")
-            data = git(work, "cat-file", "blob", tree + ":" + name, limit=MAX_FILE)
-            result[name] = (mode, file_content(name, data, key, syntax=True))
+        result = blobs(work, tree, changed, key, syntax=True)
+        check(all(value[0] == original[name][0] for name, value in result.items()),
+              "Удаление или смена режима запрещены")
         return result

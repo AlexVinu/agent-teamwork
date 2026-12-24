@@ -65,6 +65,22 @@ class TaskFixture:
 
 
 class GitTasks(TaskFixture, unittest.IsolatedAsyncioTestCase):
+    async def test_batched_reads_require_exact_entries_even_for_duplicate_blobs(self):
+        files = {f"part-{i}.txt": ("100644", b"same\n" if i % 2 else b"") for i in range(20)}
+        tree = data.write_tree(self.root, files)
+        with patch.object(data, "git", wraps=data.git) as commands:
+            self.assertEqual(data.blobs(self.root, tree, list(reversed(files)), self.p.key), files)
+            self.assertEqual([call.args[1] for call in commands.call_args_list], ["ls-tree", "cat-file"])
+        with self.assertRaises(ValueError):
+            data.blobs(self.root, tree, ["absent.txt", "part-0.txt"], self.p.key)
+        with self.assertRaises(ValueError):
+            data.blobs(self.root, self.base, ["lib"], self.p.key)
+        large = data.write_tree(self.root, {"large.txt": ("100644", b"a" * (data.MAX_FILE + 1))})
+        with patch.object(data, "git", wraps=data.git) as commands:
+            with self.assertRaises(ValueError):
+                data.blobs(self.root, large, ["large.txt"], self.p.key)
+            self.assertEqual(commands.call_count, 1)
+
     async def test_only_selected_files_and_one_review_commit(self):
         p = self.p
         (self.root / "erased.txt").write_bytes(b"deleted before delegation\n")
@@ -171,7 +187,7 @@ class GitTasks(TaskFixture, unittest.IsolatedAsyncioTestCase):
             tasks.finish(p, key, confirmed=view)
         self.edit(task)
         p.configure(["task"], self.names, [])
-        with patch.object(changes, "snapshot") as read:
+        with patch.object(changes, "snapshots") as read:
             with self.assertRaises(ValueError):
                 tasks.finish(p, key, confirmed=view)
             read.assert_not_called()
@@ -306,7 +322,7 @@ class GitTasks(TaskFixture, unittest.IsolatedAsyncioTestCase):
     async def test_outgoing_file_rights_before_reads_and_repository_drivers(self):
         p = self.p
         p.configure(["task", "answer"], ["code.py"], [], shares=[("lib/settings.json", "qa")])
-        with patch.object(changes, "snapshot") as read:
+        with patch.object(changes, "snapshots") as read:
             with self.assertRaises(ValueError):
                 self.start()
             read.assert_not_called()

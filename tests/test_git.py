@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import iroh
-from codex_pair import account, changes, consent, review
+from codex_pair import account, changes, consent, git_hub, git_merge, git_tasks, review
 from codex_pair.link import Link
 from codex_pair.membership import encode
 from codex_pair.store import Project
@@ -129,6 +129,77 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
             changes.current(self.p), {k: self.cfg[k] for k in ("base", "branch")}
         )
         self.assertIsNone(changes.integrate(self.p))
+
+    async def test_queued_edit_can_merge_and_revert_without_a_second_branch(self):
+        p = self.p
+        key = self.answer()
+        with patch.object(git_tasks, "save", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                changes.integrate(p)
+        tip = git_tasks.ref_tip(p.root, "teamwork/" + key)
+        self.assertTrue(tip)
+        self.assertFalse(p.get(git_tasks.PREFIX + key))
+        self.assertEqual(changes.integrate(p), "committed")
+        self.assertEqual(git_tasks.review(p, key)["result"], tip)
+        self.assertEqual(review.inspect_edit(p, key)["commit"], tip)
+        self.assertNotIn("also", changes.reservations(p)["example.py"])
+        plan = git_merge.merge(p, key)
+        self.assertEqual(plan["result"], tip)
+        self.assertEqual(self.file.read_bytes(), b"a=1\n")
+        done = git_merge.merge(p, key, confirmed=plan)
+        self.assertEqual(done["state"], "accepted")
+        self.assertEqual(self.file.read_bytes(), b"a=2\n")
+        self.assertEqual(changes.reservations(p), {})
+        self.assertEqual(p.db.execute("SELECT state FROM edits WHERE id=?", (key,)).fetchone(),
+                         ("accepted",))
+        undo = git_merge.revert(p, key, confirmed=git_merge.revert(p, key))
+        git_merge.merge(p, undo["id"], confirmed=git_merge.merge(p, undo["id"]))
+        self.assertEqual(self.file.read_bytes(), b"a=1\n")
+
+    async def test_queue_and_git_cancel_release_only_the_same_reservation(self):
+        p = self.p
+        one = self.answer()
+        self.assertEqual(changes.integrate(p), "committed")
+        changes.release(p, one)
+        self.assertEqual(git_tasks.record(p, one)["state"], "closed")
+        with self.assertRaises(ValueError):
+            git_merge.merge(p, one)
+        two = self.answer(marker="c")
+        self.assertEqual(changes.integrate(p), "committed")
+        with self.assertRaises(ValueError):
+            changes.release(p, one)
+        self.assertEqual(changes.reservations(p)["example.py"]["id"], two)
+        git_tasks.cancel(p, two, confirmed=git_tasks.cancel(p, two))
+        self.assertFalse(changes.reservations(p))
+        self.assertTrue(git_tasks.ref_tip(p.root, "teamwork/" + two))
+        self.assertEqual(self.file.read_bytes(), b"a=1\n")
+
+    async def test_queue_edit_cannot_bypass_review_via_legacy_publication(self):
+        p = self.p
+        with patch.object(changes, "remote", return_value="demo/repo"):
+            changes.configure(p, "pr", ["example.py"], "demo/repo")
+            key = self.answer()
+            self.assertEqual(changes.integrate(p), "committed")
+            with self.assertRaises(ValueError):
+                git_hub.publication(p, key, single=True)
+            preview = git_merge.merge(p, key)
+            with p.db:
+                body = p.read("b" * 32)
+                body["text"] = json.dumps({"content": "a=3\n"})
+                p.db.execute("UPDATE q SET data=? WHERE parent=?", (encode(body), key))
+            for operation in (git_tasks.review, changes.publication, git_hub.publication):
+                with self.assertRaises(ValueError):
+                    operation(p, key)
+            with self.assertRaises(ValueError):
+                git_merge.merge(p, key, confirmed=preview)
+        self.assertEqual(self.file.read_bytes(), b"a=1\n")
+
+    async def test_one_file_also_rejects_repository_drivers_before_git_status(self):
+        p = self.p
+        changes.git(p, "config", "filter.custom.required", "true")
+        with self.assertRaisesRegex(ValueError, "фильтры"):
+            self.answer()
+        self.assertFalse(p.history())
 
     async def test_file_grant_revoked_before_commit(self):
         p = self.p
@@ -263,7 +334,8 @@ class GitChanges(unittest.IsolatedAsyncioTestCase):
         p = self.p
         url = "https://github.com/demo/repo.git"
         changes.git(p, "remote", "add", "origin", url)
-        with patch.object(changes.shutil, "which", return_value="gh"):
+        which = changes.shutil.which
+        with patch.object(changes.shutil, "which", side_effect=lambda name: "gh" if name == "gh" else which(name)):
             self.assertEqual(changes.remote(p), "demo/repo")
             changes.git(p, "remote", "set-url", "origin", url.replace("github.com", "githubXcom"))
             with self.assertRaises(ValueError):

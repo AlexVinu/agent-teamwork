@@ -31,6 +31,11 @@ def record(p, key):
 
 def save(p, task):
     check(p.db.in_transaction, "Задача Git требует транзакции")
+    if task["scope"] == "edit" and task["state"] in ("closed", "accepted"):
+        state = "released" if task["state"] == "closed" else "accepted"
+        check(p.db.execute("UPDATE edits SET state=? WHERE id=? AND state IN "
+                           "('committed','published','pr_error',?)", (state, task["id"], state)).rowcount,
+              "Резервирование правки изменилось")
     p.save(PREFIX + task["id"], task)
 
 
@@ -55,6 +60,8 @@ def list_tasks(p, key=None):
 
 def reserved(p):
     for task in active(p):
+        if task["scope"] == "edit":
+            continue  # Already listed with the queue's delivery state.
         for name in task["files"]:
             yield name, {"id": task["id"], "agent": task["agent"], "state": task["state"]}
 
@@ -85,16 +92,7 @@ def rights(p, peer, names):
 
 
 def originals(p, cfg, names):
-    data.check_repository(p.root)
-
-    def read(project, *args):
-        return data.git(project.root, *args)
-
-    files = {}
-    for name in names:
-        raw, mode = changes.snapshot(p, cfg, name, read=read)
-        files[name] = (mode, data.file_content(name, raw, p.key))
-    return files
+    return changes.snapshots(p, cfg, names)
 
 
 def fingerprints(files):
@@ -118,6 +116,8 @@ def basis(p, task):
         cfg = owner_revert(p, task)
     else:
         cfg = rights(p, task["peer"], names)
+        if task["scope"] == "edit":
+            changes.verify_queue(p, task)
     check(task["revision"] == p.doc["revision"] and task["epoch"] == p.grant_epoch()
           and cfg.get("branch") == task["source"]
           and cfg.get("base") == task.get("reference_base", task["base"]), STALE)

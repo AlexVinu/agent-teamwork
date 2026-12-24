@@ -80,7 +80,22 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           ./pair --help
-          PYTHONPATH=plugins/codex-pair/src "$HOME/.local/share/codex-teamwork/venv/bin/python" -B -m unittest discover -s tests
+          # Keep native endpoints from earlier test modules out of Git process creation.
+          export PYTHONPATH=plugins/codex-pair/src:tests
+          "$HOME/.local/share/codex-teamwork/venv/bin/python" -B - <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+          modules = sorted(path.stem for path in Path("tests").glob("test_*.py"))
+          git = [name for name in modules if name.startswith("test_git")]
+          other = [name for name in modules if name not in git]
+          assert git and other and len(git) + len(other) == len(set(modules))
+          worker = ("import faulthandler,unittest\n"
+                    "faulthandler.dump_traceback_later(180, repeat=True)\n"
+                    "unittest.main(module=None, verbosity=2)")
+          for group in [[name] for name in git] + [other]:
+              print("Testing", *group, flush=True)
+              subprocess.run([sys.executable, "-B", "-c", worker, *group], check=True)
+          PY
       - name: Exercise Linux launcher and tests with a disposable Secret Service
         if: runner.os == 'Linux'
         run: |

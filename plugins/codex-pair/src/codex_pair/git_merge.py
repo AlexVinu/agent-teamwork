@@ -145,7 +145,7 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
         "revision": p.doc["revision"], "epoch": p.grant_epoch(), "source": source, "target": target,
         "id": task["id"], "agent": task["agent"], "peer": task["peer"], "branch": task["branch"],
         "base": task["base"], "result": result,
-        "reference": p.get("git")["base"], "previous": changes.single_reservations(p),
+        "reference": p.get("git")["base"], "previous": changes.single_reservations(p, untracked=True),
     }
     permitted = accepted["changes"] if undo else task["changes"]
     with tempfile.TemporaryDirectory() as work:
@@ -245,7 +245,8 @@ def complete(p, key, decision):
         tasks.basis(p, task)
         tasks.approved_result(p, task)
         check_review(p, task, decision)
-        check(not changes.single_reservations(p) and clean_target(p, task["source"]) == decision["target"],
+        check(not changes.single_reservations(p, untracked=True)
+              and clean_target(p, task["source"]) == decision["target"],
               "Изменились целевая ветка или резерв")
         data.git(p.root, "merge", "--ff-only", "--no-edit", "--no-stat", "--no-autostash",
                  "--no-overwrite-ignore", decision["commit"])
