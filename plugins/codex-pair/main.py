@@ -134,6 +134,13 @@ def parse():
         command = sub.add_parser(action_name)
         command.add_argument("id")
         command.add_argument("--patch", type=Path, help="Проверить патч вместо локальных файлов")
+    for action_name, message in (
+        ("git-merge", "Проверить слияние в целевую ветку"),
+        ("git-revert", "Проверить отмену принятой задачи в новой ветке для ревью"),
+    ):
+        command = sub.add_parser(action_name, help=message)
+        command.add_argument("id")
+        command.add_argument("--apply", action="store_true", help="Запросить подтверждение владельца")
     sub.add_parser("audit").add_argument("--limit", type=int, default=100)
     sub.add_parser("report", help="Показать локальную сводку очереди и связи без ключей и сообщений")
     sub.add_parser("requests")

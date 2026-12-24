@@ -84,7 +84,8 @@ def check_repository(root):
     forbidden = (b"include.", b"includeif.", b"filter.", b"merge.", b"diff.", b"submodule.",
                  b"core.worktree", b"extensions.worktreeconfig", b"core.sparsecheckout",
                  b"extensions.partialclone", b"core.alternaterefscommand")
-    check(not any(name.lower().startswith(forbidden) for name in names.split(b"\0")),
+    check(not any(name.lower().startswith(forbidden) or name.lower().endswith(b".mergeoptions")
+                  for name in names.split(b"\0")),
           "Проверьте локальные фильтры, внешние программы и настройки репозитория")
     for path in ("objects/info/alternates", "info/grafts", "shallow"):
         check(not (marker / path).exists(), "Нужна полная самостоятельная история Git")
@@ -117,6 +118,18 @@ def file_content(name, data, key, *, syntax=False):
         except (SyntaxError, ValueError, RecursionError):
             raise ValueError("Ошибка синтаксиса изменения") from None
     return data
+
+
+def blobs(root, version, names, key, *, syntax=False):
+    """Read exact tree entries without consulting worktree filters."""
+    result = {}
+    for name in paths(names):
+        entry = git(root, "ls-tree", "-z", version, "--", name)
+        check(entry.startswith((b"100644 blob ", b"100755 blob "))
+              and entry.endswith(b"\t" + name.encode() + b"\0"), "Изменился тип или путь файла")
+        raw = git(root, "cat-file", "blob", version + ":" + name, limit=MAX_FILE)
+        result[name] = (entry[:6].decode(), file_content(name, raw, key, syntax=syntax))
+    return result
 
 
 def write_tree(root, files, parent=None):

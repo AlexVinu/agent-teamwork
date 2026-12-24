@@ -146,6 +146,8 @@ EXPECTED = {
     "tests/test_team.py",
     "tests/test_git.py",
     "tests/test_git_tasks.py",
+    "tests/test_git_merge.py",
+    PLUGIN + "src/codex_pair/git_merge.py",
     PLUGIN + "src/codex_pair/git_tasks.py",
     PLUGIN + "src/codex_pair/git_data.py",
     PLUGIN + "src/codex_pair/changes.py",

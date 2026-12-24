@@ -115,6 +115,27 @@ async def git_task(p, op, args):
         result = git_tasks.start(p, **args, confirmed=plan)
     elif op == "git-tasks":
         result = git_tasks.list_tasks(p, args["id"])
+    elif op in ("git-merge", "git-revert"):
+        from . import git_merge
+
+        merge = op == "git-merge"
+        operation = git_merge.merge if merge else git_merge.revert
+        plan = operation(p, args["id"])
+        if plan.get("state") == "accepted":
+            print(consent.display(plan))
+            return
+        if not plan["clean"]:
+            print(consent.display({k: v for k, v in plan.items() if k != "conflicts"}))
+            for name, body in plan["conflicts"].items():
+                print(consent.escaped(name + "\n" + (body or "Содержимое скрыто")))
+            raise ValueError("Конфликт. Обе ветки сохранены")
+        if not args["apply"]:
+            print(consent.escaped(patch_view(plan)))
+            return
+        question = ("Принять указанный коммит слияния в текущую локальную ветку и обновить эталон?"
+                    if merge else "Создать ветку отмены для отдельного ревью без слияния?")
+        await approve(p, question, patch_view(plan))
+        result = operation(p, args["id"], confirmed=plan)
     elif op == "git-cancel":
         plan = git_tasks.cancel(p, args["id"])
         await approve(p, "Снять резерв этой задачи? Копия и ветки сохранятся.", plan)

@@ -60,7 +60,10 @@ def reserved(p):
 
 
 def close_for_reference(p):
+    from .git_merge import applied
+
     for task in active(p):
+        check(not applied(p, task), "Завершите запись принятого решения через git-merge " + task["id"])
         save(p, dict(task, state="closed"))
 
 
@@ -99,16 +102,37 @@ def fingerprints(files):
             for name, (mode, raw) in files.items()}
 
 
+def owner_revert(p, task):
+    """Local owner reversal can revoke an accepted change without involving a former peer."""
+    owner(p)
+    cfg = p.get("git", {})
+    check(cfg.get("mode") in ("commit", "pr") and cfg.get("branch") == task["source"]
+          and task["changes"].keys() <= set(cfg.get("files", [])), STALE)
+    return cfg
+
+
 def basis(p, task):
     names = data.paths(task["files"])
-    cfg = rights(p, task["peer"], names)
+    if task["scope"] == "revert":
+        check(task["peer"] == p.code and record(p, task["undo_of"])["state"] == "accepted", STALE)
+        cfg = owner_revert(p, task)
+    else:
+        cfg = rights(p, task["peer"], names)
     check(task["revision"] == p.doc["revision"] and task["epoch"] == p.grant_epoch()
-          and cfg.get("branch") == task["source"] and cfg.get("base") == task["base"], STALE)
+          and cfg.get("branch") == task["source"]
+          and cfg.get("base") == task.get("reference_base", task["base"]), STALE)
     return cfg
 
 
 def inputs(p, task):
-    files = originals(p, basis(p, task), task["files"])
+    cfg = basis(p, task)
+    if cfg["base"] == task["base"]:
+        files = originals(p, cfg, task["files"])
+    else:
+        data.check_repository(p.root)
+        check(changes.current(p) == {k: cfg[k] for k in ("base", "branch")}, STALE)
+        data.git(p.root, "merge-base", "--is-ancestor", task["base"], cfg["base"])
+        files = data.blobs(p.root, task["base"], task["files"], p.key)
     check(fingerprints(files) == task["original"], STALE)
     return files
 
@@ -122,7 +146,8 @@ def directory(p, path):
           and ".git" not in {part.casefold() for part in target.parts},
           "Выберите папку вне проекта, профиля и служебных папок Git")
     for item in active(p):
-        check(not target.is_relative_to(item["directory"]), "Папка внутри другой задачи")
+        if item.get("directory"):
+            check(not target.is_relative_to(item["directory"]), "Папка внутри другой задачи")
     return target
 
 
@@ -223,7 +248,8 @@ def prepare(p, task, patch):
     result = data.apply_patch(original, patch, p.key)
     plan = {key: task[key] for key in ("id", "project", "profile", "revision", "epoch", "text",
                                        "agent", "peer", "base", "source", "branch", "scope", "files")}
-    plan.update(origin=task["directory"] if local else "patch", bytes=len(patch),
+    plan.update(target=task.get("reference_base", task["base"]),
+                origin=task["directory"] if local else "patch", bytes=len(patch),
                 patch_sha256=data.digest(patch), changes=fingerprints(result), diff=patch.decode())
     return plan, result
 
@@ -261,7 +287,7 @@ def finish(p, key, *, patch=None, confirmed=None):
         commit = data.oid(data.git(p.root, "commit-tree", tree, "-p", task["base"],
                                    "-m", "Teamwork " + key, date=task["created"]))
         inputs(p, task)
-        create_branch(p.root, task["branch"], commit, verify={task["source"]: task["base"]})
+        create_branch(p.root, task["branch"], commit, verify={task["source"]: plan["target"]})
         task.update(state="review", result=commit, changes=plan["changes"],
                     patch_sha256=plan["patch_sha256"])
         save(p, task)
@@ -278,13 +304,7 @@ def approved_result(p, task):
     raw = data.git(p.root, "diff", "--no-renames", "--name-only", "-z", base, tip)
     names = [name.decode() for name in raw.split(b"\0") if name]
     check(set(names) == task["changes"].keys() <= set(task["files"]), "Изменились пути результата")
-    result = {}
-    for name in names:
-        mode = task["changes"][name]["mode"]
-        entry = data.git(p.root, "ls-tree", "-z", tip, "--", name)
-        check(entry.startswith((mode + " blob ").encode()), "Изменился режим файла")
-        raw = data.git(p.root, "cat-file", "blob", tip + ":" + name, limit=data.MAX_FILE)
-        result[name] = (mode, data.file_content(name, raw, p.key, syntax=True))
+    result = data.blobs(p.root, tip, names, p.key, syntax=True)
     check(fingerprints(result) == task["changes"], "Изменилось содержимое результата")
     return result
 
@@ -319,10 +339,13 @@ def export(p, key, destination, *, confirmed=None):
 
 
 def cancel(p, key, *, confirmed=None):
+    from .git_merge import applied
+
     with p.transaction():
         owner(p)
         task = record(p, key)
         check(task["state"] in ACTIVE, "Задача уже закрыта")
+        check(not applied(p, task), "Завершите запись принятого решения через git-merge " + key)
         plan = {k: task.get(k) for k in ("project", "profile", "id", "agent", "peer", "state",
                                           "directory", "files", "branch", "work_branch", "result")}
         if confirmed is None:
