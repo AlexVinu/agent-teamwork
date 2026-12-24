@@ -78,6 +78,7 @@ def inspect(p, plan, *, confirmed=None):
         if confirmed is None:
             return view
         check(view == confirmed and not review["previous"], STALE)
+        merge.check_review(p, task, view)
         tree = data.write_tree(p.root, updates, review["target"])
         check(tree == view["tree"], STALE)
         raw = proof["metadata"].encode("utf-8")

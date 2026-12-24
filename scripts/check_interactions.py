@@ -20,7 +20,7 @@ GROUPS = {
     "team": ("team", "panel", "governance", "jobs", "actions"),
     "safety": ("consent", "privacy", "vault", "quarantine", "transfer", "boundaries"),
     "git": ("git", "git_tasks", "git_merge", "git_exchange", "git_bundle", "git_sync",
-            "git_hub", "git_pull"),
+            "git_hub", "git_pull", "git_review"),
 }
 EXCLUDED = ["live_cloud_accounts", "public_network", "native_keyring", "second_device",
             "os_sandbox_attestation", "live_desktop_and_external_workers"]

@@ -160,6 +160,9 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
         updates, diff, checks = checked_tree(folder, target, tree, permitted, p.key)
         plan.update(tree=tree, changes=tasks.fingerprints(updates), checks=checks, diff=diff.decode(),
                     diff_sha256=data.digest(diff))
+        if not undo and task.get("peer_review"):
+            from . import git_review
+            checks["peer_review"] = git_review.summary(task)
         if preview_only:
             return plan, updates
         when = int(time.time()) if confirmed is None else confirmed.get("date")
@@ -167,6 +170,12 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
         plan["date"] = when
         plan["commit"] = commit(folder, tree, plan)
     return plan, updates
+
+
+def check_review(p, task, view):
+    from . import git_review
+    expected = view["checks"].get("peer_review")
+    check(git_review.approved(p, task, view) == expected, git_review.REQUIRED)
 
 
 def materialize(p, plan, updates):
@@ -219,6 +228,7 @@ def merge(p, key, *, confirmed=None):
         check(plan["clean"] and plan == confirmed, "Изменились ветки или есть конфликт. Проверьте заново")
         # A legacy edit has no three-way merge path. Never silently invalidate it.
         check(not plan["previous"], "Сначала завершите однофайловые задания из списка")
+        check_review(p, task, plan)
         materialize(p, plan, updates)
         decision = {k: plan[k] for k in ("commit", "target", "tree", "result", "reference",
                                          "changes", "checks", "diff_sha256", "epoch", "revision")}
@@ -234,6 +244,7 @@ def complete(p, key, decision):
               "Решение изменилось или задача уже закрыта")
         tasks.basis(p, task)
         tasks.approved_result(p, task)
+        check_review(p, task, decision)
         check(not changes.single_reservations(p) and clean_target(p, task["source"]) == decision["target"],
               "Изменились целевая ветка или резерв")
         data.git(p.root, "merge", "--ff-only", "--no-edit", "--no-stat", "--no-autostash",

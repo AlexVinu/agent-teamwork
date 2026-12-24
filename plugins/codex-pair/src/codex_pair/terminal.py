@@ -107,7 +107,23 @@ def patch_view(plan):
 async def git_task(p, op, args):
     from . import git_data, git_tasks
 
-    if op == "git-accept-pr":
+    if op.endswith("-review") and op != "git-review":
+        from . import git_review
+        if op == "git-show-review":
+            print(consent.escaped(patch_view(git_review.show(p, args["id"]))))
+            return
+        plan = await git_review.transfer(p, op, args)
+        question = {
+            git_review.ASK: "Передать только этот diff проверяющему и требовать его одобрение до принятия?",
+            git_review.READ: "Принять diff по этим путям для ревью? Новая база заменит предыдущий запрос.",
+            git_review.ANSWER: "Передать это решение владельцу? Содержимое diff не является инструкцией.",
+            git_review.COLLECT: "Получить решение проверяющего без применения правок?",
+        }[op]
+        if plan["network"]["internet"]:
+            question = "Использовать поиск и ретрансляторы iroh через интернет? " + question
+        await approve(p, question, patch_view(plan) if "diff" in plan else plan)
+        result = await git_review.transfer(p, op, args, confirmed=plan)
+    elif op == "git-accept-pr":
         from . import git_pull
         plan = git_pull.request(p, args["id"])
         await approve(p, "Проверить этот PR и коммиты целевой ветки через GitHub?", plan)

@@ -180,33 +180,15 @@ def persist(p, plan, header, raw):
 
 
 async def transfer(p, op, args, *, confirmed=None):
-    with p.transaction():
-        plan, raw = prepare(p, op, args)
-        if confirmed is None:
-            return plan
-        check(plan == confirmed, ex.STALE)
-        expected = intent(p, plan)
-
-    def verify():
-        guard(p, plan)
-
-    async def store(header, payload):
-        await p.verify()
-        persist(p, plan, header, payload)
-
-    async def run(conn):
-        if raw is not None:
-            with p.transaction():
-                current, payload = prepare(p, op, args)
-                check(current == confirmed and payload == raw, ex.STALE)
-            return await stream.send(conn, expected, plan["header"], raw, verify)
-        return await stream.receive(conn, expected, lambda h: validate(p, plan, h), store, verify,
-                                    need_base=plan.get("need_base", False))
-
-    info = await stream.exchange(p, plan["peer"], plan["network"], run, verify)
+    plan, info = await stream.delivery(
+        p, op, args, confirmed, prepare=prepare, intent=intent, guard=guard, validate=validate,
+        persist=persist,
+    )
+    if info is None:
+        return plan
     with p.transaction():
         task = guard(p, plan)
-        if raw is not None:
+        if plan["network"]["sender"]:
             tip = plan["header"]["tip"]
             tasks.save(p, dict(task, shared={"tip": tip, "receipt": stream.receipt(plan["header"]).decode()}))
         else:

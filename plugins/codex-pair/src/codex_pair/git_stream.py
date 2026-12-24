@@ -148,3 +148,37 @@ async def exchange(p, peer, options, operation, guard, *, seconds=120):
                     conn.close(0, b"done")
         finally:
             await endpoint.close()
+
+
+async def delivery(p, op, args, confirmed, *, prepare, intent, guard, validate, persist, note=None):
+    """Use one consent boundary for tasks, results, accepted versions and independent reviews."""
+    changed = "Передача изменилась. Проверьте заново"
+    with p.transaction():
+        plan, raw = prepare(p, op, args)
+        if confirmed is None:
+            return plan, None
+        check(plan == confirmed, changed)
+        expected = intent(p, plan)
+
+    def verify():
+        guard(p, plan)
+
+    async def store(header, payload):
+        await p.verify()
+        persist(p, plan, header, payload)
+
+    async def run(conn):
+        if raw is not None:
+            # Authorization may have changed while connecting. Re-read all local input.
+            with p.transaction():
+                current, payload = prepare(p, op, args)
+                check(current == confirmed and payload == raw, changed)
+            before = (lambda: note(p, plan, False)) if note else None
+            return await send(conn, expected, plan["header"], raw, verify, on_ready=before)
+        return await receive(conn, expected, lambda h: validate(p, plan, h), store, verify,
+                             need_base=plan.get("need_base", False))
+
+    result = await exchange(p, plan["peer"], plan["network"], run, verify)
+    if raw is not None and note:
+        note(p, plan, True)
+    return plan, result

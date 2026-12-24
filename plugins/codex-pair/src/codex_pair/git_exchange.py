@@ -340,34 +340,12 @@ def note(p, plan, delivered):
 
 
 async def transfer(p, op, args, *, confirmed=None):
-    with p.transaction():
-        plan, raw = prepare(p, op, args)
-        if confirmed is None:
-            return plan
-        check(plan == confirmed, "Передача изменилась. Проверьте заново")
-        expected = intent(p, plan)
-
-    def verify():
-        guard(p, plan)
-
-    async def store(header, payload):
-        await p.verify()
-        persist(p, plan, header, payload)
-
-    async def run(conn):
-        if raw is not None:
-            # Authorization may have changed while connecting. Re-read all local input.
-            with p.transaction():
-                current, payload = prepare(p, op, args)
-                check(current == confirmed and payload == raw, STALE)
-            return await stream.send(conn, expected, plan["header"], raw, verify,
-                                     on_ready=lambda: note(p, plan, False))
-        return await stream.receive(conn, expected, lambda h: validate(p, plan, h), store, verify,
-                                    need_base=plan.get("need_base", False))
-
-    info = await stream.exchange(p, plan["peer"], plan["network"], run, verify)
-    if raw is not None:
-        note(p, plan, True)
-    elif op == "git-receive":
+    plan, info = await stream.delivery(
+        p, op, args, confirmed, prepare=prepare, intent=intent, guard=guard, validate=validate,
+        persist=persist, note=note,
+    )
+    if info is None:
+        return plan
+    if op == "git-receive":
         info.update(directory=plan["directory"], text=remote_task(p, plan["id"])["header"]["text"])
     return dict(info, id=plan["id"], agent=plan["agent"], kind=plan["kind"], operation=op)

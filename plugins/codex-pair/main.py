@@ -144,7 +144,12 @@ def parse():
         source = command.add_mutually_exclusive_group()
         source.add_argument("--patch", type=Path, help="Проверить патч вместо локальных файлов")
         source.add_argument("--received", action="store_true", help="Проверить полученный по P2P патч")
+    sub.add_parser("git-show-review", help="Показать полученный запрос независимого ревью").add_argument("id")
     for action_name, message in (
+        ("git-request-review", "Передать проверяющему итоговый diff перед принятием"),
+        ("git-receive-review", "Принять запрос ревью без применения изменений"),
+        ("git-answer-review", "Вернуть владельцу решение по конкретной версии"),
+        ("git-collect-review", "Принять решение проверяющего без слияния"),
         ("git-send", "Передать исполнителю снимок разрешённых файлов"),
         ("git-receive", "Принять снимок в новый отдельный каталог"),
         ("git-return", "Передать автору задачи проверенный патч"),
@@ -153,11 +158,19 @@ def parse():
         ("git-receive-accepted", "Принять итог в новую рабочую копию"),
     ):
         command = sub.add_parser(action_name, help=message)
-        command.add_argument("--full-history", action="store_true",
-                             help="Согласовать Git bundle со всей историей ветки вместо выбранных файлов")
-        if action_name == "git-receive":
+        if not action_name.endswith("-review"):
+            command.add_argument("--full-history", action="store_true",
+                                 help="Согласовать Git bundle со всей историей ветки вместо выбранных файлов")
+        if action_name in ("git-receive", "git-receive-review"):
             command.add_argument("sender")
         command.add_argument("id")
+        if action_name == "git-request-review":
+            command.add_argument("reviewer")
+        if action_name == "git-receive-review":
+            command.add_argument("--file", action="append", required=True, dest="files")
+        if action_name == "git-answer-review":
+            command.add_argument("--decision", choices=("approve", "changes"), required=True)
+            command.add_argument("--text", default="")
         if action_name.endswith("-accepted"):
             command.add_argument("--complete", action="store_true",
                                  help="Повторно согласовать всю историю при отсутствии общей базы")
@@ -171,7 +184,8 @@ def parse():
         mode = command.add_mutually_exclusive_group(required=True)
         mode.add_argument("--internet", action="store_true")
         mode.add_argument("--listen", metavar="IP:PORT")
-        if action_name in ("git-send", "git-return", "git-send-accepted"):
+        if action_name in ("git-send", "git-return", "git-send-accepted",
+                           "git-request-review", "git-answer-review"):
             command.add_argument("--route", metavar="IP:PORT")
     for action_name, message in (
         ("git-merge", "Проверить слияние в целевую ветку"),
