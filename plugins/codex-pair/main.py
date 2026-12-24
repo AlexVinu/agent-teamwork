@@ -125,15 +125,39 @@ def parse():
     start.add_argument("--full-history", action="store_true",
                        help="Рабочая копия всего проекта с общей историей, только для владельца")
     start.add_argument("--parallel", action="store_true", help="Разрешить показанные пересечения")
-    sub.add_parser("git-tasks", help="Состояние локальных задач Git").add_argument("id", nargs="?")
-    sub.add_parser("git-cancel", help="Освободить резерв задачи, сохранив работу").add_argument("id")
+    listing = sub.add_parser("git-tasks", help="Состояние локальных задач Git")
+    listing.add_argument("id", nargs="?")
+    closing = sub.add_parser("git-cancel", help="Освободить резерв задачи, сохранив работу")
+    closing.add_argument("id")
+    for command in (listing, closing):
+        command.add_argument("--incoming", action="store_true", help="Полученные копии исполнителя")
     export = sub.add_parser("git-patch", help="Записать единый патч в новый локальный файл")
     export.add_argument("id")
     export.add_argument("destination", type=Path)
     for action_name in ("git-review", "git-finish"):
         command = sub.add_parser(action_name)
         command.add_argument("id")
-        command.add_argument("--patch", type=Path, help="Проверить патч вместо локальных файлов")
+        source = command.add_mutually_exclusive_group()
+        source.add_argument("--patch", type=Path, help="Проверить патч вместо локальных файлов")
+        source.add_argument("--received", action="store_true", help="Проверить полученный по P2P патч")
+    for action_name, message in (
+        ("git-send", "Передать исполнителю снимок разрешённых файлов"),
+        ("git-receive", "Принять снимок в новый отдельный каталог"),
+        ("git-return", "Передать автору задачи проверенный патч"),
+        ("git-collect", "Принять патч без создания коммита"),
+    ):
+        command = sub.add_parser(action_name, help=message)
+        if action_name == "git-receive":
+            command.add_argument("sender")
+        command.add_argument("id")
+        if action_name == "git-receive":
+            command.add_argument("destination", type=Path)
+            command.add_argument("--file", action="append", required=True, dest="files")
+        mode = command.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--internet", action="store_true")
+        mode.add_argument("--listen", metavar="IP:PORT")
+        if action_name in ("git-send", "git-return"):
+            command.add_argument("--route", metavar="IP:PORT")
     for action_name, message in (
         ("git-merge", "Проверить слияние в целевую ветку"),
         ("git-revert", "Проверить отмену принятой задачи в новой ветке для ревью"),

@@ -113,6 +113,29 @@ async def git_task(p, op, args):
                   if args["full_history"] else "Создать отдельный снимок указанных файлов?")
         await approve(p, prompt, plan)
         result = git_tasks.start(p, **args, confirmed=plan)
+    elif op in ("git-send", "git-receive", "git-return", "git-collect"):
+        from . import git_exchange
+
+        plan = await git_exchange.transfer(p, op, args)
+        question = {
+            "git-send": "Передать этому исполнителю задание и перечисленные файлы?",
+            "git-receive": "Принять эти файлы и разрешить подготовку ответа только автору? Отправка потребует согласия.",
+            "git-return": "Передать этот патч автору задачи?",
+            "git-collect": "Принять и проверить патч этого участника без записи коммита?",
+        }[op]
+        if plan["network"]["internet"]:
+            question = "Использовать поиск и ретрансляторы iroh через интернет? " + question
+        await approve(p, question, patch_view(plan) if "diff" in plan else plan)
+        result = await git_exchange.transfer(p, op, args, confirmed=plan)
+    elif op in ("git-tasks", "git-cancel") and args.get("incoming"):
+        from . import git_exchange
+
+        if op == "git-tasks":
+            result = git_exchange.incoming(p, args["id"])
+        else:
+            plan = git_exchange.close(p, args["id"])
+            await approve(p, "Остановить обмен по входящей задаче? Локальная работа сохранится.", plan)
+            result = git_exchange.close(p, args["id"], confirmed=plan)
     elif op == "git-tasks":
         result = git_tasks.list_tasks(p, args["id"])
     elif op in ("git-merge", "git-revert"):
@@ -149,6 +172,10 @@ async def git_task(p, op, args):
         check(op in ("git-review", "git-finish"), "Неизвестная команда")
 
         def loaded():
+            if args.get("received"):
+                from . import git_exchange
+
+                return git_exchange.received(p, args["id"])
             return git_data.read_patch(args["patch"]) if args["patch"] else None
 
         if op == "git-review":

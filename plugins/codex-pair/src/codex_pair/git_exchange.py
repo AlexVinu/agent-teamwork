@@ -1,0 +1,299 @@
+"""Manual snapshot and patch exchange. The queue contains no Git payloads or bearer links."""
+
+import json
+from pathlib import Path
+
+from . import git_archive, git_data as data, git_stream as stream, git_tasks as tasks
+from . import governance, maintenance, permissions, synchronization as sync
+from .files import CODE, MAX_WIRE, MSG_ID, check
+from .membership import eligible, encode, private_file
+from .privacy import secret_check
+
+REMOTE = "git-in/"
+OPS = ("git-send", "git-receive", "git-return", "git-collect")
+STALE = "Изменились задача, права или участник. Проверьте заново"
+
+
+def cache(p, kind, digest):
+    check(kind in ("patch", "snapshot") and CODE.fullmatch(digest), "Неверная запись передачи")
+    return p.state / ("git-" + digest + (".patch" if kind == "patch" else ".tar"))
+
+
+def retain(p, kind, header, raw):
+    path = cache(p, kind, header["sha256"])
+    try:
+        private_file(path, raw)
+    except FileExistsError:
+        check(load(p, kind, header) == raw, "Проверьте сохранённую копию")
+
+
+def load(p, kind, header):
+    limit = MAX_WIRE if kind == "patch" else git_archive.MAX_ARCHIVE
+    raw = data.read_packet(cache(p, kind, header["sha256"]), limit)
+    check(len(raw) == header["size"] and data.digest(raw) == header["sha256"],
+          "Сохранённая копия изменилась")
+    return raw
+
+
+def worker_rights(p, peer, names):
+    """The one-task approval covers only the external received copy, never p.root."""
+    check(governance.own_resources(p.doc, peer) and eligible(p.team, peer, p.code, None),
+          "Участник не может выдавать задания")
+    check(permissions.allowed(p.policy, peer, "in", "task")
+          and permissions.allowed(p.policy, peer, "out", "answer"), "Проверьте права исполнителя")
+    for name in names:
+        allowed = p.policy.get("file_peers", {}).get(name)
+        check(allowed is None or peer in allowed, "Персональное ограничение на файл")
+
+
+def remote_task(p, key, required=True):
+    check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID")
+    task = p.get(REMOTE + key)
+    if task or required:
+        check(not task or not task.get("closed"), "Участник закрыл задачу")
+        check(task and task["id"] == key and task["profile"] == p.code
+              and task["project"] == str(p.root) and task["epoch"] == p.grant_epoch()
+              and task["revision"] == p.doc["revision"], STALE)
+    return task
+
+
+def incoming(p, key=None):
+    with p.transaction():
+        if key is not None:
+            task = remote_task(p, key)
+            guard(p, dict(task, op="git-return", roster=sync.digest(p.doc)))
+            return task
+        rows = p.db.execute("SELECT v FROM state WHERE k GLOB 'git-in/*' ORDER BY rowid DESC LIMIT 100")
+        return [{k: task.get(k) for k in ("id", "peer", "closed", "sent")}
+                for (raw,) in rows if (task := json.loads(raw))["profile"] == p.code]
+
+
+def close(p, key, *, confirmed=None):
+    with p.transaction():
+        check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID")
+        task = p.get(REMOTE + key)
+        check(task and task["profile"] == p.code and task["project"] == str(p.root)
+              and not task.get("closed"), "Нет открытой входящей задачи")
+        plan = {k: task.get(k) for k in ("id", "profile", "peer", "project", "directory", "files", "sent")}
+        if confirmed is None:
+            return plan
+        check(plan == confirmed, STALE)
+        p.save(REMOTE + key, dict(task, closed=True))
+        return {"id": key, "closed": True}
+
+
+def guard(p, plan):
+    maintenance.ready()
+    peer = plan["peer"]
+    check(p.code == plan["profile"] and str(p.root) == plan["project"]
+          and p.grant_epoch() == plan["epoch"] and sync.digest(p.doc) == plan["roster"]
+          and peer in p.team and peer != p.code and p.confirmed(peer) and p.allowed(peer), STALE)
+    check(permissions.allowed(p.policy, peer, "in", "file")
+          and permissions.allowed(p.policy, peer, "out", "file")
+          and (p.get("accept_files", False) or peer in (p.policy.get("accept_from") or [])),
+          "Для обмена разрешите приём файлов от этого участника и обе стороны обмена файлами")
+    if plan["op"] in ("git-send", "git-collect"):
+        task = tasks.record(p, plan["id"])
+        check(task["peer"] == peer and task["scope"] == "snapshot"
+              and task["state"] == "working" and task["files"] == plan["files"]
+              and task["snapshot"] == plan["snapshot"], STALE)
+        tasks.basis(p, task)
+    else:
+        worker_rights(p, peer, plan["files"])
+        task = remote_task(p, plan["id"], required=plan["op"] == "git-return")
+        if task:
+            check(task["peer"] == peer and task["files"] == plan["files"]
+                  and task["directory"] == plan["directory"], STALE)
+    return task
+
+
+def destination(p, key, path):
+    existing = remote_task(p, key, required=False)
+    if existing:
+        target = Path(path).expanduser().resolve(strict=True)
+        check(str(target) == existing["directory"], "Задача уже получена в другой каталог")
+        tasks.checkout(p, existing)
+        return target
+    target = tasks.directory(p, path)
+    for (raw,) in p.db.execute("SELECT v FROM state WHERE k GLOB 'git-in/*'"):
+        check(not target.is_relative_to(json.loads(raw)["directory"]), "Папка внутри другой задачи")
+    return target
+
+
+def intent(p, plan):
+    outgoing = plan["network"]["sender"]
+    return {
+        "format": 1, "id": plan["id"], "kind": plan["kind"], "roster": plan["roster"],
+        "selection": data.digest(encode(plan["files"])),
+        "project": p.doc["owner"], "from": p.code if outgoing else plan["peer"],
+        "to": plan["peer"] if outgoing else p.code,
+    }
+
+
+def outgoing(p, plan, task):
+    if plan["op"] == "git-send":
+        original = tasks.inputs(p, task)
+        secret_check(task["text"], key=p.key)
+        payload = git_archive.make(original, task["snapshot"])
+        text = task["text"]
+        plan["contents"] = {name: raw.decode() for name, (_, raw) in original.items()}
+    else:
+        source = load(p, "snapshot", task["header"])
+        original = git_archive.read(source, task["files"], task["snapshot"], p.key)
+        folder = tasks.checkout(p, task)
+        edited = data.copy_files(folder, original, trusted=False, key=p.key)
+        payload = data.patch_for(original, edited, p.key)
+        data.apply_patch(original, payload, p.key)
+        text = ""
+        plan["diff"] = payload.decode()
+    header = dict(intent(p, plan), files=task["files"], snapshot=task["snapshot"], text=text,
+                  size=len(payload), sha256=data.digest(payload))
+    prior = task.get("sent")
+    check(not prior or prior["receipt"] == stream.receipt(header).decode(),
+          "Уже согласован другой результат. Нужна новая задача")
+    plan["header"] = header
+    return payload
+
+
+def prepare(p, op, args):
+    check(op in OPS, "Неизвестный вид передачи")
+    key = args["id"]
+    check(isinstance(key, str) and MSG_ID.fullmatch(key), "Неверный ID задачи")
+    sender = op in ("git-send", "git-return")
+    kind = "snapshot" if op in ("git-send", "git-receive") else "patch"
+    net = stream.network(listen=args["listen"], remote=args.get("route"),
+                         internet=args["internet"], sender=sender)
+    plan = {"op": op, "id": key, "kind": kind, "profile": p.code, "project": str(p.root),
+            "epoch": p.grant_epoch(), "roster": sync.digest(p.doc), "network": net}
+    if op == "git-receive":
+        peer = p.resolve(args["sender"])
+        names = data.paths(args["files"])
+        plan.update(directory=str(destination(p, key, args["destination"])))
+    else:
+        task = remote_task(p, key) if op == "git-return" else tasks.record(p, key)
+        peer, names = task["peer"], task["files"]
+        check(task["scope"] == "snapshot", "Эта команда передаёт только ограниченный снимок")
+        plan["snapshot"] = task["snapshot"]
+        if op == "git-return":
+            plan["directory"] = task["directory"]
+        if op == "git-collect":
+            check(task.get("sent"), "Сначала отправьте снимок")
+    plan.update(peer=peer, agent=p.team.get(peer, {}).get("name"), files=names)
+    task = guard(p, plan)
+    return plan, outgoing(p, plan, task) if sender else None
+
+
+def validate(p, plan, header):
+    task = guard(p, plan)
+    expected = intent(p, plan)
+    fields = {"files", "snapshot", "text", "size", "sha256"}
+    check(isinstance(header, dict) and header.keys() == expected.keys() | fields
+          and encode({k: header[k] for k in expected}) == encode(expected)
+          and header["files"] == plan["files"], "Неверная передача или список путей")
+    patch = plan["kind"] == "patch"
+    limit = MAX_WIRE if patch else git_archive.MAX_ARCHIVE
+    check(type(header["size"]) is int and 0 < header["size"] <= limit
+          and isinstance(header["sha256"], str) and CODE.fullmatch(header["sha256"])
+          and isinstance(header["snapshot"], str) and len(header["snapshot"]) == 40
+          and data.OID.fullmatch(header["snapshot"]), "Неверные размер или идентификатор")
+    if patch:
+        check(header["snapshot"] == plan["snapshot"] and header["text"] == "", STALE)
+        old = task.get("received")
+    else:
+        text = header["text"]
+        check(isinstance(text, str) and text.strip() and len(text) <= 16000, "Неверное задание")
+        secret_check(text, key=p.key)
+        old = task["header"] if task else None
+    check(not old or old == header, "Этот ID уже занят другой передачей")
+    if old:
+        load(p, plan["kind"], old)
+        if not patch:
+            tasks.checkout(p, task)
+        return True
+    return False
+
+
+def persist(p, plan, header, raw):
+    with p.transaction():
+        validate(p, plan, header)
+        check(data.digest(raw) == header["sha256"] and len(raw) == header["size"], "Передача повреждена")
+        key = plan["id"]
+        if plan["kind"] == "patch":
+            task = tasks.record(p, key)
+            data.apply_patch(tasks.inputs(p, task), raw, p.key)
+            retain(p, "patch", header, raw)
+            tasks.save(p, dict(task, received=header))
+            return
+        original = git_archive.read(raw, plan["files"], header["snapshot"], p.key)
+        folder = destination(p, key, plan["directory"])
+        retain(p, "snapshot", header, raw)
+        if remote_task(p, key, required=False):
+            return  # A lost ACK must never overwrite edits in the received working copy.
+        folder.mkdir(mode=0o700)
+        check(data.seed(folder, original, checkout=True) == header["snapshot"], STALE)
+        info = folder.stat()
+        p.save(REMOTE + key, {
+            "id": key, "project": str(p.root), "profile": p.code, "peer": plan["peer"],
+            "revision": p.doc["revision"], "epoch": p.grant_epoch(), "directory": str(folder),
+            "folder_id": [info.st_dev, info.st_ino], "files": plan["files"], "scope": "snapshot",
+            "header": header, "snapshot": header["snapshot"],
+        })
+
+
+def received(p, key):
+    with p.transaction():
+        tasks.owner(p)
+        task = tasks.record(p, key)
+        header = task.get("received")
+        check(header and task["scope"] == "snapshot" and task["state"] == "working",
+              "Нет полученного патча для этой задачи")
+        tasks.basis(p, task)
+        return load(p, "patch", header)
+
+
+def note(p, plan, delivered):
+    """Mark a reviewed outgoing transfer before I/O, including a retry after a lost ACK."""
+    with p.transaction():
+        task = guard(p, plan)
+        receipt = stream.receipt(plan["header"]).decode()
+        prior = task.get("sent")
+        check(not prior or prior["receipt"] == receipt, STALE)
+        info = {"receipt": receipt, "delivered": delivered or bool(prior and prior["delivered"])}
+        if plan["op"] == "git-send":
+            tasks.save(p, dict(task, sent=info))
+        else:
+            p.save(REMOTE + plan["id"], dict(task, sent=info))
+
+
+async def transfer(p, op, args, *, confirmed=None):
+    with p.transaction():
+        plan, raw = prepare(p, op, args)
+        if confirmed is None:
+            return plan
+        check(plan == confirmed, "Передача изменилась. Проверьте заново")
+        expected = intent(p, plan)
+        if raw is not None:
+            note(p, plan, False)
+
+    def verify():
+        guard(p, plan)
+
+    async def store(header, payload):
+        await p.verify()
+        persist(p, plan, header, payload)
+
+    async def run(conn):
+        if raw is not None:
+            # Authorization may have changed while connecting. Re-read all local input.
+            with p.transaction():
+                current, payload = prepare(p, op, args)
+                check(current == confirmed and payload == raw, STALE)
+            return await stream.send(conn, expected, plan["header"], raw, verify)
+        return await stream.receive(conn, expected, lambda h: validate(p, plan, h), store, verify)
+
+    info = await stream.exchange(p, plan["peer"], plan["network"], run, verify)
+    if raw is not None:
+        note(p, plan, True)
+    elif op == "git-receive":
+        info.update(directory=plan["directory"], text=remote_task(p, plan["id"])["header"]["text"])
+    return dict(info, id=plan["id"], agent=plan["agent"], kind=plan["kind"], operation=op)

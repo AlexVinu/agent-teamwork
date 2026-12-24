@@ -213,15 +213,19 @@ def validate_patch(patch, key):
 
 
 def read_patch(path):
+    return read_packet(path, MAX_WIRE)
+
+
+def read_packet(path, limit):
     path = Path(path).expanduser()
     opener = windows_file if os.name == "nt" else posix_file
     with opener(path.parent.resolve(strict=True), [safe_name(path.name)]) as fd:
         info = os.fstat(fd)
-        check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_WIRE,
-              "Нужен обычный файл патча до 512 КиБ")
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit,
+              "Нужен обычный файл допустимого размера")
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            patch = stream.read(MAX_WIRE + 1)
-        check(len(patch) == info.st_size, "Размер патча изменился")
+            patch = stream.read(limit + 1)
+        check(len(patch) == info.st_size, "Размер файла изменился")
         return patch
 
 

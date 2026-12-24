@@ -248,8 +248,9 @@ def prepare(p, task, patch):
     result = data.apply_patch(original, patch, p.key)
     plan = {key: task[key] for key in ("id", "project", "profile", "revision", "epoch", "text",
                                        "agent", "peer", "base", "source", "branch", "scope", "files")}
+    via_peer = task.get("received", {}).get("sha256") == data.digest(patch)
     plan.update(target=task.get("reference_base", task["base"]),
-                origin=task["directory"] if local else "patch", bytes=len(patch),
+                origin=task["directory"] if local else "iroh" if via_peer else "patch", bytes=len(patch),
                 patch_sha256=data.digest(patch), changes=fingerprints(result), diff=patch.decode())
     return plan, result
 
@@ -288,7 +289,7 @@ def finish(p, key, *, patch=None, confirmed=None):
                                    "-m", "Teamwork " + key, date=task["created"]))
         inputs(p, task)
         create_branch(p.root, task["branch"], commit, verify={task["source"]: plan["target"]})
-        task.update(state="review", result=commit, changes=plan["changes"],
+        task.update(state="review", result=commit, changes=plan["changes"], origin=plan["origin"],
                     patch_sha256=plan["patch_sha256"])
         save(p, task)
         return task
