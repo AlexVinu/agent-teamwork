@@ -5,8 +5,10 @@ import hmac
 import json
 import os
 import secrets
+import sqlite3
 import tempfile
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import iroh
@@ -14,11 +16,81 @@ import iroh
 from . import permissions, vault
 from .files import CODE, MSG_ID, check, read_file, safe_name
 from .membership import unwrap, validate, wrap
-from .native import worker_lock
+from .native import check_database, private
 from .privacy import secret_check
 
 FORMAT = "teamwork-move-1"
 MAX_BYTES = 2 * 1024 * 1024
+REPLAY = "Этот перенос уже применён или отменён в этой установке"
+
+
+def receipt(p, code, move_id):
+    """Keep only an opaque one-use receipt across this installation's folders."""
+    path = p.identity_folder(code) / "moves.sqlite"
+    check_database(path)
+    key = hashlib.sha256(move_id.encode("ascii")).digest()
+    if path.exists():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            check(not db.execute("SELECT 1 FROM used WHERE digest=?", (key,)).fetchone(), REPLAY)
+    return path, key
+
+
+@contextmanager
+def destination(p, profile, plan):
+    """Reserve a new destination. Never clean an existing or committed profile."""
+    code = plan["profile"]
+    with p.profile_lock(code):
+        receipt(p, code, plan["id"])
+        path = p.state / "team.sqlite"
+        check_database(path)
+        check(p.db is None and not any(
+            path.with_name(path.name + suffix).exists() for suffix in ("", "-journal", "-wal", "-shm")
+        ), "Профиль уже существует")
+        installed = vault.install_profile(p.config, profile)
+        original = None
+        try:
+            with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
+                original = os.fstat(stream.fileno())
+            yield installed
+        except BaseException:
+            # Only discard our empty, unpublished database after a failed import.
+            if p.db:
+                try:
+                    empty = not p.db.execute("SELECT 1 FROM state LIMIT 1").fetchone()
+                finally:
+                    p.db.close()
+                    p.db = None
+            else:
+                empty = not path.exists() or path.stat().st_size == 0
+            check_database(path)
+            ours = original is not None and path.exists() and os.path.samestat(original, path.stat())
+            if (empty and private(p.config) and p.config.stat().st_nlink == 1
+                    and json.loads(p.config.read_bytes()) == installed):
+                if ours:
+                    path.unlink()
+                p.config.unlink()
+                vault.access("delete_password", "project", installed["key_ref"])
+            raise
+
+
+@contextmanager
+def consume_move(p, move_id):
+    """Commit a receipt with the project state under the shared identity lock."""
+    path, key = receipt(p, p.code, move_id)
+    check(not p.db.in_transaction, "Завершите текущую операцию")
+    p.db.execute("ATTACH DATABASE ? AS moves", (str(path),))
+    try:
+        # Multi-database atomic commit requires disk-backed rollback journals.
+        for name in ("main", "moves"):
+            mode = p.db.execute(f"PRAGMA {name}.journal_mode").fetchone()[0]
+            check(mode in ("delete", "persist", "truncate"), "Нужен журнал отката SQLite")
+        p.db.execute("CREATE TABLE IF NOT EXISTS moves.used(digest BLOB PRIMARY KEY)")
+        with p.transaction():
+            saved = p.db.execute("INSERT OR IGNORE INTO moves.used VALUES(?)", (key,))
+            check(saved.rowcount == 1, REPLAY)
+            yield
+    finally:
+        p.db.execute("DETACH DATABASE moves")
 
 
 def read_archive(path):
@@ -68,6 +140,7 @@ def export_plan(p, path):
     return {
         "project": str(p.root),
         "destination": str(target),
+        "epoch": p.grant_epoch(),
         "profile": p.code,
         "provider": p.provider,
         "contents": {
@@ -217,6 +290,7 @@ def import_plan(p, profile, data):
         "Другой профиль или провайдер",
     )
     others = set(team) - {code}
+    receipt(p, code, data["id"])
     check(
         isinstance(data["quarantine"], list)
         and set(data["quarantine"]) <= others
@@ -295,13 +369,18 @@ async def inspect_archive(p, blob, password):
 
 
 def resume(p, expected):
-    with worker_lock(p.state), p.db:
-        p.db.execute("BEGIN IMMEDIATE")
-        check(expected and p.get("moved") == expected, "Нет такого переноса")
-        p.save("moved", None)
-        p.db.execute(
-            "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'move_cancelled')"
-        )
+    with p.profile_lock(p.code):
+        check(isinstance(expected, str) and MSG_ID.fullmatch(expected)
+              and p.get("moved") == expected, "Нет такого переноса")
+        with consume_move(p, expected):
+            check(p.get("moved") == expected, "Нет такого переноса")
+            p.save("moved", None)
+            event = p.db.execute(
+                "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'move_cancelled')"
+            )
+            # Reactivation must never revive a proposal made before export.
+            p.save("execution_epoch", event.lastrowid)
+            p.db.execute("DELETE FROM approvals")
 
 
 def summary(plan):

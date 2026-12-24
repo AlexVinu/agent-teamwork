@@ -66,21 +66,30 @@ class Project:
         identify = self.agent.identity if self.agent else account.identity
         return await identify(secret)
 
-    def connection_lock(self):
-        """Guard both the state directory and duplicate restores of the same identity."""
+    def identity_folder(self, code, *, create=False):
         base = self.agent.base if self.agent else self.state.parent
         leases = base / "connection-locks"
-        leases.mkdir(mode=0o700, exist_ok=True)
-        check(private(leases), "Небезопасный каталог блокировок")
-        folder = leases / hashlib.sha256(self.code.encode()).hexdigest()
-        folder.mkdir(mode=0o700, exist_ok=True)
-        check(private(folder), "Небезопасная блокировка")
+        folder = leases / hashlib.sha256(code.encode()).hexdigest()
+        for path in (leases, folder):
+            if create:
+                path.mkdir(mode=0o700, exist_ok=True)
+            if path.exists() or path.is_symlink():
+                check(private(path) and path.is_dir(), "Небезопасный каталог блокировок")
+        return folder
+
+    def profile_lock(self, code):
+        """Serialize connections, move imports and source recovery per identity."""
+        folder = self.identity_folder(code, create=True)
         with ExitStack() as locks:
             try:
                 locks.enter_context(worker_lock(folder))
                 locks.enter_context(worker_lock(self.state))
             except OSError as exc:
                 raise ValueError("Копия этого профиля уже работает. Сначала остановите связь") from exc
+            return locks.pop_all()
+
+    def connection_lock(self):
+        with self.profile_lock(self.code) as locks:
             self.ensure_active()
             return locks.pop_all()
 
@@ -110,9 +119,10 @@ class Project:
                 "Другой аккаунт",
             )
             if isinstance(doc, dict) and doc.get("format") == "teamwork-move-1":
-                from .transfer import import_plan
+                from .transfer import consume_move, destination, import_plan
                 imported = import_plan(self, profile, doc)
                 check(imported == approved, "Проверьте права переноса заново")
+                doc_for_move = doc
                 doc = doc["roster"]
             else:
                 check(approved is None, "Изменён формат копии")
@@ -148,10 +158,19 @@ class Project:
             private(self.state),
             "Нужна приватная папка",
         )
-        self.profile = vault.install_profile(self.config, profile)
-        await self.verify()
-        if doc:
-            self.adopt(doc, doc["owner"], imported=imported, restored=backup is not None)
+        with ExitStack() as locks:
+            if imported:
+                self.profile = locks.enter_context(destination(self, profile, imported))
+            else:
+                self.profile = vault.install_profile(self.config, profile)
+            await self.verify()
+            if imported:
+                # Identity verification may have yielded while a file was changing.
+                check(import_plan(self, profile, doc_for_move) == approved,
+                      "Проверьте права переноса заново")
+                locks.enter_context(consume_move(self, imported["id"]))
+            if doc:
+                self.adopt(doc, doc["owner"], imported=imported, restored=backup is not None)
 
     def backup(self, password):
         check(self.doc, "Сначала войдите в команду")

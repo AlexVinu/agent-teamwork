@@ -1,5 +1,6 @@
 @echo off
-setlocal DisableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
+set "ERRORLEVEL="
 set "base=%USERPROFILE%\.local\share\codex-teamwork"
 set "runtime=%base%\venv\Scripts\python.exe"
 if exist "%base%\runtime\python.exe" set "runtime=%base%\runtime\python.exe"
@@ -39,7 +40,14 @@ rem Read recovery and final dispatch together. Rollback may replace this batch f
   ) else (
     "%base%\venv\Scripts\python.exe" -IB -X utf8 "%base%\market\plugins\codex-pair\main.py" %*
   )
-  exit /b
+  rem Report the three CLI exit codes directly even if recovery replaced this batch file.
+  if errorlevel 0 if not errorlevel 1 exit /b 0
+  if errorlevel 1 if not errorlevel 2 exit /b 1
+  if errorlevel 2 if not errorlevel 3 exit /b 2
+  rem Expand only the numeric status at execution time. Never reparse user arguments.
+  call set "pair_result=%%errorlevel%%"
+  setlocal EnableDelayedExpansion
+  exit /b !pair_result!
 )
 :ready
 if exist "%base%\runtime\python.exe" goto bundled

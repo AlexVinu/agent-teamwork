@@ -376,12 +376,19 @@ class Update(UpdateFixture, unittest.TestCase):
             self.assertFalse(list((self.base / "maintenance").glob("bootstrap*")))
             self.assertEqual(original, update.check_clients(self.base))
 
-        # A failed command must still return its actual status after recovery.
-        (self.base / "maintenance/stop").touch()
-        result = subprocess.run([str(launcher), "--invalid-command"], env=env, cwd=self.home, timeout=30,
-                                capture_output=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertFalse((self.base / "maintenance/stop").exists())
+        # A failed command must return its actual status before and after recovery.
+        for recover in (False, True):
+            for arguments, expected in [(["status", "--invalid-command"], 2), (["--provider", "local", "status"], 1)]:
+                with self.subTest(recover=recover, expected=expected):
+                    if recover:
+                        (self.base / "maintenance/stop").touch()
+                    result = subprocess.run(
+                        [str(launcher), *arguments], env=dict(env, ERRORLEVEL="87"), cwd=self.home,
+                        timeout=30, capture_output=True,
+                    )
+                    self.assertIn(b"--invalid-command" if expected == 2 else b"Agent Teamwork", result.stderr)
+                    self.assertEqual(result.returncode, expected)
+                    self.assertFalse((self.base / "maintenance/stop").exists())
 
     def test_client_command_options_checked(self):
         for key in ("env", "args"):

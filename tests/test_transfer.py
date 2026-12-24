@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import iroh
-from codex_pair import agents, invites, transfer
+from codex_pair import agents, consent, invites, transfer
 from codex_pair.link import Link
 from codex_pair.local import LocalHub, LocalLink
 from codex_pair.store import Project
@@ -139,6 +139,101 @@ class Transfer(unittest.IsolatedAsyncioTestCase):
         await self.p.verify()
         with self.assertRaises(ValueError):
             await transfer.native_operation(**args, approved=pending)
+
+    async def test_import_and_cancel_are_exclusive_across_folders_and_reopens(self):
+        blob = self.export()
+        first = self.project("after", self.agent)
+        second = self.project("other", self.agent)
+        view = await transfer.inspect_archive(first, blob, self.password)
+        stale = await transfer.inspect_archive(second, blob, self.password)
+        await first.create(backup=blob, password=self.password, approved=view)
+        self.assertEqual(self.p.code, first.code)
+        with first.connection_lock(), self.assertRaisesRegex(ValueError, "Копия"):
+            transfer.resume(self.p, view["id"])
+        other = await agents.Agent.connect("codex", self.agent.base)
+        with self.assertRaisesRegex(ValueError, "уже применён"):
+            await transfer.inspect_archive(self.project("third", other), blob, self.password)
+        with self.assertRaisesRegex(ValueError, "уже применён"):
+            await second.create(backup=blob, password=self.password, approved=stale)
+        with self.assertRaisesRegex(ValueError, "уже применён"):
+            transfer.resume(self.p, view["id"])
+        self.assertFalse(second.config.exists())
+        self.assertEqual(self.p.get("moved"), view["id"])
+        await first.verify()
+        self.assertFalse(first.worker_status())
+        path, _ = transfer.receipt(first, first.code, "e" * 32)
+        stored = path.read_bytes()
+        for marker in (first.code, view["id"], "notes.txt", str(first.root)):
+            self.assertNotIn(marker.encode(), stored)
+
+    async def test_cancel_rejects_reuse_and_invalidates_old_decisions(self):
+        p = self.p
+        p.configure(["message"], [], [], directions={self.peer: ["out.message"]})
+        args = {"text": "test", "to": "agent"}
+        proposal = await consent.dispatch(p, "send", args)
+        await consent.submit(p, "send", args, force_review=True)
+        export = transfer.export_plan(p, self.path)
+        blob = self.export()
+        other = self.project("other", self.agent)
+        view = await transfer.inspect_archive(other, blob, self.password)
+        transfer.resume(p, view["id"])
+        self.assertGreater(p.grant_epoch(), export["epoch"])
+        self.assertFalse(consent.pending(p))
+        with self.assertRaises(ValueError):
+            await consent.dispatch(p, "send", args, proposal)
+        with self.assertRaisesRegex(ValueError, "уже применён"):
+            await other.create(backup=blob, password=self.password, approved=view)
+        self.assertFalse(other.config.exists())
+        self.assertFalse(p.policy_state()["outbox"])
+
+    async def test_failed_decision_does_not_spend_move(self):
+        self.export()
+        p = self.p
+        move_id = p.get("moved")
+        with patch.object(p, "save", side_effect=OSError), self.assertRaises(OSError):
+            transfer.resume(p, move_id)
+        self.assertEqual(p.get("moved"), move_id)
+        self.assertEqual([row[1] for row in p.db.execute("PRAGMA database_list") if row[1] == "moves"], [])
+        transfer.resume(p, move_id)
+        await p.verify()
+
+    async def test_failed_import_leaves_no_grants_and_can_retry(self):
+        blob = self.export()
+        target = self.project("after", self.device)
+        plan = await transfer.inspect_archive(target, blob, self.password)
+        before = set(self.vault.items)
+        adopt = target.adopt
+
+        def interrupt(*args, **kwargs):
+            adopt(*args, **kwargs)
+            raise OSError("interrupted")
+
+        with patch.object(target, "adopt", interrupt), self.assertRaises(OSError):
+            await target.create(backup=blob, password=self.password, approved=plan)
+        self.assertEqual(set(self.vault.items), before)
+        self.assertFalse(target.config.exists())
+        self.assertFalse((target.state / "team.sqlite").exists())
+        await target.create(backup=blob, password=self.password, approved=plan)
+        self.assertEqual(self.p.code, target.code)
+        self.assertTrue(target.isolated(self.blocked))
+
+    async def test_export_rejects_a_previous_grant_and_unsafe_receipt_storage(self):
+        p = self.p
+        draft = transfer.export_plan(p, self.path)
+        p.quarantine(self.blocked, False, p.doc["revision"])
+        p.quarantine(self.blocked, True, p.doc["revision"])
+        with self.assertRaisesRegex(ValueError, "изменились"):
+            transfer.export(p, self.path, self.password, draft)
+        blob = self.export()
+        target = self.project("after", self.device)
+        folder = target.identity_folder(p.code, create=True)
+        import os
+
+        os.link(self.path, folder / "moves.sqlite")
+        with self.assertRaisesRegex(ValueError, "Небезопасный"):
+            await transfer.inspect_archive(target, blob, self.password)
+        self.assertFalse(target.config.exists())
+        self.assertEqual(self.path.read_bytes(), blob)
 
     async def test_changed_consent_write_failure_and_wrong_account(self):
         view = transfer.export_plan(self.p, self.path)
