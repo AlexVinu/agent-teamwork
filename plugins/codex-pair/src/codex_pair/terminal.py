@@ -180,6 +180,8 @@ async def git_task(p, op, args):
             }[op]
         if plan.get("need_base"):
             question = "Запросить отсутствующую базу? Получение потребует отдельного подтверждения."
+        if plan.get("overlap"):
+            question = "Согласовать параллельные правки перечисленных файлов с общим ревью? " + question
         if plan["network"]["internet"]:
             question = "Использовать поиск и ретрансляторы iroh через интернет? " + question
         await approve(p, question, patch_view(plan) if "diff" in plan else plan)

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from codex_pair import changes, git_data as data, git_exchange as ex, git_merge, git_sync as sync
 from codex_pair import git_tasks as tasks
+from codex_pair.store import Project
 from test_git_exchange import ExchangeFixture
 from test_network_processes import addresses
 
@@ -63,6 +64,78 @@ class Accepted(ExchangeFixture, unittest.IsolatedAsyncioTestCase):
         pair = self.plans(addresses([self.p, self.worker]))
         self.assertEqual((await self.transport(*pair, sync.transfer))["transferred"], 0)
         self.assertEqual((new / "code.py").read_bytes(), b"local = True\n")
+
+    async def test_selected_copies_cannot_request_an_arbitrary_commit(self):
+        commit = self.accepted()
+        for profile, op, args in self.plans():
+            with self.assertRaises(ValueError):
+                sync.prepare(profile, op, dict(args, version=commit))
+
+    async def test_two_workers_converge_without_overwriting_an_earlier_copy(self):
+        self.cancel(self.key)
+        other = self.home / "second"
+        other.mkdir()
+        second = Project(other, self.home / "second-state")
+        await second.create()
+        self.addCleanup(second.db.close)
+        self.p.edit(second.code, {"name": "builder", "role": "worker", "manager": None, "areas": []})
+        workers = [self.worker, second]
+        for worker in workers:
+            worker.adopt(self.p.doc, self.p.code)
+            worker.configure(["task", "answer"], [], [], accept_from=["owner"])
+        self.p.configure(["task", "answer"], self.names, [], accept_from=["helper", "builder"])
+        self.full = True
+        pending = []
+        for worker, who, name in zip(workers, ("helper", "builder"), self.names):
+            args = (self.p, who, self.home / who, [name], "Independent change")
+            task = tasks.start(*args, full_history=True, confirmed=tasks.start(*args, full_history=True))
+            self.assertEqual(task["base"], self.base)
+            self.names = [name]
+            self.worker, self.folder, self.key = worker, self.home / ("external-" + who), task["id"]
+            await self.exchange()
+            (self.folder / name).write_bytes(self.expected[name])
+            await self.exchange(False)
+            self.finish(self.key, patch=ex.received(self.p, self.key))
+            pending.append((self.worker, self.folder, self.key, self.names))
+
+        async def deliver(index, subfolder, version=None):
+            self.worker, self.folder, self.key, self.names = pending[index]
+            pair = self.plans(addresses([self.p, self.worker]))
+            pair[1][2]["destination"] = self.home / subfolder
+            for _, _, args in pair:
+                args["version"] = version
+            return await self.transport(*pair, sync.transfer)
+
+        def accept(index):
+            key = pending[index][2]
+            return git_merge.merge(self.p, key, confirmed=git_merge.merge(self.p, key))["accepted"]["commit"]
+
+        first = accept(0)
+        self.assertEqual((await deliver(0, "earlier"))["tip"], first)
+        retained = self.home / "earlier" / "code.py"
+        retained.write_bytes(b"unfinished = 1\n")
+        tip = accept(1)
+        self.assertEqual((await deliver(1, "final-two"))["tip"], tip)
+        self.assertEqual((await deliver(0, "final-one", tip))["tip"], tip)
+        self.assertEqual((await deliver(0, "final-one", tip))["transferred"], 0)
+        self.assertEqual(retained.read_bytes(), b"unfinished = 1\n")
+        for folder in ("final-one", "final-two"):
+            self.assertEqual(data.git(self.home / folder, "rev-parse", "HEAD").strip(), tip.encode())
+            for name, value in self.expected.items():
+                self.assertEqual((self.home / folder / name).read_bytes(), value)
+        self.assertEqual(data.git(self.root, "rev-parse", "HEAD").strip(), tip.encode())
+        send, receive = self.plans()
+        for version in (None, self.base, first, True, "1"*40):
+            with self.assertRaises(ValueError):
+                sync.prepare(self.p, send[1], dict(send[2], version=version))
+        with self.assertRaises(ValueError):
+            ex.empty_directory(self.worker, self.home / "earlier" / "nested")
+        with self.assertRaises(ValueError):
+            sync.prepare(self.worker, receive[1], dict(receive[2], version=first))
+        self.since = self.key
+        self.folder = self.home / "incremental"
+        self.key = self.start("again", who="helper", full_history=True)["id"]
+        self.assertEqual((await self.exchange())["transferred"], len(tip))
 
     async def test_history_delivers_exact_merge_then_reuses_confirmed_objects(self):
         self.setup_history()

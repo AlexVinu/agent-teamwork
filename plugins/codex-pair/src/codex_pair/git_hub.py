@@ -176,7 +176,8 @@ def proposal(p, key, *, single):
         check(task["state"] == "review", STALE)
         tasks.basis(p, task)
         tasks.approved_result(p, task)
-        if task.get("peer_review") or task.get("tests") or task.get("parallel"):
+        if (task.get("peer_review") or task.get("tests") or task.get("parallel")
+                or task["base"] != plan["base"]):
             review, _ = git_merge.evaluate(p, task, preview_only=True)
             check(review["clean"], "Сначала разрешите конфликт")
             git_merge.check_review(p, task, review)

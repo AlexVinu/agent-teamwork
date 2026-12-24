@@ -179,12 +179,16 @@ def parse():
             command.add_argument("--decision", choices=("approve", "changes"), required=True)
             command.add_argument("--text", default="")
         if action_name.endswith("-accepted"):
+            command.add_argument("--version", metavar="SHA",
+                                 help="Согласовать текущий принятый коммит для полной истории")
             command.add_argument("--complete", action="store_true",
                                  help="Повторно согласовать всю историю при отсутствии общей базы")
         if action_name == "git-receive-accepted":
             command.add_argument("destination", type=Path)
         if action_name in ("git-send", "git-receive"):
             command.add_argument("--since", metavar="ID", help="От общей принятой версии предыдущей задачи")
+            command.add_argument("--overlap", action="append", metavar="PATH",
+                                 help="Согласовать параллельную работу над этим файлом с обеих сторон")
         if action_name == "git-receive":
             command.add_argument("destination", type=Path)
             command.add_argument("--file", action="append", required=True, dest="files")

@@ -147,6 +147,8 @@ class GitTasks(TaskFixture, unittest.IsolatedAsyncioTestCase):
         for i, task in enumerate((a, b, c)):
             (Path(task["directory"]) / "code.py").write_bytes(f"n = {10+i}\n".encode())
         self.cancel(b["id"])
+        self.assertEqual([held["id"] for held in tasks.list_tasks(p, a["id"])["overlap"]["code.py"]],
+                         [c["id"]])
         for i, task in enumerate((a, b, c)):
             self.assertEqual((Path(task["directory"]) / "code.py").read_bytes(), f"n = {10+i}\n".encode())
         self.assertEqual((self.root / "code.py").read_bytes(), b"n = 1\n")

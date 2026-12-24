@@ -23,6 +23,16 @@ def common(task, full):
     return task["snapshot"]
 
 
+def approval(p, original, key, tip):
+    """Only a live acceptance on the same local reference can advance a shared copy."""
+    task = original if key == original["id"] else tasks.record(p, key)
+    check(task["source"] == original["source"] and task["state"] == "accepted"
+          and not task.get("undone_by") and not task.get("undo_of")
+          and task["epoch"] == p.grant_epoch() and task["revision"] == p.doc["revision"]
+          and task["accepted"]["commit"] == tip, ex.STALE)
+    return task
+
+
 def guard(p, plan):
     ex.recipient(p, plan)
     peer, full = plan["peer"], plan["full"]
@@ -31,10 +41,16 @@ def guard(p, plan):
         check(task["state"] == "accepted" and not task.get("undone_by")
               and task["scope"] == ("worktree" if full else "snapshot")
               and (task.get("sent", {}).get("delivered") or task.get("received"))
-              and task["accepted"]["commit"] == plan["commit"]
               and task["epoch"] == p.grant_epoch() and task["revision"] == p.doc["revision"], ex.STALE)
         cfg = tasks.rights(p, peer, plan["files"])
         check(cfg["branch"] == task["source"], ex.STALE)
+        if "version" in plan:
+            check(full and cfg["base"] == plan["version"] == plan["commit"], ex.STALE)
+            approval(p, task, plan["approval"], plan["commit"])
+        else:
+            check(task["accepted"]["commit"] == plan["commit"]
+                  and (not full or task.get("shared", {}).get("tip", plan["commit"]) == plan["commit"]),
+                  ex.STALE)
     else:
         task = ex.remote_task(p, plan["id"])
         ex.worker_rights(p, peer, plan["files"])
@@ -63,14 +79,26 @@ def target(p, task, destination):
 
 
 def intent(p, plan):
-    return dict(ex.intent(p, plan), initial=plan["initial"], complete=plan["complete"])
+    result = dict(ex.intent(p, plan), initial=plan["initial"], complete=plan["complete"])
+    if "version" in plan:
+        result["version"] = plan["version"]
+    return result
 
 
 def outbound(p, plan, task):
     data.check_repository(p.root)
     tip = plan["commit"]
     git_merge.verify_receipt(p.root, task)
-    data.git(p.root, "merge-base", "--is-ancestor", tip, "refs/heads/" + task["source"])
+    latest = task
+    if "version" in plan:
+        latest = approval(p, task, plan["approval"], tip)
+        git_merge.verify_receipt(p.root, latest)
+        check(tasks.ref_tip(p.root, task["source"]) == tip, ex.STALE)
+        data.git(p.root, "merge-base", "--is-ancestor", task["accepted"]["commit"], tip)
+        if task.get("shared"):
+            data.git(p.root, "merge-base", "--is-ancestor", task["shared"]["tip"], tip)
+    else:
+        data.git(p.root, "merge-base", "--is-ancestor", tip, "refs/heads/" + task["source"])
     if plan["full"]:
         blocked = git_full.restricted(p, task["peer"])
         plan["history"] = git_bundle.inspect(p.root, tip, p.key, restricted=blocked)
@@ -89,6 +117,9 @@ def outbound(p, plan, task):
         plan["contents"] = {name: raw.decode() for name, (_, raw) in files.items()}
         raw = git_archive.make(files, tip)
     plan["header"] = dict(intent(p, plan), tip=tip, size=len(raw), sha256=data.digest(raw))
+    accepted = latest["accepted"]
+    if plan["full"] and accepted.get("pull") and accepted["parents"] == [accepted["target"]]:
+        plan["header"]["squash_parent"] = accepted["target"]
     return raw
 
 
@@ -111,13 +142,30 @@ def prepare(p, op, args):
         "agent": p.team.get(task["peer"], {}).get("name"), "initial": common(task, full),
         "files": task["files"],
     }
+    version = args.get("version")
+    if version is not None:
+        check(full and git_bundle.algorithm(version) == git_bundle.algorithm(plan["initial"]),
+              "Уточнить версию можно только для полной истории")
+        plan["version"] = version
     if sending:
-        plan["commit"] = task.get("accepted", {}).get("commit")
+        plan["commit"] = version or task.get("accepted", {}).get("commit")
+        if version:
+            chosen = next((t for t in tasks.records(p)
+                           if t.get("accepted", {}).get("commit") == version
+                           and t["source"] == task["source"]), None)
+            check(chosen, "Выберите принятый коммит текущей ветки")
+            plan["approval"] = chosen["id"]
     guard(p, plan)
     if sending:
         return plan, outbound(p, plan, task)
-    plan["directory"] = str(target(p, task, args["destination"]))
-    if full and not complete and not task.get("synced"):
+    prior = task.get("synced")
+    if prior and version and prior["header"]["tip"] != version:
+        check(version not in task.get("prior_copies", {}), "Более новая версия уже получена")
+        plan["previous"] = prior["header"]["tip"]
+        plan["directory"] = str(ex.empty_directory(p, args["destination"]))
+    else:
+        plan["directory"] = str(target(p, task, args["destination"]))
+    if full and not complete and (not prior or "previous" in plan):
         try:
             source(p, task)
         except MissingBase:
@@ -128,13 +176,22 @@ def prepare(p, op, args):
 def validate(p, plan, header):
     task = guard(p, plan)
     expected = intent(p, plan)
-    check(isinstance(header, dict) and header.keys() == expected.keys() | {"size", "sha256", "tip"}
+    fields = {"size", "sha256", "tip"}
+    if plan["full"] and isinstance(header, dict) and "squash_parent" in header:
+        check(git_bundle.algorithm(header["squash_parent"]) == git_bundle.algorithm(plan["initial"]),
+              "Проверьте родителя принятого PR")
+        fields.add("squash_parent")
+    check(isinstance(header, dict) and header.keys() == expected.keys() | fields
           and encode({k: header[k] for k in expected}) == encode(expected)
+          and ("version" not in plan or header["tip"] == plan["version"])
           and type(header["size"]) is int and 0 < header["size"] <= ex.LIMITS[task["scope"]]
           and isinstance(header["sha256"], str) and CODE.fullmatch(header["sha256"])
           and git_bundle.algorithm(header["tip"]) == git_bundle.algorithm(plan["initial"]),
           "Повторите сверку получателя и принятой версии")
     previous = task.get("synced")
+    if "previous" in plan:
+        check(previous and previous["header"]["tip"] == plan["previous"], ex.STALE)
+        return False
     if previous:
         check(previous["header"] == header, "Принятая версия уже сохранена")
         target(p, task, plan["directory"])
@@ -149,7 +206,7 @@ def persist(p, plan, header, raw):
             return
         check(len(raw) == header["size"] and data.digest(raw) == header["sha256"], "Неполный пакет")
         task = guard(p, plan)
-        directory = target(p, task, plan["directory"])
+        directory = ex.empty_directory(p, plan["directory"])
         tip = header["tip"]
         if plan["full"]:
             blocked = git_full.restricted(p, task["peer"])
@@ -160,8 +217,15 @@ def persist(p, plan, header, raw):
                     git_bundle.fetch(root, source(p, task), base, p.key, restricted=blocked)
                 git_bundle.fetch(root, raw, tip, p.key, base=base, restricted=blocked)
                 data.git(root, "merge-base", "--is-ancestor", task["snapshot"], tip)
+                if "previous" in plan:
+                    data.git(root, "merge-base", "--is-ancestor", plan["previous"], tip)
+                    task.setdefault("prior_copies", {})[plan["previous"]] = task["synced"]
                 parents = data.git(root, "rev-list", "--parents", "-1", tip).decode().split()
-                check(len(parents) == 3, "Полученная версия не является слиянием")
+                if "squash_parent" in header:
+                    check(parents == [tip, header["squash_parent"]], "Другой родитель принятого PR")
+                else:
+                    check(len(parents) == 3, "Полученная версия не является слиянием")
+                data.git(root, "merge-base", "--is-ancestor", task["snapshot"], parents[1])
                 data.blobs(root, tip, plan["files"], p.key)
                 canonical = git_bundle.create(root, tip)
                 baseline = {"sha256": data.digest(canonical), "size": len(canonical)}
@@ -190,7 +254,10 @@ async def transfer(p, op, args, *, confirmed=None):
         task = guard(p, plan)
         if plan["network"]["sender"]:
             tip = plan["header"]["tip"]
-            tasks.save(p, dict(task, shared={"tip": tip, "receipt": stream.receipt(plan["header"]).decode()}))
+            shared = {"tip": tip, "receipt": stream.receipt(plan["header"]).decode()}
+            if "approval" in plan:
+                shared["approval"] = plan["approval"]
+            tasks.save(p, dict(task, shared=shared))
         else:
             tip = task["synced"]["header"]["tip"]
             info["directory"] = task["synced"]["directory"]
@@ -205,9 +272,9 @@ def since(p, plan, old_key):
     if plan["network"]["sender"]:
         previous = tasks.record(p, old_key)
         check(previous["scope"] == "worktree" and previous["state"] == "accepted"
-              and previous.get("shared") and not previous.get("undone_by")
-              and previous["shared"]["tip"] == previous["accepted"]["commit"], MISSING)
+              and previous.get("shared") and not previous.get("undone_by"), MISSING)
         tip = previous["shared"]["tip"]
+        approval(p, previous, previous["shared"].get("approval", old_key), tip)
     else:
         previous = ex.remote_task(p, old_key)
         check(previous["scope"] == "history" and previous.get("synced"), MISSING)

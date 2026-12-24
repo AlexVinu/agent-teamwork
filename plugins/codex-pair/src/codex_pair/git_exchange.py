@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from . import git_archive, git_data as data, git_stream as stream, git_tasks as tasks
+from . import changes, git_archive, git_data as data, git_stream as stream, git_tasks as tasks
 from . import git_bundle, git_full, governance, maintenance, permissions, synchronization as sync
 from .files import CODE, MAX_WIRE, MSG_ID, check
 from .membership import eligible, encode, private_file
@@ -67,8 +67,21 @@ def incoming(p, key=None):
             guard(p, dict(task, op="git-return", roster=sync.digest(p.doc), full=task["scope"] == "history"))
             return task
         rows = p.db.execute("SELECT v FROM state WHERE k GLOB 'git-in/*' ORDER BY rowid DESC LIMIT 100")
-        return [{k: task.get(k) for k in ("id", "peer", "closed", "sent")}
-                for (raw,) in rows if (task := json.loads(raw))["profile"] == p.code]
+        result = []
+        for (raw,) in rows:
+            task = json.loads(raw)
+            if task["profile"] == p.code:
+                row = {k: task.get(k) for k in ("id", "peer", "closed", "sent")}
+                if task.get("overlap") and not task.get("closed"):
+                    try:
+                        approved = remote_task(p, task["id"])
+                        worker_rights(p, approved["peer"], approved["files"])
+                    except ValueError:
+                        pass
+                    else:
+                        row["overlap"] = task["overlap"]
+                result.append(row)
+        return result
 
 
 def close(p, key, *, confirmed=None):
@@ -110,6 +123,9 @@ def guard(p, plan):
               and task["state"] == "working" and task["files"] == plan["files"]
               and task.get("snapshot", task["base"]) == plan["snapshot"], STALE)
         tasks.basis(p, task)
+        if plan["op"] == "git-send":
+            busy = tasks.overlaps(changes.reservations(p), task["files"], task["id"])
+            check(busy == plan.get("holders", {}) and busy.keys() <= set(plan.get("overlap", [])), STALE)
     else:
         worker_rights(p, peer, plan["files"])
         task = remote_task(p, plan["id"], required=plan["op"] == "git-return")
@@ -135,6 +151,8 @@ def empty_directory(p, path):
     for (raw,) in p.db.execute("SELECT v FROM state WHERE k GLOB 'git-in/*'"):
         task = json.loads(raw)
         check(not target.is_relative_to(task["directory"])
+              and not any(target.is_relative_to(copy["directory"])
+                          for copy in task.get("prior_copies", {}).values())
               and not (task.get("synced") and target.is_relative_to(task["synced"]["directory"])),
               "Папка внутри другой задачи")
     return target
@@ -150,6 +168,8 @@ def intent(p, plan):
     }
     if "since" in plan:
         result.update(since=plan["since"], common=plan["common"])
+    if plan.get("overlap") and plan["op"] in ("git-send", "git-receive"):
+        result["parallel"] = data.digest(encode(plan["overlap"]))
     return result
 
 
@@ -216,6 +236,16 @@ def prepare(p, op, args):
         if op == "git-collect":
             check(task.get("sent"), "Сначала отправьте снимок")
     plan.update(peer=peer, agent=p.team.get(peer, {}).get("name"), files=names)
+    if sending_task:
+        requested = args.get("overlap")
+        allowed = set(data.paths(requested)) if requested is not None else set()
+        check(allowed <= set(names), "Для параллельной работы укажите только назначенные файлы")
+        if op == "git-send":
+            plan["holders"] = tasks.overlaps(changes.reservations(p), names, key)
+            allowed.update(plan["holders"])
+            allowed.update(task.get("sent", {}).get("overlap", []))
+        if allowed:
+            plan["overlap"] = sorted(allowed)
     task = guard(p, plan)
     if args.get("since") is not None:
         from . import git_sync
@@ -291,6 +321,8 @@ def persist(p, plan, header, raw):
         folder = destination(p, key, plan["directory"])
         existing = bool(remote_task(p, key, required=False))
         extra = {}
+        if plan.get("overlap"):
+            extra["overlap"] = plan["overlap"]
         if plan["full"]:
             canonical = git_full.install(p, plan, header, raw, folder, existing=existing)
             summary = {"size": len(canonical), "sha256": data.digest(canonical)}
@@ -334,6 +366,8 @@ def note(p, plan, delivered):
         check(not prior or prior["receipt"] == receipt, STALE)
         info = {"receipt": receipt, "delivered": delivered or bool(prior and prior["delivered"])}
         if plan["op"] == "git-send":
+            if plan.get("overlap"):
+                info["overlap"] = plan["overlap"]
             tasks.save(p, dict(task, sent=info))
         else:
             p.save(REMOTE + plan["id"], dict(task, sent=info))

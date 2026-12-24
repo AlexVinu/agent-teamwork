@@ -91,6 +91,73 @@ class ExchangeFixture(TaskFixture):
 
 
 class GitExchange(ExchangeFixture, unittest.IsolatedAsyncioTestCase):
+    async def test_parallel_files_need_two_matching_previews_before_any_payload(self):
+        routes = addresses([self.p, self.worker])
+        send, receive = self.params(True, routes)
+        alone = await ex.transfer(*send)
+        path = self.names[0]
+        args = (self.p, "qa", self.home / "other", [path], "Work independently")
+        other = tasks.start(*args, parallel=True, confirmed=tasks.start(*args, parallel=True))
+        holders = tasks.list_tasks(self.p, self.key)["overlap"]
+        self.assertEqual(list(holders), [path])
+        self.assertEqual(holders[path][0]["id"], other["id"])
+        with patch.object(stream, "bind") as bind, self.assertRaises(ValueError):
+            await ex.transfer(*send, confirmed=alone)
+        bind.assert_not_called()
+        reviewed, raw = ex.prepare(*send)
+        self.assertEqual(reviewed["overlap"], [path])
+        self.assertNotIn(other["id"], str(reviewed["header"]))
+        self.assertNotIn(other["peer"], str(reviewed["header"]))
+        with self.assertRaises(ValueError):
+            ex.prepare(self.worker, receive[1], dict(receive[2], overlap=["other.txt"]))
+        for selected in (None, self.names, self.names[1:]):
+            view, _ = ex.prepare(self.worker, receive[1], dict(receive[2], overlap=selected))
+            self.assertNotEqual(ex.intent(self.worker, view), ex.intent(self.p, reviewed))
+            with self.assertRaises(ValueError):
+                ex.persist(self.worker, view, reviewed["header"], raw)
+        self.assertFalse(self.folder.exists())
+        receive[2]["overlap"] = [path]
+        await self.transport(send, receive, ex.transfer)
+        self.assertEqual(ex.incoming(self.worker, self.key)["overlap"], [path])
+        self.assertEqual(ex.incoming(self.worker)[0]["overlap"], [path])
+        self.cancel(other["id"])
+        self.assertEqual(tasks.list_tasks(self.p, self.key)["overlap"], {})
+        self.assertEqual((await self.transport(send, receive, ex.transfer))["transferred"], 0)
+        with self.assertRaisesRegex(ValueError, "согласовал"):
+            self.start("too-many", who="qa", parallel=True)
+        self.assertFalse((self.home / "too-many").exists())
+
+    async def test_no_late_overlap_after_plain_delivery_or_lost_ack(self):
+        self.simulate()
+        with self.assertRaisesRegex(ValueError, "согласовал"):
+            self.start("late", who="qa", parallel=True)
+        self.assertEqual(list(changes.reservations(self.p)), self.names)
+
+    async def test_both_consent_before_a_future_conflict_on_the_same_line(self):
+        send, receive = self.params(True, addresses([self.p, self.worker]))
+        for _, _, args in (send, receive):
+            args["overlap"] = ["code.py"]
+        await self.transport(send, receive, ex.transfer)
+        args = self.p, "qa", self.home / "qa", ["code.py"], "Parallel change"
+        other = tasks.start(*args, parallel=True, confirmed=tasks.start(*args, parallel=True))
+        self.assertEqual(list(other["overlap"]), ["code.py"])
+        alt = Path(other["directory"]) / "code.py"
+        alt.write_bytes(b"n = 8\n")
+        self.change()
+        await self.exchange(False)
+        self.finish(self.key, patch=ex.received(self.p, self.key))
+        self.finish(other["id"])
+        git_merge.merge(self.p, other["id"], confirmed=git_merge.merge(self.p, other["id"]))
+        before = changes.current(self.p)
+        conflict = git_merge.merge(self.p, self.key)
+        self.assertFalse(conflict["clean"])
+        self.assertIn("code.py", str(conflict["conflicts"]))
+        with self.assertRaises(ValueError):
+            git_merge.merge(self.p, self.key, confirmed=conflict)
+        self.assertEqual(changes.current(self.p), before)
+        self.assertEqual((self.root / "code.py").read_bytes(), alt.read_bytes())
+        self.assertEqual((self.folder / "code.py").read_bytes(), self.expected["code.py"])
+
     async def test_real_loopback_snapshot_patch_receipts_and_owner_merge(self):
         p = self.p
         first = await self.exchange()

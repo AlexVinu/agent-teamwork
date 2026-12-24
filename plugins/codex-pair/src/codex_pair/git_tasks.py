@@ -53,9 +53,25 @@ def active(p):
 def list_tasks(p, key=None):
     owner(p)
     with p.transaction():
-        if key is not None:
-            return record(p, key)
-        return list(records(p))[:100]
+        rows = [record(p, key)] if key is not None else list(records(p))[:100]
+        busy = changes.reservations(p)
+        for task in rows:
+            if task["state"] in ACTIVE:
+                task["overlap"] = overlaps(busy, task["files"], task["id"])
+        return rows[0] if key is not None else rows
+
+
+def overlaps(busy, names, exclude=None):
+    """Local preview includes holders. A peer can only see its own agreed path names."""
+    union = {}
+    for path in names:
+        if path in busy:
+            first = busy[path]
+            others = [{k: row[k] for k in ("id", "agent", "state")}
+                      for row in (first, *first.get("also", [])) if row["id"] != exclude]
+            if others:
+                union[path] = others
+    return union
 
 
 def reserved(p):
@@ -160,16 +176,15 @@ def _start(p, to, destination, files, text, full_history, parallel, key):
     peer = p.resolve(to)
     cfg = rights(p, peer, names)
     target = directory(p, destination)
-    overlaps = {name: [] for name in names}
-    for path, holder in changes.single_reservations(p).items():
-        if path in overlaps:
-            overlaps[path].append(holder)
-    for path, holder in reserved(p):
-        if path in overlaps:
-            overlaps[path].append(holder)
-    overlaps = {name: holders for name, holders in overlaps.items() if holders}
-    check(not overlaps or parallel,
+    busy = overlaps(changes.reservations(p), names)
+    check(not busy or parallel,
           "Файлы уже заняты. Проверьте git-tasks и используйте --parallel для совместного ревью")
+    for path, holders in busy.items():
+        for holder in holders:
+            prior = p.get(PREFIX + holder["id"])
+            check(prior and prior["scope"] != "edit"
+                  and (not prior.get("sent") or path in prior["sent"].get("overlap", [])),
+                  "Исполнитель не согласовал параллельную работу. Сначала завершите его задачу")
     original = originals(p, cfg, names)
     check(isinstance(key, str) and MSG_ID.fullmatch(key) and not p.get(PREFIX + key),
           "Задача уже существует")
@@ -179,7 +194,7 @@ def _start(p, to, destination, files, text, full_history, parallel, key):
         "directory": str(target), "files": names, "original": fingerprints(original),
         "source": cfg["branch"], "base": cfg["base"], "branch": "teamwork/" + key,
         "scope": "worktree" if full_history else "snapshot",
-        "parallel": parallel, "overlap": overlaps,
+        "parallel": parallel, "overlap": busy,
     }
     if cfg["mode"] == "pr":
         from . import git_hub

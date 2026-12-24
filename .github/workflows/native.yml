@@ -89,12 +89,10 @@ jobs:
           git = [name for name in modules if name.startswith("test_git")]
           other = [name for name in modules if name not in git]
           assert git and other and len(git) + len(other) == len(set(modules))
-          worker = ("import faulthandler,unittest\n"
-                    "faulthandler.dump_traceback_later(180, repeat=True)\n"
-                    "unittest.main(module=None, verbosity=2)")
           for group in [[name] for name in git] + [other]:
               print("Testing", *group, flush=True)
-              subprocess.run([sys.executable, "-B", "-c", worker, *group], check=True)
+              subprocess.run([sys.executable, "-B", "-m", "unittest", "-v", *group],
+                             check=True, timeout=900)
           PY
       - name: Exercise Linux launcher and tests with a disposable Secret Service
         if: runner.os == 'Linux'

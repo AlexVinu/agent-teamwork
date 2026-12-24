@@ -181,6 +181,20 @@ class Pull(PullFixture, unittest.IsolatedAsyncioTestCase):
         for name, raw in self.expected.items():
             self.assertEqual((self.root / name).read_bytes(), raw)
 
+    async def test_first_worker_cannot_publish_a_conflict_after_second_merges(self):
+        first = self.finish(self.edit(self.start("first")))
+        second = self.start("second", who="qa", parallel=True)
+        (self.home / "second" / "code.py").write_bytes(b"n = 8\n")
+        request = self.publish(self.finish(second["id"]))
+        self.merged(request)
+        self.apply(request)
+        self.network.clear()
+        with self.assertRaisesRegex(ValueError, "конфликт"):
+            hub.publication(self.p, first["id"])
+        self.assertEqual(self.network, [])
+        self.assertEqual(tasks.ref_tip(self.root, first["branch"]), first["result"])
+        self.assertEqual((self.root / "code.py").read_bytes(), b"n = 8\n")
+
     async def test_lost_draft_response_can_be_reconciled_without_another_push(self):
         task = self.ready()
         self.failure = "after"
@@ -237,6 +251,38 @@ class Pull(PullFixture, unittest.IsolatedAsyncioTestCase):
 
 
 class Delivery(PullFixture, ExchangeFixture, unittest.IsolatedAsyncioTestCase):
+    def params(self, outbound, routes):
+        pair = super().params(outbound, routes)
+        for _, _, args in pair:
+            args["full_history"] = self.task["scope"] == "worktree"
+        return pair
+
+    async def test_full_history_accepts_only_the_verified_squash_parent(self):
+        self.task = self.start("trusted", who="helper", full_history=True)
+        self.key = self.task["id"]
+        self.simulate()
+        self.change()
+        self.simulate(False)
+        task = self.finish(self.key, patch=ex.received(self.p, self.key))
+        request = self.publish(task)
+        tip = self.merged(request, single=True)
+        self.apply(request)
+        send, receive = self.params(True, addresses([self.p, self.worker]))
+        args = (self.p, sync.OPS[0], send[2])
+        target = (self.worker, sync.OPS[1], dict(receive[2], destination=self.home / "accepted"))
+        plan, raw = sync.prepare(*args)
+        view, _ = sync.prepare(*target)
+        wrong = plan["header"].copy()
+        self.assertEqual(wrong.pop("squash_parent"), request["base"])
+        for header in (wrong, dict(wrong, squash_parent=tip), dict(wrong, squash_parent=True)):
+            with self.assertRaises(ValueError):
+                sync.persist(self.worker, view, header, raw)
+        self.assertFalse((self.home / "accepted").exists())
+        response = await self.transport(args, target, sync.transfer)
+        self.assertEqual(response["tip"], tip)
+        self.assertEqual(changes.git(self.p, "rev-parse", "HEAD").strip(), tip.encode())
+        self.assertEqual(self.real(self.home / "accepted", "rev-parse", "HEAD").strip(), tip.encode())
+
     async def test_squashed_pr_returns_only_the_updated_snapshot_to_the_worker(self):
         self.task = self.start("assigned", who="helper")
         self.key = self.task["id"]
