@@ -195,6 +195,26 @@ async def git_task(p, op, args):
             result = git_exchange.close(p, args["id"], confirmed=plan)
     elif op == "git-tasks":
         result = git_tasks.list_tasks(p, args["id"])
+    elif op == "git-test":
+        from . import git_checks, git_sandbox
+
+        params = args["id"], args["tests"], args["files"]
+        plan = git_checks.run(p, *params)
+        preview = patch_view({k: v for k, v in plan.items() if k != "contents"})
+        for name, body in plan["contents"].items():
+            preview += "\n\n" + name + "\n" + body
+        if not args["run"]:
+            print(consent.escaped(preview))
+            if not plan["engine"]:
+                print(git_sandbox.UNAVAILABLE)
+            return
+        check(plan["engine"], git_sandbox.UNAVAILABLE)
+        await approve(p, "Запустить показанный код без сети и записи в проект? "
+                      "До успешной проверки принятие и публикация будут закрыты.", preview)
+        result = git_checks.run(p, *params, confirmed=plan)
+        if result["status"] != "passed":
+            print(consent.display(result))
+            raise ValueError(git_checks.REQUIRED)
     elif op in ("git-merge", "git-revert"):
         from . import git_merge
 

@@ -163,6 +163,8 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
         if not undo and task.get("peer_review"):
             from . import git_review
             checks["peer_review"] = git_review.summary(task)
+        if not undo and task.get("tests"):
+            checks["tests"] = task["tests"]
         if preview_only:
             return plan, updates
         when = int(time.time()) if confirmed is None else confirmed.get("date")
@@ -173,7 +175,8 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
 
 
 def check_review(p, task, view):
-    from . import git_review
+    from . import git_checks, git_review
+    git_checks.approved(task, view)
     expected = view["checks"].get("peer_review")
     check(git_review.approved(p, task, view) == expected, git_review.REQUIRED)
 

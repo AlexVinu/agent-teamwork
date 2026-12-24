@@ -176,11 +176,13 @@ def proposal(p, key, *, single):
         check(task["state"] == "review", STALE)
         tasks.basis(p, task)
         tasks.approved_result(p, task)
-        if task.get("peer_review"):
+        if task.get("peer_review") or task.get("tests") or task.get("parallel"):
             review, _ = git_merge.evaluate(p, task, preview_only=True)
             check(review["clean"], "Сначала разрешите конфликт")
             git_merge.check_review(p, task, review)
-            plan["peer_review"] = review["checks"]["peer_review"]
+            for name in ("peer_review", "tests"):
+                if name in review["checks"]:
+                    plan[name] = review["checks"][name]
         parent = task["base"]
         branch = task["branch"]
         data.git(p.root, "merge-base", "--is-ancestor", parent, plan["base"])

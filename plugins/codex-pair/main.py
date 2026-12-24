@@ -138,6 +138,13 @@ def parse():
     export = sub.add_parser("git-patch", help="Записать единый патч в новый локальный файл")
     export.add_argument("id")
     export.add_argument("destination", type=Path)
+    test = sub.add_parser("git-test", help="Просмотреть и проверить результат пробного слияния в изоляции")
+    test.add_argument("id")
+    test.add_argument("--test", action="append", required=True, dest="tests", metavar="TEST.py",
+                      help="Файл unittest из проверяемой версии. Можно указать несколько")
+    test.add_argument("--file", action="append", default=[], dest="files",
+                      help="Дополнительный входной файл из Git только для локального теста")
+    test.add_argument("--run", action="store_true", help="Запросить согласие на запуск с блокировкой слияния")
     for action_name in ("git-review", "git-finish"):
         command = sub.add_parser(action_name)
         command.add_argument("id")
