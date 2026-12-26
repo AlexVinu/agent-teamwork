@@ -1,4 +1,4 @@
-"""Local human controls for the Blender tab. No file or program picker is exposed to MCP."""
+"""Local model permissions, execution and optional exports. No pickers are exposed to MCP."""
 
 from pathlib import Path
 
@@ -46,12 +46,14 @@ def grant(state, key, mode, daily=None):
                 blender=mode, daily=daily)
 
 
-def dialog(window, state, request, mode, *, start=False):
+def dialog(window, state, request, mode, *, start=False, key=None):
     from . import ui_pages as pages
     import tkinter as tk
     from tkinter import filedialog, ttk
 
     people = choices(state, mode, ready=start)
+    if key is not None:
+        people = {name: member for name, member in people.items() if member == key}
     if not people:
         pages.showinfo("Blender", tr("Сначала дайте главе права на задания для Blender.") if start
                             else tr("Проверьте состав проекта, роли и области работы."), parent=window)

@@ -230,6 +230,17 @@ async def git_task(p, op, args):
         if result["status"] != "passed":
             print(consent.display(result))
             raise ValueError(git_checks.REQUIRED)
+    elif op == "git-result":
+        from . import git_dialogs, git_results
+
+        params = p, args["id"], args["stem"]
+        plan = git_results.propose(*params)
+        preview = git_dialogs.summary("result", plan)
+        if not args["apply"]:
+            print(preview)
+            return
+        await approve(p, "Создать ветку с указанными файлами для проверки?", preview)
+        result = git_results.propose(*params, confirmed=plan)
     elif op in ("git-merge", "git-revert"):
         from . import git_merge
 

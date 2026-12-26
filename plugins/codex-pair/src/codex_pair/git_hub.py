@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import changes, git_data as data, git_merge, git_process, git_tasks as tasks
+from . import changes, git_data as data, git_merge, git_process, git_results, git_tasks as tasks
 from .account import child_env
 from .files import check
 from .privacy import secret_check
@@ -195,7 +195,7 @@ def proposal(p, key, *, single):
         tasks.basis(p, task)
         tasks.approved_result(p, task)
         if (task.get("peer_review") or task.get("tests") or task.get("parallel") or task.get("new_script")
-                or task["base"] != plan["base"]):
+                or task.get("artifact") or task["base"] != plan["base"]):
             review, _ = git_merge.evaluate(p, task, preview_only=True)
             check(review["clean"], "Сначала разрешите конфликт")
             git_merge.check_review(p, task, review)
@@ -210,8 +210,7 @@ def proposal(p, key, *, single):
         state = info.get("state", "committed")
         plan.update(files=sorted(task["changes"]), agent=task["agent"], peer=task["peer"])
     check(state in ("committed", "pr_error"), "Ветка уже опубликована")
-    diff = data.git(p.root, *data.DIFF, parent, commit)
-    data.validate_patch(diff, p.key)
+    diff = git_results.diff(p.root, parent, commit, None if single else task, p.key)
     metadata = data.git(p.root, "cat-file", "commit", commit).decode()
     secret_check(metadata, key=p.key)
     if "helper" in plan:

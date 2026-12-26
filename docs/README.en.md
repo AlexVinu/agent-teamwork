@@ -68,8 +68,16 @@ In the profile menu choose **Local model**. Enter the model ID from your trusted
 
 For an independent check, set `review_of` to a previous 1-based part number in `pair_distribute`. The two parts have different assignees and cannot be reassigned automatically. Write self-contained instructions for the second agent. The first reply is not forwarded. Check `reservations` in the owner's status before requesting a Git edit.
 
-## Blender and routing
+## Review results in Git
 
-In a named project, the lead and the worker separately review their permissions under **Blender**. The worker explicitly starts the Blender-only mode for one trusted lead with a local Blender executable and a positive attempt limit. The lead selects **Blender model** in chat or assigns a model under **Blender**. Plain text tasks cannot start Blender. The reply returns a verified Git bundle containing a `.blend` and a `.glb` via the project connection. No GitHub upload is needed.
+Select **Git → Set up Git…** at the project root. For a new folder, confirm an empty first commit on `main`. Existing files stay untracked. In an existing repository, select a local branch or one of the two GitHub options. Leave the editable file list empty if you only need new files.
+
+Open a file reply with **Open in Git** in chat or select **Tasks → Result**. Code, Unity scripts, model files and text attachments share a single list. For new files, enter a name such as `Lantern` or `Art/Lantern` in a tracked folder. A model adds a `.blend` and a `.glb`. A text attachment adds a `.txt`. Existing paths, ignored files and Git LFS filters are excluded. Review the paths and confirm the local branch. Chat text stays out of the commit.
+
+Choose **Open result → Compare** to review the diff or binary file sizes and SHA-256 hashes. **Merge…** updates the working tree after confirmation. With a matching GitHub origin and base, use **Push branch…** for a manual PR or **Draft PR…** to push and create a draft via the GitHub CLI. After a merge on GitHub, choose **Verify branch…** or **Verify merged PR…**. Check the proposed local update before confirming.
+
+## Models and routing
+
+In a named project, select each other under **Team → Member permissions**. The lead chooses **Receive models…** and the Codex worker chooses **Create models…**. Both review and confirm independently. The worker starts **Preferences → Connection → Blender only…** for one trusted lead, a local Blender executable and a positive attempt limit. The lead selects **Blender model** in chat. Plain text tasks cannot start Blender. The reply returns a verified Git bundle over the project connection. The file pair and the bundle must each fit within 8 MiB. Verify the source before opening models and disable automatic script execution.
 
 Enable `--presence --share-slot` to advertise availability to permitted senders. A free slot is a hint. Each local profile runs one automatic generation at a time across projects. For delegated subtasks, supply the inbound ID with `delegate --source ID` and omit attachments. Update both peers first.

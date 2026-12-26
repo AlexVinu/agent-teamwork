@@ -527,24 +527,16 @@ def compose(window, state, request, op, incoming=None, *, recipient=None):
     from tkinter.scrolledtext import ScrolledText
 
     people = participants(state)
-    kind = {"delegate": "task", "edit": "task", "blender": "task", "answer": "answer"}.get(op, "message")
+    kind = {"delegate": "task", "edit": "task", "answer": "answer"}.get(op, "message")
     people = {
         n: k for n, k in people.items() if rights.available(state, k, "out", kind)
     }
-    if op == "blender":
-        from .blender_panel import recipients
-
-        people = recipients(state)
-        if not people:
-            pages.showinfo("Blender", tr("Сначала настройте права главы для выбранного исполнителя."), parent=window)
-            return
     if not people or incoming and incoming["peer"] not in people or recipient and recipient not in people.values():
         pages.showinfo(tr("Обмен"), tr("Проверьте «Команда» → «Права участника», направления обмена и роль получателя."), parent=window)
         return
     dialog = pages.Page(window)
     titles = {
         "delegate": tr("Поручить задание"),
-        "blender": tr("Поручить модель"),
         "edit": tr("Поручить правку"),
         "answer": tr("Ответить"),
         "send": tr("Общий чат"),
@@ -567,13 +559,13 @@ def compose(window, state, request, op, incoming=None, *, recipient=None):
         target.current(0)
     target.pack(fill="x", pady=(4, 10))
     area = None
-    if op in ("delegate", "edit", "blender"):
+    if op in ("delegate", "edit"):
         from .planning import areas
 
         ttk.Label(panel, text=tr("Область")).pack(anchor="w")
         area = ttk.Combobox(panel, values=areas(state), state="readonly")
         area.pack(fill="x", pady=(4, 10))
-    ttk.Label(panel, text=tr("Опишите модель, размеры, стиль и материалы") if op == "blender" else tr("Текст")).pack(anchor="w")
+    ttk.Label(panel, text=tr("Текст")).pack(anchor="w")
     body = ScrolledText(panel, height=6, width=60, wrap="word")
     body.pack(fill="both", expand=True, pady=(4, 10))
     if op == "edit":
@@ -586,8 +578,6 @@ def compose(window, state, request, op, incoming=None, *, recipient=None):
             "Примеры только для чтения · до 18" if script.get() else "Файлы правки Git · выберите от 1 до 20"
         )))
         path = tk.Listbox(panel, height=6, selectmode="multiple", exportselection=False)
-    elif op == "blender":
-        path = ttk.Label(panel, text=tr("Вернутся .blend и .glb. Вложений и программ в запросе нет."))
     else:
         ttk.Label(panel, text=tr("Разрешённое вложение")).pack(anchor="w")
         path = ttk.Combobox(panel, state="readonly")
@@ -606,8 +596,6 @@ def compose(window, state, request, op, incoming=None, *, recipient=None):
             ]
             area.configure(values=allowed_areas)
             area.set(allowed_areas[0] if allowed_areas else "")
-        if op == "blender":
-            return
         if op == "edit":
             files = [
                 name for name in files if name in state.get("git", {}).get("files", [])
@@ -648,7 +636,7 @@ def compose(window, state, request, op, incoming=None, *, recipient=None):
             else:
                 pages.showerror("Git", hint.cget("text"), parent=dialog)
                 return
-        elif op != "blender" and path.current() > 0:
+        elif path.current() > 0:
             args["file"] = path.get()
         dialog.destroy()
         request(
@@ -731,11 +719,16 @@ def assembly_summary(plan):
 
 
 def reference(window, state, request):
+    import os
     from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
     from . import git_dialogs
 
+    if (state.get("git_runtime", {}).get("git") and state.get("git", {}).get("mode", "off") == "off"
+            and not os.path.lexists(Path(state["project"]) / ".git")):
+        git_dialogs.ask(request, state, "initialize")
+        return
     dialog = pages.Page(window)
     dialog.title(tr("Эталон Git"))
     panel = ttk.Frame(dialog, padding=16)
@@ -763,6 +756,8 @@ def reference(window, state, request):
     repo.pack(fill="x", pady=6)
     delivery = git_dialogs.delivery_choice(panel, current.get("delivery", "manual"))
     ttk.Label(panel, text=tr("Файлы из «Прав» для правок")).pack(anchor="w")
+    ttk.Label(panel, text=tr("Для новых файлов из ответов оставьте список пустым."),
+              style="Muted.TLabel", wraplength=600).pack(anchor="w")
     files = tk.Listbox(panel, selectmode="multiple", exportselection=False, height=7)
     files.pack(fill="both", expand=True, pady=4)
     for name in sorted(

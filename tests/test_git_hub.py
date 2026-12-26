@@ -15,6 +15,10 @@ LINK = "https://github.com/demo/repo/pull/42"
 class GithubFixture(TaskFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        self.use_remote()
+        changes.configure(self.p, "pr", self.names, "demo/repo")
+
+    def use_remote(self):
         self.remote = self.home / "origin.git"
         self.real = data.git
         self.real(self.home, "init", "-q", "--bare", "--template=", "-b", "main", str(self.remote))
@@ -26,7 +30,6 @@ class GithubFixture(TaskFixture):
                      patch.object(hub, "gh", side_effect=self.command)):
             stub.start()
             self.addCleanup(stub.stop)
-        changes.configure(self.p, "pr", self.names, "demo/repo")
 
     def seed(self, tip, branch):
         self.real(self.root, "push", "--", self.remote.as_uri(), tip + ":refs/heads/" + branch,

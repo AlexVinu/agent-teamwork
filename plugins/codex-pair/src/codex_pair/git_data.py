@@ -349,10 +349,10 @@ def read_patch(path):
     return read_packet(path, MAX_WIRE)
 
 
-def read_packet(path, limit):
-    path = Path(path).expanduser()
+def read_binary(root, name, limit):
+    """Keep the entire relative path under the same no-links guard as text files."""
     opener = windows_file if os.name == "nt" else posix_file
-    with opener(path.parent.resolve(strict=True), [safe_name(path.name)]) as fd:
+    with opener(root, safe_name(name).split("/")) as fd:
         info = os.fstat(fd)
         check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit,
               "Нужен обычный файл допустимого размера")
@@ -360,6 +360,11 @@ def read_packet(path, limit):
             patch = stream.read(limit + 1)
         check(len(patch) == info.st_size, "Размер файла изменился")
         return patch
+
+
+def read_packet(path, limit):
+    path = Path(path).expanduser()
+    return read_binary(path.parent.resolve(strict=True), path.name, limit)
 
 
 def verify_diff_paths(folder, patch, names):

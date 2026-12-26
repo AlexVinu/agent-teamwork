@@ -381,6 +381,23 @@ def quick(window, state, key, request, *, connection=None):
     for name in TEXT_TEMPLATES:
         buttons[name] = ui_shell.button(row, tr(name), lambda title=name: choose(title))
     buttons["custom"] = ui_shell.button(row, tr("Настроить вручную"), manual)
+    if connection is None and state.get("connection"):
+        from . import blender_panel
+
+        def capability(mode):
+            box.destroy()
+            blender_panel.dialog(window, state, request, mode, key=key)
+
+        tools = []
+        if key in blender_panel.choices(state, "assign").values():
+            tools.append(("assign", tr("Принимать модели…")))
+        if state.get("provider") == "codex" and key in blender_panel.choices(state, "build").values():
+            tools.append(("build", tr("Создавать модели…")))
+        if tools:
+            ttk.Label(body, text=tr("Инструменты исполнителя"), style="Strong.TLabel").pack(anchor="w", pady=(14, 6))
+            bar = ui_shell.flow(body)
+            for mode, title in tools:
+                ui_shell.button(bar, title, lambda name=mode: capability(name))
     active = next((title for title, codes in TEXT_TEMPLATES.items() if set(old["directions"]) == set(codes)), None)
     if active or not old["directions"]:
         choose(active or ("Поручать" if state["public_id"] in state["heads"] else "Выполнять"))

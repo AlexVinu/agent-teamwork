@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 
 from . import activity, blender_assets, consent, desktop_export, git_tasks, governance, invites, team_controls
-from . import settings as team_settings
+from . import git_results, settings as team_settings
 from . import synchronization
 from .directory import hierarchy
 from .language import tr
@@ -46,7 +46,29 @@ def attachments(p):
         preview = p.preview(data, 120)
         if not preview.get("redacted") and peer in p.team:
             yield dict(id=key, peer=p.team[peer]["name"], side=side, status=status,
-                       filename=data["file"]["name"], **preview)
+                       filename=data["file"]["name"], parent=data.get("parent"),
+                       result=side == "in" and git_results.kind(data) == "text", **preview)
+
+
+def results(edits, models, files):
+    """Keep the original task ID as a single navigation target, even after branch creation."""
+    incoming = {}
+    for model in models:
+        incoming[model["parent"]] = dict(model, kind="model", filename=".blend + .glb")
+    for item in files:
+        if item["result"]:
+            incoming[item["parent"]] = dict(item, kind="text")
+    for edit in edits:
+        receipt = incoming.pop(edit["id"], None)
+        if receipt and edit.get("task", {}).get("scope") == "result":
+            edit["incoming"] = receipt
+    pending = []
+    for key, item in incoming.items():
+        path = item["filename"]
+        if item["kind"] == "model" and not item.get("redacted"):
+            path += "   ·   " + " ".join(consent.escaped(item["text"]).split())
+        pending.append(dict(id=key, incoming=item, path=path, state="received", sha=item.get("commit")))
+    return pending + edits
 
 
 def _snapshot(p):
@@ -71,6 +93,7 @@ def _snapshot(p):
             "state": card["state"], "detail": None, "sha": card["result"],
         }
         tasks.append(dict(row, task=card, sha=card["accepted"] or row["sha"]))
+    models, files = blender_assets.inbox(p), list(attachments(p))
     return {
         **status(p),
         "policy_state": p.policy_state(),
@@ -92,13 +115,13 @@ def _snapshot(p):
             )
         },
         "board": p.timeline("task"),
-        "models": blender_assets.inbox(p),
-        "attachments": list(attachments(p)),
+        "models": models,
+        "attachments": files,
         "chat": p.timeline("message"),
         "groups": p.progress(),
         "invite": p.doc,
         "active_link": invites.link(p),
-        "edits": tasks + list(legacy.values()),
+        "edits": results(tasks + list(legacy.values()), models, files),
     }
 
 
@@ -217,20 +240,20 @@ def rows(state, key):
             yield item["id"], (direction + " " + item["peer"], item["filename"],
                                activity.title(item["status"]), item["text"])
         return
-    if key == "models":
-        for item in state.get("models", []):
-            yield item["id"], (item["peer"], ".blend + .glb", str((item["size"] + 1023) // 1024) + " KiB",
-                               item["commit"][:12], item["text"])
-        return
     if key == "edits":
         for item in state[key]:
             task = item.get("task", {})
+            receipt = item.get("incoming", {})
             phase = activity.title(item["state"])
+            if receipt and not task:
+                phase = tr("Проверьте права") if receipt.get("redacted") else tr("К проверке")
+            if task.get("publication") == "published" and task["state"] == "review":
+                phase = tr("PR на GitHub") if task.get("pull") else tr("Ветка на GitHub")
             if task.get("received") and task["state"] == "working":
                 phase = activity.title("received")
             if task.get("undone"):
                 phase = tr("Изменения отменены")
-            yield item["id"], (item["path"], phase, task.get("agent", "—"),
+            yield item["id"], (item["path"], phase, task.get("agent", receipt.get("peer", "—")),
                                task.get("tests") or "—", (item["sha"] or "—")[:12])
     else:
         yield from messages(state, key)

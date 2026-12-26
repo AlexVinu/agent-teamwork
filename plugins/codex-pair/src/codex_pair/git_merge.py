@@ -6,7 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import changes, git_data as data, git_tasks as tasks, git_unity
+from . import changes, git_data as data, git_results, git_tasks as tasks, git_unity
 from .files import MSG_ID, check, read_file
 
 
@@ -76,7 +76,9 @@ def checked_tree(folder, target, tree, permitted, key, *, task=None, undo=False)
     check(names, "Нет новых изменений для принятия")
     check(set(names) <= set(permitted), "Слияние затрагивает посторонние пути")
     data.git(folder, "diff", "--check", target, tree)
-    if task and task.get("new_script"):
+    if task and task.get("artifact"):
+        result = git_results.changeset(folder, target, tree, task, key, undo=undo)
+    elif task and task.get("new_script"):
         result = git_unity.changes(folder, target, tree, task, key, undo=undo)
     else:
         before = data.blobs(folder, target, names, key)
@@ -84,8 +86,7 @@ def checked_tree(folder, target, tree, permitted, key, *, task=None, undo=False)
         check(all(before[name][0] == result[name][0] for name in names), "Изменился режим файла")
         for name in names:
             data.unchanged_identity(name, before[name][1], result[name][1])
-    diff = data.git(folder, *data.DIFF, target, tree)
-    data.validate_patch(diff, key)
+    diff = git_results.diff(folder, target, tree, task, key, undo=undo)
     checks = {"git diff --check": True, "paths": names,
               "syntax": [name for name in names if name.endswith((".py", ".json"))]}
     return result, diff, checks
@@ -144,6 +145,8 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
         tasks.approved_result(p, task)
         result = task["result"]
     target = clean_target(p, source)
+    if task.get("artifact"):
+        git_results.check_target(p, task, target, undo=undo)
     if task.get("new_script"):
         git_unity.check_target(p, task, target, undo=undo)
     data.git(p.root, "merge-base", "--is-ancestor", result if undo else task["base"], target)
@@ -159,7 +162,9 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
         # Windows TEMP can use an 8.3 alias. Compare open handles to the canonical path.
         folder = Path(work).resolve(strict=True)
         isolated(p.root, folder)
-        if undo and task.get("new_script"):
+        if undo and task.get("artifact"):
+            tree, status, paths, method = git_results.reverse(folder, target, task, p.key)
+        elif undo and task.get("new_script"):
             tree, status, paths, method = git_unity.reverse(folder, target, accepted, p.key)
         else:
             tree, status, paths, method = trial(folder, target, result, undo)
@@ -264,6 +269,8 @@ def complete(p, key, decision):
               "Изменились целевая ветка или резерв")
         if task.get("new_script"):
             git_unity.check_target(p, task, decision["target"])
+        if task.get("artifact"):
+            git_results.check_target(p, task, decision["target"])
         data.git(p.root, "merge", "--ff-only", "--no-edit", "--no-stat", "--no-autostash",
                  "--no-overwrite-ignore", decision["commit"])
         check(changes.current(p) == {"branch": task["source"], "base": decision["commit"]},
@@ -289,20 +296,25 @@ def revert(p, key, *, confirmed=None):
         check(plan["clean"] and plan == confirmed, "Проверьте отмену на новой базе")
         materialize(p, plan, updates)
         names = sorted(updates)
-        restoring = task.get("deletes_script", False)
-        original = {} if restoring else data.blobs(p.root, plan["target"], names, p.key)
+        restoring = task.get("deletes_script", False) or task.get("deletes_result", False)
+        if task.get("artifact"):
+            original = {} if restoring else task["artifact"]["files"]
+        else:
+            original = {} if restoring else tasks.fingerprints(data.blobs(p.root, plan["target"], names, p.key))
         record = {
             "id": new, "agent": p.team[p.code]["name"], "peer": p.code, "scope": "revert",
             "source": task["source"], "branch": branch, "profile": p.code, "project": str(p.root),
             "epoch": plan["epoch"], "revision": plan["revision"], "created": plan["date"],
             "base": plan["target"], "reference_base": plan["reference"], "files": names,
-            "original": tasks.fingerprints(original), "state": "review", "undo_of": key,
+            "original": original, "state": "review", "undo_of": key,
             "result": plan["commit"], "changes": plan["changes"], "patch_sha256": plan["diff_sha256"],
             "text": "Revert Teamwork " + key,
         }
         if task.get("new_script"):
             record.update(new_script=task["new_script"], guid=task["guid"],
                           script_sha256=task["script_sha256"], deletes_script=not restoring)
+        if task.get("artifact"):
+            record.update(artifact=task["artifact"], deletes_result=not restoring, delivery="local")
         check(clean_target(p, task["source"]) == plan["target"], "Целевая ветка изменилась")
         tasks.create_branch(p.root, branch, plan["commit"], verify={task["source"]: plan["target"]})
         tasks.save(p, record)

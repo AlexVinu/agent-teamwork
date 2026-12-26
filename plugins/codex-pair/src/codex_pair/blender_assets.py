@@ -33,12 +33,12 @@ def select(p, count, name, path):
 def inbox(p):
     """Keep local paths, encoded files and untrusted model metadata out of the GUI snapshot."""
     records = []
-    for key, peer, task, size, tip in p.db.execute(
-        "SELECT a.id,a.peer,t.data,m.size,m.tip FROM models m JOIN q a ON a.id=m.answer "
+    for key, peer, parent, task, size, tip in p.db.execute(
+        "SELECT a.id,a.peer,a.parent,t.data,m.size,m.tip FROM models m JOIN q a ON a.id=m.answer "
         "JOIN q t ON t.id=a.parent WHERE a.side='in' ORDER BY a.rowid DESC LIMIT 100"
     ):
         preview = p.preview(json.loads(task), 120)
-        records.append(dict(id=key, peer=p.team.get(peer, {}).get("name", tr("Бывший участник")),
+        records.append(dict(id=key, parent=parent, peer=p.team.get(peer, {}).get("name", tr("Бывший участник")),
                             size=size, commit=tip, **preview))
     return records
 

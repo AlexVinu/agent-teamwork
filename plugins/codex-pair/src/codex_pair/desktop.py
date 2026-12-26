@@ -400,7 +400,7 @@ def launch():
                 summary = (
                     dialogs.dispatch_summary(result)
                     if dispatch
-                    else consent.display(result)
+                    else git_dialogs.reference_summary(result)
                 )
                 if chat_draft:
                     summary = tr(ui_chat.MODES[chat_draft.mode]) + "\n\n" + summary
@@ -408,11 +408,6 @@ def launch():
                         summary += "\n\n" + tr(ui_chat.PRIVATE)
                     if not state["running"] and not state.get("worker"):
                         summary += "\n\n" + tr(ui_chat.OFFLINE)
-                if not dispatch:
-                    summary = (
-                        tr("Новый эталон закроет перечисленные задачи. Копии и ветки сохранятся.\n\n")
-                        + summary
-                    )
                 notice.set(tr("Проверьте параметры"))
                 dialogs.confirm(
                     window,
@@ -544,10 +539,15 @@ def launch():
                 return
             if op == "apply_git":
                 done = state["result"]
+                if fields["action"] == "initialize":
+                    notice.set(tr("Создан локальный Git. Выберите результат для проверки."))
+                    return
                 if tables["edits"].exists(done["id"]):
                     tables["edits"].selection_set(done["id"])
                     tables["edits"].see(done["id"])
-                if fields["action"] in ("pr-inspect", "branch-inspect"):
+                if fields["action"] == "result":
+                    notice.set(tr("Ветка готова к проверке. Выберите «Открыть результат»."))
+                elif fields["action"] in ("pr-inspect", "branch-inspect"):
                     next_step = done["confirmation"]
                     git_dialogs.preview(window, next_step, lambda: request(
                         "apply_git", action=next_step["action"], args={"id": done["id"]},
@@ -708,6 +708,9 @@ def launch():
                 continue
             for item_id, values in screens.rows(state, key):
                 table.insert("", "end", iid=item_id, values=values)
+            if key == "edits":
+                tested = any(row.get("task", {}).get("tests") for row in state.get("edits", ()))
+                table.configure(displaycolumns="#all" if tested else (0, 1, 2, 4))
             retained = [key for key in previous if table.exists(key)]
             if retained:
                 table.selection_set(*retained)
@@ -726,13 +729,7 @@ def launch():
             enable(control, bool(state))
         scoped = bool((state or {}).get("connection"))
         build = scoped and state.get("provider") == "codex" and not state.get("paused")
-        enable(model_assign, scoped and view.head and not state.get("paused"))
-        enable(model_lead, scoped and view.head and not state.get("paused"))
-        enable(model_artist, build)
         enable(model_start, build and view.can_start)
-        enable(model_save, bool((state or {}).get("models")))
-        enable(model_repo, bool((state or {}).get("models")))
-        enable(model_discard, bool((state or {}).get("models")))
         joining = bool(state) and not view.has_roster
         change = scoped and state["participation"].get("profile_change")
         title = profile_dialogs.REVIEW if change else profile_dialogs.EDIT if scoped else "Участник…"
@@ -742,16 +739,18 @@ def launch():
         enable(invite_button, bool(state) and (view.head if scoped else True))
         enable(join_file, bool(state) and not scoped)
         enable(join_json, bool(state) and not scoped)
-        git_summary.set(git_dialogs.availability(state) if state else "")
+        git_summary.set(git_dialogs.status(state, view.owner) if state else "")
+        git_enabled = view.owner and cfg.get("mode") in changes.TASK_MODES
+        setup_git.master.show(setup_git, view.owner)
+        git_start.master.show(git_start, git_enabled and bool(cfg.get("files")))
+        queue_edit.master.show(queue_edit, git_enabled and cfg.get("delivery") != "local")
+        update_results()
         enable(quarantine_button, view.head)
         enable(copy_settings_button, view.has_roster and not scoped)
         for widget in (join_file, join_json, copy_settings_button):
             widget.master.show(widget, bool(state) and not scoped)
         member_button.master.show(member_button, joining or bool(change or view.owner))
-        model_lead.master.show(model_lead, scoped and view.head)
-        model_assign.master.show(model_assign, scoped and view.head)
-        model_artist.master.show(model_artist, build)
-        model_start.master.show(model_start, build)
+        model_start.master.show(model_start, build and bool(blender_panel.choices(state, "build", ready=True)))
         invite_button.master.show(invite_button, not scoped or view.head)
         route.set(view.connection)
         worker = (state or {}).get("worker") or {}
@@ -1045,6 +1044,14 @@ def launch():
             expected=state["policy_state"],
         )
 
+    def configure_models():
+        if busy or not state:
+            return
+        if not codex_profile.enabled(maintenance.BASE):
+            notice.set(tr(codex_profile.SIGN_IN))
+            return
+        blender_panel.dialog(window, state, request, "build", start=True)
+
     starts = [
         button(network, label, lambda n=kind: start_network(n))
         for label, kind in [
@@ -1057,6 +1064,7 @@ def launch():
     button(network, tr("Параметры связи"), options)
     auto_bar = flow(config)
     toolbars.append(auto_bar)
+    model_start = button(auto_bar, tr("Только Blender…"), configure_models)
     stop_generation = button(auto_bar, tr("Остановить автоответы"), lambda: request("stop_auto"))
     button(auto_bar, tr("Остановить все связи"), lambda: request("stop_all"))
     button(auto_bar, tr("Обновить"), lambda: request("status"))
@@ -1506,6 +1514,39 @@ def launch():
         if not busy and state:
             git_dialogs.create(window, state, request)
 
+    def update_results(*_):
+        selected = tables["edits"].selection()
+        rows = [e for e in (state or {}).get("edits", ()) if e["id"] in selected]
+        one = rows[0] if len(rows) == 1 else {}
+        legacy = [r for r in rows if not r.get("incoming") and r.get("task", {}).get("scope", "edit") == "edit"]
+        open_git.configure(state="normal" if one else "disabled")
+        compare_git.master.show(compare_git, bool(one) and (bool(one.get("task")) or not one.get("incoming")))
+        free_git.master.show(free_git, bool(one and legacy and not one.get("task")))
+        combine_git.master.show(combine_git, len(legacy) == len(rows) and len(rows) >= 2)
+
+    def show_result(key=None):
+        if busy or not state:
+            return
+        if key is None:
+            choice = tables["board"].selection()
+            if not choice:
+                notice.set(tr("Выберите задание."))
+                return
+            key = choice[0]
+        table = tables["edits"]
+        if table.exists(key):
+            shell.select("edits")
+            table.selection_set(key)
+            table.see(key)
+            manage_git()
+            return
+        answer = next((r["id"] for r in state.get("conversations", ())
+                       if r["kind"] == "answer" and r["parent"] == key), None)
+        if answer:
+            request("read", args={"id": answer})
+        else:
+            notice.set(tr("Результат ещё не получен"))
+
     def manage_git(*, compare=False):
         if busy or not state:
             return
@@ -1515,7 +1556,9 @@ def launch():
             notice.set(tr("Выберите одну правку"))
             return
         if row.get("task"):
-            git_dialogs.manage(window, state, request, row["task"], compare=compare)
+            git_dialogs.manage(window, state, request, row["task"], compare=compare, receipt=row.get("incoming"))
+        elif row.get("incoming"):
+            git_dialogs.incoming(window, state, request, row, owner=screens.overview(state).owner)
         elif compare:
             request("review", args={"id": row["id"]})
         else:
@@ -1707,9 +1750,7 @@ def launch():
 
     def inspect(key):
         if key == "edits":
-            return manage_git(compare=True)
-        if key == "models":
-            return save_model()
+            return manage_git()
         selected = tables[key].selection()
         if selected:
             request("read", args={"id": selected[0]})
@@ -1732,19 +1773,6 @@ def launch():
         else:
             dialogs.reassign(window, state, request, item)
 
-    def configure_models(mode, start=False):
-        if busy or not state:
-            return
-        if start and not codex_profile.enabled(maintenance.BASE):
-            notice.set(tr(codex_profile.SIGN_IN))
-            return
-        blender_panel.dialog(window, state, request, mode, start=start)
-
-    def save_model(discard=False, *, repository=False):
-        if state and not busy:
-            blender_panel.save(window, state, tables["models"].selection(), request,
-                               discard=discard, repository=repository)
-
     def send_prompt(draft):
         if busy:
             notice.set(tr("Подождите…"))
@@ -1764,61 +1792,44 @@ def launch():
 
     tabs = ttk.Notebook(shell.panes["chat"])
     tabs.pack(fill="both", expand=True)
-    chat = ui_chat.Chat(tabs, send_prompt, lambda key: request("read", args={"id": key}), reply_to, change_access)
+    chat = ui_chat.Chat(tabs, send_prompt, lambda key: request("read", args={"id": key}),
+                        reply_to, change_access, show_result)
     shell.chat = chat
     group_chat = ttk.Frame(tabs, padding=8)
     tabs.add(chat.frame, text=tr("Промпты и ответы"))
     tabs.add(group_chat, text=tr("Общий чат"))
     tables = {}
-    for key in ("chat", "board", "history", "edits", "models", "files"):
+    for key in ("chat", "board", "history", "edits", "files"):
         page = group_chat if key == "chat" else shell.panes[key]
         controls = flow(page)
         toolbars.append(controls)
-        if key != "models":
-            button(
-                controls,
-                tr("Сравнить") if key == "edits" else tr("Прочитать"),
-                lambda k=key: inspect(k),
-            )
+        if key != "edits":
+            button(controls, tr("Прочитать"), lambda k=key: inspect(k))
         if key == "edits":
-            actions = flow(page)
-            toolbars.append(actions)
-            owner_actions.append(button(controls, tr("Эталон…"), reference))
+            open_git = button(controls, tr("Открыть результат"), manage_git, primary=True)
+            compare_git = button(controls, tr("Сравнить"), lambda: manage_git(compare=True))
+            setup_git = button(controls, tr("Настроить Git…"), reference)
             queue_edit = button(controls, tr("Поручить правку"), lambda: compose("edit"))
-            owner_actions.extend(
-                [
-                    button(controls, tr("Освободить"), release),
-                    button(controls, tr("Собрать правки…"), assemble),
-                    button(actions, tr("Новая задача Git…"), new_git_task),
-                    button(actions, tr("Действия с задачей…"), manage_git),
-                ]
-            )
+            git_start = button(controls, tr("Новая задача Git…"), new_git_task)
+            free_git = button(controls, tr("Освободить"), release)
+            combine_git = button(controls, tr("Собрать правки…"), assemble)
+            owner_actions.extend((setup_git, git_start, free_git, combine_git, compare_git))
             git_summary = tk.StringVar(window)
-            ttk.Label(page, textvariable=git_summary, wraplength=560).pack(anchor="w", pady=(0, 6))
+            git_hint = ttk.Label(page, textvariable=git_summary, style="Highlight.TLabel", wraplength=520)
+            git_hint.pack(fill="x", pady=(0, 8))
+            git_hint.bind("<Configure>", lambda e: git_hint.configure(wraplength=max(200, e.width - 30)))
         elif key == "chat":
             button(controls, tr("Написать всем"), lambda: compose("send"))
             button(controls, tr("Личное сообщение"), lambda: compose("direct"))
         elif key == "files":
             button(controls, tr("Права на файлы"), lambda: edit_permissions(files=True))
             button(controls, tr("Отправить вложение"), lambda: compose("direct"))
-            button(controls, tr("Модели Blender"), lambda: shell.select("models"))
-            ttk.Label(page, text=tr("Текстовые вложения · до 64 КиБ. Правки кода находятся в Git."),
+            button(controls, tr("Результаты Git"), lambda: shell.select("edits"))
+            ttk.Label(page, text=tr("Текстовые вложения · до 64 КиБ. Файлы ответов и правки доступны в Git."),
                       wraplength=540, style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
-        elif key == "models":
-            model_lead = button(controls, tr("Права главы…"), lambda: configure_models("assign"))
-            model_assign = button(controls, tr("Поручить модель…"), lambda: compose("blender"))
-            model_artist = button(controls, tr("Права исполнителя…"), lambda: configure_models("build"))
-            model_start = button(controls, tr("Только Blender…"), lambda: configure_models("build", True))
-            actions = flow(page)
-            toolbars.append(actions)
-            model_save = button(actions, tr("Сохранить файлы…"), save_model)
-            model_repo = button(actions, tr("Копия Git…"), lambda: save_model(repository=True))
-            model_discard = button(actions, tr("Удалить из очереди…"), lambda: save_model(True))
-            ttk.Label(page, wraplength=560, text=tr(
-                "Входящие модели · до 8 МиБ каждая. Открывайте только доверенные файлы с отключённым автозапуском."
-            )).pack(anchor="w", pady=(0, 6))
         elif key == "board":
             button(controls, tr("Поручить"), lambda: compose("delegate"))
+            button(controls, tr("Результат"), show_result)
             button(controls, tr("Ответить"), lambda: compose("answer"))
             owner_actions.append(button(controls, tr("Переназначить…"), reassign))
             owner_actions.append(button(controls, tr("Отменить задание…"), lambda: reassign(cancel=True)))
@@ -1855,8 +1866,6 @@ def launch():
         )
         if key == "files":
             columns = (tr("Участник"), tr("Файл"), tr("Состояние"), tr("Текст"))
-        if key == "models":
-            columns = (tr("Исполнитель"), tr("Файлы"), tr("Пакет Git"), tr("Коммит"), tr("Текст"))
         table = ttk.Treeview(
             page,
             columns=columns,
@@ -1864,8 +1873,18 @@ def launch():
             selectmode="extended" if key == "edits" else "browse",
         )
         for col in columns:
-            table.heading(col, text=col)
-            table.column(col, width=360 if col == tr("Текст") or key == "edits" and col == tr("Файлы") else 120)
+            table.heading(col, text=col, anchor="w" if key == "edits" else "center")
+            table.column(col, width=360 if col == tr("Текст") else 120)
+        if key == "edits":
+            from tkinter import font
+
+            normal = font.nametofont("TkDefaultFont", root=window)
+            heading = font.nametofont("TkHeadingFont", root=window)
+            for col, example in zip(columns, ("", tr("На проверке"), "", "", "8" * 12), strict=True):
+                width = max(heading.measure(col) + 32, normal.measure(example) + 18)
+                flexible = col == columns[0]
+                table.column(col, width=360 if flexible else width, minwidth=150 if flexible else width,
+                             stretch=flexible)
         horizontal = ttk.Scrollbar(page, orient="horizontal", command=table.xview)
         horizontal.pack(side="bottom", fill="x")
         table.configure(xscrollcommand=horizontal.set, height=3)
@@ -1874,6 +1893,9 @@ def launch():
         table.configure(yscrollcommand=scroll.set)
         table.pack(fill="both", expand=True)
         tables[key] = table
+        if key == "edits":
+            table.bind("<<TreeviewSelect>>", update_results)
+            table.bind("<Return>", lambda _: manage_git())
         table.bind("<Double-1>", lambda _, k=key: inspect(k))
 
     def refresh():

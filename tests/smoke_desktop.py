@@ -309,9 +309,11 @@ def exercise_contact(window, invoke):
 
 
 def exercise_models(window, invoke):
-    from codex_pair import blender_panel, blender_process, controls
+    from codex_pair import blender_panel, blender_process, contact_access
 
     state = sample()
+    shell = window.navigation.shell
+    assert "models" not in shell.navbuttons and "edits" in shell.navbuttons
     state.update(project=str(root), provider="codex", heads=["alpha"], paused=False,
                  connection={"id": "test"}, policy_state={"epoch": 3})
     state["policy"]["directions"] = {}
@@ -326,25 +328,60 @@ def exercise_models(window, invoke):
         assert popup.winfo_reqwidth() <= 800 and popup.winfo_reqheight() <= 750
         return popup
 
-    blender_panel.dialog(window, state, request, "assign")
+    contact_access.quick(window, state, "beta", request)
+    assert calls.pop()[0] == "preview_contact"
+    invoke(current(), "Принимать модели…")
     popup = current()
+    peer, = [w for w in widgets(popup) if w.winfo_class() == "TCombobox"]
+    assert tuple(peer.cget("values")) == ("beta",)
     invoke(popup, "Проверить изменения…")
     op, fields = calls.pop()
     assert op == "preview_contact" and fields["blender"] == "assign" and not fields["daily"]
     assert fields["directions"] == ["out.task", "in.answer", "in.file"]
     popup.destroy()
     state["policy"].update(directions={"beta": fields["directions"]}, accept_from=["beta"])
-    controls.compose(window, state, request, "blender")
+    chat = shell.chat
+    chat.update(state)
+    chat.target.current(0)
+    chat.pick(None)
+    chat.kind.current(2)
+    chat.pick_mode(None)
+    assert chat.mode == "blender" and chat.areas == ["art"]
+    chat.body.insert("1.0", "Lantern")
+    chat.edit()
+    with patch.object(chat, "send") as send:
+        chat.submit.invoke()
+    draft, = send.call_args.args
+    assert draft.fields(state)["args"] == dict(to="beta", area="art", text="Lantern")
+    chat.sent(draft)
+    key, answer = "9" * 32, "8" * 32
+    receipt = dict(id=answer, parent=key, peer="beta", text="Lantern", size=555,
+                   kind="model", filename=".blend + .glb", commit="a" * 40)
+    row = dict(id=key, incoming=receipt)
+    state.update(conversations=[dict(id=answer, parent=key, peer="beta", side="in", status="received",
+                                     kind="answer", text="Model", more=False, blender=True, attachment=False)],
+                 edits=[row], models=[receipt], git=dict(mode="commit", branch="main"))
+    chat.update(state)
+    assert chat.log.tag_ranges("result:" + key)
+    desktop.git_dialogs.incoming(window, state, request, row, owner=True)
     popup = current()
-    assert len([w for w in widgets(popup) if w.winfo_class() == "TCombobox"]) == 2
-    next(w for w in widgets(popup) if w.winfo_class() == "Text").insert("1.0", "Lantern")
-    invoke(popup, "Проверить отправку…")
+    stem, = [w for w in widgets(popup) if w.winfo_class() == "TEntry"]
+    stem.delete(0, "end")
+    stem.insert(0, "Art/Lantern")
+    invoke(popup, "Проверить ветку…")
     op, fields = calls.pop()
-    assert op == "preview_dispatch" and fields["action"] == "blender"
-    assert fields["args"] == dict(to="beta", area="art", text="Lantern")
+    assert op == "preview_git" and fields["action"] == "result"
+    assert fields["args"] == dict(id=key, stem="Art/Lantern")
+    desktop.git_dialogs.incoming(window, state, request, row, owner=False)
+    popup = current()
+    assert not any(w.winfo_class() == "TEntry" for w in widgets(popup))
+    popup.destroy()
+    chat.update(shell.state)
     state["public_id"] = "beta"
     state["policy"].update(directions={}, accept_from=[])
-    blender_panel.dialog(window, state, request, "build")
+    contact_access.quick(window, state, "alpha", request)
+    assert calls.pop()[0] == "preview_contact"
+    invoke(current(), "Создавать модели…")
     popup = current()
     invoke(popup, "Проверить изменения…")
     op, fields = calls.pop()
@@ -436,6 +473,13 @@ def exercise_git(window, invoke):
     task = dict(id="1"*32, directory=None, files=files, live=True, agent="beta", state="review",
                 received=True, sent=True, delivery="iroh", scope="snapshot", requested=False,
                 undone=False, branch="teamwork/test", source="main", base="b"*40)
+    artifact = dict(task, files=["Art/Lamp.glb", "Art/Lamp.blend"], scope="result", artifact="model")
+    desktop.git_dialogs.manage(window, state, request, artifact)
+    dialog = ui_pages.current(window)
+    assert not any(w.winfo_class() == "TButton" and w.cget("text") == "Тесты…" for w in widgets(dialog))
+    invoke(dialog, "Слияние…")
+    op, fields = captured.pop()
+    assert op == "preview_git" and fields["action"] == "merge"
     desktop.git_dialogs.manage(window, state, request, task)
     invoke(ui_pages.current(window), "Тесты…")
     dialog = ui_pages.current(window)
@@ -724,7 +768,7 @@ def exercise(window):
             for action, title in (
                 ("Группы…", "Группы заданий"),
                 ("Права", "Права проекта"),
-                ("Эталон…", "Эталон Git"),
+                ("Настроить Git…", "Эталон Git"),
                 ("Запросы MCP", "Запросы MCP"),
                 ("Поручить", "Поручить задание"),
                 ("Написать всем", "Общий чат"),

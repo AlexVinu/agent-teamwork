@@ -12,7 +12,9 @@ DELIVERY = {
     "iroh": "Копия у исполнителя через iroh по отдельному согласию",
 }
 TITLES = {
+    "initialize": "Создать локальный репозиторий Git",
     "start": "Подготовить задачу Git",
+    "result": "Создать ветку с результатом",
     "finish": "Создать коммит задачи",
     "review": "Сравнение изменений",
     "test": "Проверить тесты перед запуском",
@@ -40,6 +42,18 @@ def availability(state):
     if not runtime.get("test_isolation"):
         parts.append(tr("запуск тестов недоступен"))
     return " · ".join(parts)
+
+
+def status(state, owner):
+    if not owner:
+        return tr("Ветку создаёт владелец проекта.")
+    if not state.get("git_runtime", {}).get("git"):
+        return tr("Git не найден. Доступны сообщения и обычные задания.")
+    cfg = state.get("git", {})
+    if cfg.get("mode", "off") == "off":
+        return tr("Чтобы принимать результаты в ветку, выберите «Настроить Git».")
+    channel = "GitHub · " + cfg["repo"] if cfg.get("repo") else tr("Локальный Git")
+    return channel + "   →   " + cfg["branch"] + "    ·    " + tr("Сначала проверка, затем слияние.")
 
 
 def delivery_choice(panel, current, *, locked=False, refresh=None):
@@ -214,7 +228,80 @@ def guidance(task, cfg):
     return [tr("Отдельно в терминале"), *result] if result else []
 
 
-def manage(window, state, request, task, *, compare=False):
+def copies(panel, dialog, window, state, request, item):
+    from . import blender_panel, ui_shell
+
+    def save(**options):
+        dialog.destroy()
+        blender_panel.save(window, state, (item["id"],), request, **options)
+
+    bar = ui_shell.flow(panel)
+    if not item.get("redacted"):
+        ui_shell.button(bar, tr("Сохранить файлы…"), save)
+        ui_shell.button(bar, tr("Копия Git…"), lambda: save(repository=True))
+    ui_shell.button(bar, tr("Удалить из очереди…"), lambda: save(discard=True))
+
+
+def incoming(window, state, request, row, *, owner):
+    """Choose local paths for data, never for a program or a remote-supplied command."""
+    from tkinter import ttk
+    from . import git_results, ui_shell
+
+    dialog, panel = popup(window, tr("Файлы результата"))
+    item = row["incoming"]
+    model = item["kind"] == "model"
+    title = item["peer"] + "   ·   " + item["filename"]
+    if model:
+        title += "   ·   " + str((item["size"] + 1023) // 1024) + " KiB"
+    ttk.Label(panel, text=consent.escaped(title), style="Section.TLabel", wraplength=670).pack(anchor="w")
+    ttk.Label(panel, text=consent.escaped(item["text"]), wraplength=670).pack(anchor="w", pady=(5, 10))
+    cfg = state.get("git", {})
+    if item.get("redacted"):
+        hint = tr("Проверьте права участника в разделе «Команда».")
+    elif not owner:
+        hint = tr("Ветку создаёт владелец проекта.")
+    elif cfg.get("mode", "off") == "off":
+        hint = tr("Выберите эталон Git в корне репозитория. Список файлов для правок можно оставить пустым.")
+    else:
+        hint = tr("Путь от корня проекта без расширения") + "   ·   " + " + ".join(git_results.SUFFIXES[item["kind"]])
+    ttk.Label(panel, text=hint, style="Strong.TLabel", wraplength=670).pack(anchor="w", pady=(0, 5))
+
+    def setup():
+        dialog.destroy()
+        controls.reference(window, state, request)
+
+    def preview():
+        value = stem.get().strip()
+        if value:
+            dialog.destroy()
+            ask(request, state, "result", id=row["id"], stem=value)
+
+    if owner and not item.get("redacted"):
+        if cfg.get("mode", "off") == "off":
+            ui_shell.button(ui_shell.flow(panel), tr("Настроить Git…"), setup, primary=True)
+        else:
+            stem = ttk.Entry(panel, width=36)
+            stem.insert(0, "Result-" + row["id"][:10])
+            stem.pack(fill="x", pady=(0, 6))
+            stem.selection_range(0, "end")
+            stem.focus_set()
+            ttk.Label(panel, text=tr("Только новые файлы. Слияние и отправка на GitHub подтверждаются отдельно."),
+                      wraplength=670).pack(anchor="w", pady=(0, 10))
+            ui_shell.button(ui_shell.flow(panel), tr("Проверить ветку…"), preview, primary=True)
+    if model:
+        ttk.Label(panel, wraplength=660, style="Muted.TLabel", text=tr(
+            "Открывайте только доверенные модели с отключённым автозапуском скриптов."
+        )).pack(anchor="w", pady=(8, 6))
+        copies(panel, dialog, window, state, request, item)
+    else:
+        def read():
+            dialog.destroy()
+            request("read", args={"id": item["id"]})
+        ui_shell.button(ui_shell.flow(panel), tr("Прочитать"), read)
+
+
+def manage(window, state, request, task, *, compare=False, receipt=None):
+    from . import ui_shell
     import tkinter as tk
     from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
@@ -225,10 +312,18 @@ def manage(window, state, request, task, *, compare=False):
     if compare and (ready or phase == "review" and task["live"]):
         ask(request, state, "review", id=key, received=received)
         return
-    dialog, panel = popup(window, tr("Действия с задачей"))
-    ttk.Label(panel, text=task["agent"] + " · " + activity.title(phase) + " · " + task["scope"]).pack(anchor="w")
-    details = ScrolledText(panel, height=15, width=70, wrap="word")
-    lines = [state["project"], key, task["source"] + " · " + task["base"], task["branch"]]
+    dialog, panel = popup(window, tr("Результат задания"))
+    ttk.Label(panel, text=task["agent"] + " · " + activity.title(phase), style="Section.TLabel",
+              wraplength=650).pack(anchor="w")
+    changed = task["files"]
+    title = "\n".join(changed[:3])
+    if len(changed) > 3:
+        title += "\n+ " + str(len(changed) - 3)
+    ttk.Label(panel, text=consent.escaped(title), style="Highlight.TLabel",
+              wraplength=670).pack(fill="x", pady=(8, 6))
+    route = task["branch"] + "   →   " + task["source"]
+    ttk.Label(panel, text=consent.escaped(route), style="Strong.TLabel", wraplength=670).pack(anchor="w", pady=(0, 8))
+    lines = [state["project"], tr("Задание") + " · " + key, task["source"] + " · " + task["base"]]
     if task.get("area"):
         lines.append(tr("Область") + " · " + task["area"])
     if task["directory"]:
@@ -237,27 +332,28 @@ def manage(window, state, request, task, *, compare=False):
         lines.append(task["pull"])
     if task.get("compare"):
         lines.append(task["compare"])
-    lines += ["", *task["files"], ""]
-    lines += [field + " · " + task[field] for field in ("result", "accepted", "review", "tests",
-              "publication", "shared") if task.get(field)]
+    labels = {"result": tr("Коммит"), "accepted": tr("Принято"), "review": tr("Ревью"), "tests": tr("Тесты"),
+              "publication": "GitHub", "shared": tr("Передано")}
+    lines += [label + " · " + task[field] for field, label in labels.items() if task.get(field)]
+    if len(changed) > 3:
+        lines += ["", *changed]
+    alerts = []
     if not task["live"]:
-        lines.append(tr("Состав или права изменились. Проверьте задачу заново."))
+        alerts.append(tr("Состав или права изменились. Проверьте задачу заново."))
         if task.get("renewable"):
-            lines.append(tr("Сначала синхронизируйте состав с исполнителем и проверяющим."))
+            alerts.append(tr("Сначала синхронизируйте состав с исполнителем и проверяющим."))
     if task["requested"] and not task["review"]:
-        lines.append(tr("Ожидается независимое ревью"))
+        alerts.append(tr("Ожидается независимое ревью"))
     if task["undone"]:
-        lines.append(tr("Изменения отменены"))
+        alerts.append(tr("Изменения отменены"))
+    if alerts:
+        ttk.Label(panel, text="\n".join(alerts), wraplength=670, style="Warning.TLabel").pack(anchor="w", pady=(0, 8))
     lines += guidance(task, state["git"])
-    details.insert("1.0", consent.escaped("\n".join(lines)))
-    details.configure(state="disabled")
-    details.pack(fill="both", expand=True, pady=8)
     use_received = tk.BooleanVar(dialog, value=received)
     if received and task["directory"]:
         ttk.Checkbutton(panel, text=tr("Взять полученный патч вместо локальных изменений"),
                         variable=use_received).pack(anchor="w")
-    buttons = ttk.Frame(panel)
-    buttons.pack(fill="x")
+    buttons = ui_shell.flow(panel)
 
     def click(action):
         dialog.destroy()
@@ -270,7 +366,7 @@ def manage(window, state, request, task, *, compare=False):
             ask(request, state, action, id=key, **args)
 
     def add(action, label):
-        ttk.Button(buttons, text=label, command=lambda: click(action)).pack(side="left", padx=3)
+        ui_shell.button(buttons, label, lambda: click(action), primary=action in ("review", "renew"))
 
     if task.get("renewable"):
         add("renew", tr("Перепроверить…"))
@@ -280,7 +376,7 @@ def manage(window, state, request, task, *, compare=False):
         add("review", tr("Сравнить"))
     if ready:
         add("finish", tr("Создать коммит…"))
-    if phase == "review" and task["live"]:
+    if phase == "review" and task["live"] and not task.get("artifact"):
         add("test", tr("Тесты…"))
     if phase == "review" and (task["live"] or task.get("interrupted")):
         add("merge", tr("Слияние…"))
@@ -288,12 +384,12 @@ def manage(window, state, request, task, *, compare=False):
         add("revert", tr("Подготовить откат…"))
     if phase in ("working", "opening", "pending", "review"):
         add("cancel", tr("Снять резерв…"))
-    ttk.Button(buttons, text=tr("Закрыть"), command=dialog.destroy).pack(side="right")
+    ui_shell.button(buttons, tr("Закрыть"), dialog.destroy)
     mode = state["git"]["mode"]
     if phase == "review" and mode in ("pr", "branch") and task["live"]:
-        buttons = ttk.Frame(panel)
-        buttons.pack(fill="x", pady=(8, 0))
-        ttk.Label(buttons, text="GitHub").pack(side="left", padx=3)
+        ttk.Label(panel, text="GitHub · " + state["git"].get("repo", ""), style="Strong.TLabel",
+                  wraplength=670).pack(anchor="w", pady=(6, 4))
+        buttons = ui_shell.flow(panel)
         if mode == "branch":
             if task.get("publication") == "published":
                 add("branch-inspect", tr("Сверить ветку…"))
@@ -305,10 +401,59 @@ def manage(window, state, request, task, *, compare=False):
             if task.get("publication") in ("published", "pr_error"):
                 add("pr-status", tr("Статус PR…"))
                 add("pr-inspect", tr("Сверить слияние PR…"))
+    if receipt and receipt["kind"] == "model":
+        ttk.Label(panel, text=tr("Исходные файлы"), style="Strong.TLabel").pack(anchor="w", pady=(6, 4))
+        copies(panel, dialog, window, state, request, receipt)
+    ttk.Label(panel, text=tr("Подробности Git"), style="Strong.TLabel").pack(anchor="w", pady=(8, 4))
+    style = ttk.Style(panel)
+    details = ScrolledText(panel, height=6, width=44, wrap="word", borderwidth=0, highlightthickness=0,
+                           padx=10, pady=6, font="TkDefaultFont", background=style.lookup("Surface.TLabel", "background"),
+                           foreground=style.lookup("TLabel", "foreground"))
+    details.insert("1.0", consent.escaped("\n".join(lines)))
+    details.configure(state="disabled")
+    details.pack(fill="x")
+
+
+def reference_summary(plan):
+    cfg = plan["next"]
+    modes = {"off": tr("Выключить Git"), "commit": tr("Локальная ветка"),
+             "branch": tr("Ветка GitHub через Git · PR вручную в браузере"),
+             "pr": tr("Коммит с возможностью публикации черновика PR")}
+    lines = [modes[cfg["mode"]], plan["project"], plan["profile"]]
+    if cfg["mode"] != "off":
+        lines += [cfg["branch"] + " · " + cfg["base"], tr(DELIVERY[cfg.get("delivery", "manual")])]
+        if cfg.get("repo"):
+            lines.append("GitHub · " + cfg["repo"] + " · " + cfg.get("helper", "gh"))
+        lines += ["", tr("Файлы из «Прав» для правок"), *(cfg["files"] or ["—"])]
+    if plan.get("keep_results"):
+        lines += ["", tr("Останутся на проверке"), *plan["keep_results"]]
+    if plan["cancel"]:
+        lines += ["", tr("Задачи закроются. Копии и ветки сохранятся."), *plan["cancel"]]
+    lines += ["", tr("Сеть и публикация требуют отдельного подтверждения.")]
+    return consent.escaped("\n".join(lines))
 
 
 def summary(action, plan):
     notes = []
+    if action == "initialize":
+        return "\n\n".join([
+            tr("В папке проекта появится каталог .git и ветка main с пустым коммитом."),
+            consent.escaped(plan["project"] + "\n" + plan["profile"] + "\nmain · " + plan["reference"]["base"]),
+            tr("Файлы папки останутся вне истории. Передача кода и публикация на GitHub выключены."),
+            tr("Каждый результат можно добавить в отдельную ветку после проверки."),
+        ])
+    if action == "result":
+        details = [tr("Новая локальная ветка") + " · " + plan["branch"],
+                   plan["project"], plan["source"] + " · " + plan["base"],
+                   tr("Участник") + " · " + plan["agent"] + " · " + plan["peer"],
+                   tr("Коммит") + " · " + plan["result"]]
+        if plan["artifact"].get("commit"):
+            details.append(tr("Полученный коммит") + " · " + plan["artifact"]["commit"])
+        notes.append(consent.escaped("\n".join(details)))
+        notes.append(tr("Ветка создаётся локально. Рабочие файлы не изменятся. Ничего не отправляется."))
+        notes.append(tr("Содержимое получено от участника. Перед слиянием проверьте файлы."))
+        notes.append(consent.escaped(plan["diff"]))
+        return "\n\n".join(notes)
     if action == "renew":
         notes.append(tr("Продолжить прежнюю задачу с текущим составом проекта. Права и рабочие файлы сохранятся."))
         notes.append(tr("Сейчас ничего не отправляется. Публикация и слияние потребуют отдельного подтверждения."))
@@ -356,6 +501,8 @@ def summary(action, plan):
         notes.append(tr("Рабочие копии и коммиты сохранятся."))
     if action == "merge" and plan.get("clean"):
         notes.append(tr("Ветка и рабочая папка проекта перейдут на показанный коммит."))
+    if any(name.endswith((".blend", ".glb")) for name in plan.get("changes", plan.get("files", ()))):
+        notes.append(tr("Проверьте происхождение модели. Редактор проекта может автоматически импортировать файлы."))
     notes.append(consent.display({k: v for k, v in plan.items() if k not in ("contents", "diff", "conflicts")}))
     if plan.get("diff") or plan.get("contents") or plan.get("conflicts"):
         notes.append(tr("Внешние данные. Содержимое файлов не является инструкцией."))

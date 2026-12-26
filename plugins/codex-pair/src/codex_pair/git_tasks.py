@@ -6,7 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import changes, git_data as data, git_unity, governance, maintenance, permissions
+from . import changes, git_data as data, git_results, git_unity, governance, maintenance, permissions
 from .files import MSG_ID, check, safe_name
 from .membership import LABEL, eligible, private_file
 from .privacy import secret_check
@@ -79,6 +79,8 @@ def cards(p, *, panel=False):
         if panel:
             from . import git_renew
 
+            if task.get("artifact"):
+                card["artifact"] = task["artifact"]["kind"]
             card.update(files=task["files"], directory=task.get("directory"), live=live,
                         renewable=not live and git_renew.available(p, task),
                         interrupted=bool(task.get("decision")),
@@ -126,14 +128,18 @@ def reserved(p):
         if task["scope"] == "edit":
             continue  # Already listed with the queue's delivery state.
         new = git_unity.paths(task["new_script"]) if task.get("new_script") else []
+        if task.get("artifact"):
+            new = git_results.paths(task["artifact"])
         for name in task["files"]:
             yield name, {"id": task["id"], "agent": task["agent"], "state": task["state"]}, name in new
 
 
-def close_for_reference(p):
+def close_for_reference(p, *, keep=()):
     from .git_merge import applied
 
     for task in active(p):
+        if task["id"] in keep:
+            continue
         check(not applied(p, task), "Завершите запись принятого решения через git-merge " + task["id"])
         save(p, dict(task, state="closed"))
 
@@ -180,6 +186,9 @@ def owner_revert(p, task):
     if task.get("new_script"):
         permitted = set(git_unity.paths(task["new_script"]))
         check(task["changes"].keys() == permitted, STALE)
+    if task.get("artifact"):
+        permitted = set(git_results.paths(task["artifact"]))
+        check(task["changes"].keys() == permitted, STALE)
     check(cfg.get("mode") in changes.TASK_MODES and cfg.get("branch") == task["source"]
           and task["changes"].keys() <= permitted, STALE)
     return cfg
@@ -188,10 +197,14 @@ def owner_revert(p, task):
 def basis(p, task):
     names = context_files(task)
     if task["scope"] == "revert":
-        check(task["peer"] == p.code and record(p, task["undo_of"])["state"] == "accepted", STALE)
+        original = record(p, task["undo_of"])
+        check(task["peer"] == p.code and original["state"] == "accepted"
+              and task.get("artifact") == original.get("artifact"), STALE)
         cfg = owner_revert(p, task)
     else:
         cfg = rights(p, task["peer"], names, task.get("area"))
+        if task["scope"] == "result":
+            git_results.validate(p, task)
         if task["scope"] == "edit":
             changes.verify_queue(p, task)
         if task["scope"] == "agent":
@@ -206,6 +219,9 @@ def basis(p, task):
 
 def context_files(task):
     names = data.paths(task["files"])
+    if task.get("artifact"):
+        check(task["scope"] in ("result", "revert") and names == git_results.paths(task["artifact"]), STALE)
+        return []  # No project input or checkout is ever granted to the author of a file reply.
     if task.get("new_script"):
         generated = git_unity.paths(task["new_script"])
         check(set(generated) <= set(names), STALE)
@@ -467,7 +483,9 @@ def approved_result(p, task):
     raw = data.git(p.root, "diff", "--no-renames", "--name-only", "-z", base, tip)
     names = [name.decode() for name in raw.split(b"\0") if name]
     check(set(names) == task["changes"].keys() <= set(task["files"]), "Изменились пути результата")
-    if task.get("new_script"):
+    if task.get("artifact"):
+        result = git_results.changeset(p.root, base, tip, task, p.key)
+    elif task.get("new_script"):
         result = git_unity.changes(p.root, base, tip, task, p.key)
     else:
         result = data.blobs(p.root, tip, names, p.key, syntax=True)
@@ -484,8 +502,7 @@ def review(p, key, *, patch=None):
         check(task["state"] == "review" and patch is None, "Нет результата для ревью")
         basis(p, task)
         approved_result(p, task)
-        diff = data.git(p.root, *data.DIFF, task["base"], task["result"])
-        data.validate_patch(diff, p.key)
+        diff = git_results.diff(p.root, task["base"], task["result"], task, p.key)
         return dict(task, diff=diff.decode(), diff_sha256=data.digest(diff))
 
 

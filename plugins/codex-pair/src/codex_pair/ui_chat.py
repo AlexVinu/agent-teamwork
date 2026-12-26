@@ -70,11 +70,12 @@ class Draft:
 
 
 class Chat:
-    def __init__(self, parent, send, read, reply, access):
+    def __init__(self, parent, send, read, reply, access, result=None):
         import tkinter as tk
         from tkinter import ttk
 
         self.send, self.read, self.reply = send, read, reply
+        self.result = result
         self.state = self.peer = self.context = None
         self.mode = "delegate"
         self.keys = []
@@ -222,7 +223,8 @@ class Chat:
 
     def transcript(self):
         rows = [r for r in (self.state or {}).get("conversations", ()) if r["peer"] == self.peer]
-        identity = (self.context, self.peer, self.target.get(), rows, tr("Ответить"),
+        results = {r["id"] for r in (self.state or {}).get("edits", ())}
+        identity = (self.context, self.peer, self.target.get(), rows, results, tr("Ответить"),
                     bool(self.peer and permissions.available(self.state, self.peer, "out", "answer")))
         if self.cache == identity:
             return
@@ -232,7 +234,7 @@ class Chat:
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         for tag in self.log.tag_names():
-            if tag.startswith(("read:", "reply:")):
+            if tag.startswith(("read:", "reply:", "result:")):
                 self.log.tag_delete(tag)
         if not rows:
             self.log.insert("end", tr("Здесь появятся задания, личные сообщения и ответы.") if self.peer
@@ -250,6 +252,8 @@ class Chat:
                 self.log.insert("end", "↳ " + excerpt + "   ", "info")
             if item["more"] or item["attachment"]:
                 self.log.insert("end", tr("Прочитать") + "   ", ("link", "read:" + item["id"]))
+            if self.result and item["side"] == "in" and item["parent"] in results:
+                self.log.insert("end", tr("Открыть в Git") + "   ", ("link", "result:" + item["parent"]))
             if self.can_reply(item):
                 self.log.insert("end", tr("Ответить"), ("link", "reply:" + item["id"]))
             self.log.insert("end", "\n" + consent.escaped(item["text"]) + ("…" if item["more"] else "") + "\n", "body")
@@ -265,6 +269,8 @@ class Chat:
             action, _, key = tag.partition(":")
             if action == "read":
                 self.read(key)
+            elif action == "result" and self.result:
+                self.result(key)
             elif action == "reply":
                 row = next((r for r in self.state["conversations"] if r["id"] == key and r["peer"] == self.peer), None)
                 if row and self.can_reply(row):

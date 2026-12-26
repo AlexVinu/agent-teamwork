@@ -86,7 +86,7 @@ def create(task, files):
     return Bundle(task, tip, len(blend), len(glb), raw)
 
 
-def inspect(root, task, info, raw):
+def unpack(root, task, info, raw):
     """Only four objects, two regular paths and a task-specific root commit with a fixed author."""
     message = subject(task)
     header = envelope(info)
@@ -110,8 +110,12 @@ def inspect(root, task, info, raw):
         check(path == name.encode() and mode == b"100644" and kind == b"blob"
               and oid + b" blob " + str(length).encode() in objects, INVALID)
         files.append(data.git(root, "cat-file", "blob", data.oid(oid), limit=length))
-    validate_files(*files)
-    return Bundle(task, tip, info["blend"], info["glb"], raw)
+    return validate_files(*files)
+
+
+def inspect(root, task, info, raw):
+    unpack(root, task, info, raw)
+    return Bundle(task, info["commit"], info["blend"], info["glb"], raw)
 
 
 def verify(task, info, raw):

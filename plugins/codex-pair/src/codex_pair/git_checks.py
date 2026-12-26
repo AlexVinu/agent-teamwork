@@ -24,6 +24,7 @@ def approved(task, view):
 def prepare(p, key, tests, files):
     tasks.owner(p)
     task = tasks.record(p, key)
+    check(not task.get("artifact"), "Запуск тестов доступен для задач с кодом")
     check(not git_merge.applied(p, task), "Завершите запись принятого решения через git-merge")
     tests = data.paths(tests)
     check(all(name.endswith(".py") for name in tests), "Выберите тесты unittest в файлах .py")

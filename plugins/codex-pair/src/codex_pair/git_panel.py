@@ -4,7 +4,9 @@ from . import git_checks, git_exchange, git_hub, git_merge, git_pull, git_renew,
 from .files import check
 
 FIELDS = {
+    "initialize": set(),
     "start": {"to", "files", "text", "destination", "full_history", "parallel", "delivery"},
+    "result": {"id", "stem"},
     "review": {"id", "received"},
     "finish": {"id", "received"},
     "test": {"id", "tests", "files"},
@@ -56,7 +58,13 @@ def perform(p, action, args, *, confirmed=None):
     route = action.split("-")[0]
     if route in ("pr", "branch"):
         check(p.get("git", {}).get("mode") == route, git_hub.STALE)
-    if action in ("pr-publish", "branch-publish"):
+    if action == "initialize":
+        from . import changes
+
+        result = changes.initialize(p, confirmed=plan)
+        if plan is not None:
+            return result
+    elif action in ("pr-publish", "branch-publish"):
         result = git_hub.publication(p, args["id"], confirmed=plan)
         if plan is not None:
             if route == "branch":
@@ -79,6 +87,10 @@ def perform(p, action, args, *, confirmed=None):
     elif action == "start":
         check(args["destination"] is None or isinstance(args["destination"], str), INVALID)
         result = tasks.start(p, **args, confirmed=plan)
+    elif action == "result":
+        from . import git_results
+
+        result = git_results.propose(p, args["id"], args["stem"], confirmed=plan)
     elif action in ("finish", "review"):
         key = args["id"]
         check(type(args["received"]) is bool, INVALID)

@@ -9,7 +9,7 @@ from .language import tr
 
 SECTIONS = (
     ("team", "Команда"), ("board", "Задания"), ("chat", "Чат"), ("files", "Файлы"),
-    ("edits", "Git"), ("models", "Blender"), ("history", "История"), ("settings", "Настройки"),
+    ("edits", "Git"), ("history", "История"), ("settings", "Настройки"),
 )
 
 # Simple line drawings at native size. Labels remain available with older Tk versions.
@@ -21,7 +21,6 @@ ICONS = {
     "chat": "M2 3h16v11h-9l-5 3v-3h-2z M6 7h8 M6 10h5",
     "files": "M2 16V4h6l2 2h8v10z M2 9h16",
     "edits": "M5 7v6 M5 13q10 0 10 -6 M3 5a2 2 0 1 1 4 0a2 2 0 1 1 -4 0 M3 15a2 2 0 1 1 4 0a2 2 0 1 1 -4 0 M13 5a2 2 0 1 1 4 0a2 2 0 1 1 -4 0",
-    "models": "M2.5 6L10 2l7.5 4v8L10 18l-7.5 -4z M3 6l7 4l7 -4 M10 10v8",
     "history": "M2 8a8 8 0 1 1 1 6 M2 3v5h5 M10 5v5l3 2",
     "settings": "M3 6h3 M10 6h7 M3 14h7 M14 14h3 M6 4h4v4h-4z M10 12h4v4h-4z",
 }
@@ -330,7 +329,7 @@ class Shell:
             btn = self.navbuttons[key]
             btn.configure(style="Current.TButton" if active else "Nav.TButton")
             if active:
-                self.section.configure(text=tr(label))
+                self.section.configure(text=tr("Результаты Git") if key == "edits" else tr(label))
 
     def select(self, key):
         self.panes[self.selected].pack_forget()

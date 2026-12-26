@@ -1,9 +1,11 @@
 """Owner-only, single-file edit leases backed by isolated Git trees."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,6 +35,49 @@ def current(p):
 
 GITHUB_MODES = ("pr", "branch")
 TASK_MODES = ("commit", *GITHUB_MODES)
+
+
+def initialize(p, *, confirmed=None):
+    """Create a local reference in a new project only. Never stage the current directory."""
+    from . import git_tasks
+
+    def available():
+        check(p.root.resolve(strict=True) == p.root and p.root != p.root.parent and p.root != Path.home()
+              and not any(os.path.lexists(folder / ".git") for folder in (p.root, *p.root.parents))
+              and not ((p.root / "HEAD").exists() and (p.root / "objects").exists())
+              and git_data.run(p.root, "rev-parse", "--git-dir", codes=(0, 128))[1] == 128,
+              "Выберите папку вне других репозиториев или откройте корень существующего Git")
+        stat = p.root.stat()
+        return [stat.st_dev, stat.st_ino]
+
+    with p.transaction():
+        git_tasks.owner(p)
+        p.ensure_active()
+        check(p.get("git", {}).get("mode", "off") == "off" and not git_tasks.active(p)
+              and not p.db.execute("SELECT 1 FROM edits WHERE state='pending'").fetchone(),
+              "Сначала проверьте действующий эталон Git")
+        identity = available()
+        when = int(time.time()) if confirmed is None else confirmed.get("created")
+        check(type(when) is int and when > 0, git_tasks.STALE)
+        # Stage a complete, empty repository separately. Do not initialize over an existing .git.
+        with tempfile.TemporaryDirectory(dir=p.root if confirmed is not None else None,
+                                         prefix=".teamwork-") as work:
+            root = Path(work).resolve(strict=True)
+            git_data.git(root, "init", "-q", "--template=", "--object-format=sha1", "-b", "main")
+            tree = git_data.write_tree(root, {})
+            commit = git_data.oid(git_data.git(root, "commit-tree", tree, "-m", "Start Teamwork project", date=when))
+            git_data.git(root, "update-ref", "refs/heads/main", commit, "")
+            git_data.git(root, "read-tree", commit)
+            cfg = dict(mode="commit", branch="main", base=commit, delivery="local", files=[])
+            plan = dict(project=str(p.root), profile=p.code, revision=p.doc["revision"], epoch=p.grant_epoch(),
+                        folder=identity, created=when, reference=cfg)
+            if confirmed is None:
+                return plan
+            check(confirmed == plan and available() == identity, git_tasks.STALE)
+            (root / ".git").rename(p.root / ".git")
+        check(current(p) == {"branch": "main", "base": commit}, git_tasks.STALE)
+        p.save("git", cfg)
+        return cfg
 
 
 def remote(p, *, branch=False):
@@ -101,16 +146,29 @@ def reference_plan(p, mode, files, repo=None, *, delivery=None):
         # A reference may cover more than one batch of up to 20 files per task.
         for start in range(0, len(cfg["files"]), 20):
             snapshots(p, cfg, cfg["files"][start:start + 20])
+    active = git_tasks.active(p)
+    previous = p.get("git", {"mode": "off"})
+    # A local reply has no checked-out inputs or outbound grant. It may still be reviewed
+    # after adding GitHub to the same reference. A publication always needs a new plan.
+    keep = [
+        task["id"] for task in active
+        if task.get("artifact") and task["state"] == "review" and not task.get("publication")
+        and not task.get("decision") and task.get("delivery") == "local"
+        and task["revision"] == p.doc["revision"] and task["epoch"] == p.grant_epoch()
+        and previous.get("branch") == cfg.get("branch") == task["source"]
+        and previous.get("base") == cfg.get("base") == task.get("reference_base", task["base"])
+    ]
     return {
         "project": str(p.root),
         "profile": p.code,
         "revision": p.doc["revision"],
         "epoch": p.grant_epoch(),
-        "previous": p.get("git", {"mode": "off"}),
+        "previous": previous,
         "next": cfg,
+        "keep_results": keep,
         "cancel": [key for key, in p.db.execute(
             "SELECT id FROM edits WHERE state='pending' ORDER BY rowid"
-        )] + [task["id"] for task in git_tasks.active(p)],
+        )] + [task["id"] for task in active if task["id"] not in keep],
     }
 
 
@@ -124,7 +182,7 @@ def configure(p, mode, files, repo=None, *, delivery=None, confirmed=None):
             check(confirmed == plan, "Эталон или задания изменились. Проверьте заново")
         cfg = plan["next"]
         p.db.execute("UPDATE edits SET state='cancelled' WHERE state='pending'")
-        git_tasks.close_for_reference(p)
+        git_tasks.close_for_reference(p, keep=plan["keep_results"])
         p.save("git", cfg)
     return cfg
 
