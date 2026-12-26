@@ -32,7 +32,7 @@ from . import (
 )
 from . import controls as dialogs
 from .dashboard import ENTRY, Workspace
-from .directory import card
+from .directory import can_sync, card
 from .language import tr
 from .privacy import safe_error
 from .screens import auto_label, messages, route_label, text_policy  # noqa: F401 - existing panel API
@@ -259,13 +259,13 @@ def launch():
                 if parent is not None and not parent.winfo_exists():
                     return
                 decision = op == "preview_settings"
-                details = (
-                    team_controls.settings.summary(result)
-                    if decision
-                    else tr(team_controls.PARTICIPATION[fields["decision"]])
-                    + "\n\n"
-                    + json.dumps(result, ensure_ascii=False, indent=2)
-                )
+                if decision:
+                    details = team_controls.settings.summary(result)
+                elif fields["decision"] == "sync":
+                    details = team_controls.settings.sync_summary(result)
+                else:
+                    details = (tr(team_controls.PARTICIPATION[fields["decision"]])
+                               + "\n\n" + json.dumps(result, ensure_ascii=False, indent=2))
                 notice.set(tr("Проверьте параметры"))
                 dialogs.confirm(
                     parent or window,
@@ -939,9 +939,18 @@ def launch():
         body.pack(fill="both", expand=True)
         body.insert("1.0", card(state, key))
         body.configure(state="disabled")
+        controls = ttk.Frame(popup)
+        controls.pack(pady=8)
         ttk.Button(
-            popup, text=tr("Копировать открытый ключ"), command=lambda: copy(key)
-        ).pack(pady=8)
+            controls, text=tr("Копировать открытый ключ"), command=lambda: copy(key)
+        ).pack(side="left", padx=4)
+        if can_sync(state, key):
+            profile, revision = state["public_id"], state["revision"]
+            ttk.Button(
+                controls, text=tr("Синхронизировать"),
+                command=lambda: request("preview_participation", parent=popup, decision="sync",
+                                        profile=profile, revision=revision, peer=key),
+            ).pack(side="left", padx=4)
 
     def copy(value):
         window.clipboard_clear()

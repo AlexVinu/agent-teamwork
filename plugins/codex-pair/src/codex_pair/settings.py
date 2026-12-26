@@ -274,8 +274,10 @@ def arguments(sub):
 
     parser = sub.add_parser("settings", help="Подписанные настройки проекта")
     action = parser.add_subparsers(dest="decision", required=True)
-    for name in ("show", "resolve", "pause", "resume", "discard", "sync"):
+    for name in ("show", "resolve", "pause", "resume", "discard"):
         action.add_parser(name)
+    action.add_parser("sync").add_argument("--with", dest="contact", metavar="NAME",
+                                           help="Сверить состав только с этим участником")
     rule = action.add_parser("rules")
     rule.add_argument("management", choices=("managed", "equal"))
     rule.add_argument("--head", action="append", default=[], metavar="PUBLIC_ID")
@@ -375,15 +377,20 @@ async def cli(p, decision, **args):
         )
 
     if decision == "show":
+        from . import synchronization
+
         doc = p.doc
         display(
             {
                 "my_key": p.code,
-                "project": doc.get("owner"),
+                "project": gov.project_id(doc) if doc else None,
+                "visibility": doc.get("project", {}).get("visibility"),
                 "mode": gov.mode(doc),
                 "heads": gov.heads(doc),
                 "revision": doc.get("revision"),
                 "paused": p.paused(),
+                "sync": p.sync_status(),
+                "previous_sync": synchronization.previous(p),
                 "pending": bool(p.get(PENDING)),
                 "conflicts": p.get(FORKS, {}),
                 "history": history(doc),
@@ -395,7 +402,7 @@ async def cli(p, decision, **args):
         print("Сохранить открытые профили и подписи", args["path"])
         display(
             {
-                "project": doc["owner"],
+                "project": gov.project_id(doc),
                 "revision": doc["revision"],
                 "members": doc["members"],
             }
@@ -409,14 +416,15 @@ async def cli(p, decision, **args):
         from .terminal import approve as confirm_local
 
         with p.transaction():
-            view = activity(p, decision)
+            peer = p.resolve(args["contact"]) if args.get("contact") is not None else None
+            view = activity(p, decision, peer=peer)
         question = (
             "Остановить участие и отменить ожидающие отправки?"
             if decision == "pause"
             else "Передать подписанные настройки этим участникам?"
         )
-        await confirm_local(p, question, view)
-        act(p, decision, view)
+        await confirm_local(p, question, sync_summary(view) if decision == "sync" else view)
+        act(p, decision, view, peer=peer)
         return
     if decision == "discard":
         check(p.get(PENDING), "Нет запроса")
@@ -471,7 +479,8 @@ def participation(p):
     }
 
 
-def activity(p, decision):
+def activity(p, decision, *, peer=None):
+    check(peer is None or decision == "sync", CHANGED)
     if decision == "resume":
         return resume_plan(p)
     common = {
@@ -502,20 +511,71 @@ def activity(p, decision):
     check(decision == "sync" and p.doc and not p.paused(), CHANGED)
     doc = p.doc
     check(gov.modern(doc) or p.code == doc["owner"], gov.AUTHORITY)
+    targets = [key for key in doc["members"] if key != p.code and not p.isolated(key)]
+    if peer is not None:
+        check(peer in targets and not p.conflict(peer), "Участник недоступен")
+        targets = [peer]
+    check(targets, "Нет участников для сверки")
+    from . import project_roster
+
+    # Show the human the actual scope of the signed view for each destination.
+    scopes = {}
+    visible = set()
+    for key in targets:
+        view = project_roster.for_peer(doc, key)
+        scopes[key] = {"contacts": sorted(view["members"]), "directory": view.get("directory", [])}
+        visible.update(view["members"])
     return dict(
         common,
         digest=gov.fingerprint(doc),
-        members=doc["members"],
-        targets=[key for key in p.team if key != p.code and not p.isolated(key)],
-        suspended=doc.get("suspended", []),
+        project_id=gov.project_id(doc),
+        requires_ack=gov.modern(doc),
+        selected=peer,
+        members={key: value for key, value in doc["members"].items() if key in visible},
+        targets=targets,
+        scopes=scopes,
+        suspended=[key for key in doc.get("suspended", []) if key in visible],
     )
 
 
-def act(p, decision, confirmed):
+def sync_summary(plan):
+    """Keep local permissions and hidden contacts out of the roster preview."""
+    lines = [
+        tr("Сверить подписанный состав при следующем подключении?"),
+        tr("Связь не запустится автоматически. До сверки работа с выбранными участниками приостановится.")
+        if plan["requires_ack"] else tr("Для передачи нужна активная связь."),
+        tr("При расхождении версий стороны сверят подписанную историю. Личные разрешения и файлы не передаются."),
+        "",
+        plan["project"],
+        tr("ID проекта") + " · " + plan["project_id"],
+        tr("Мой ключ") + " · " + plan["profile"],
+        tr("Состав · версия ") + str(plan["revision"]) + " · " + plan["digest"],
+    ]
+    groups = {}
+    for key in plan["targets"]:
+        scope = plan["scopes"][key]
+        label = (tuple(scope["contacts"]), tuple((m["name"], m["role"]) for m in scope["directory"]))
+        groups.setdefault(label, []).append(key)
+    for (contacts, directory), recipients in groups.items():
+        lines += ["", tr("Получатели")]
+        for key in recipients:
+            lines.append(plan["members"][key]["name"] + " · " + key)
+        lines += ["", tr("Открытые ключи и профили")]
+        for key in contacts:
+            member = plan["members"][key]
+            row = member["name"] + " · " + member["role"] + " · " + key
+            lines.append(row + (" · " + tr("Карантин") if key in plan["suspended"] else ""))
+        if directory:
+            lines += ["", tr("Только имена и роли")]
+            lines.extend(name + " · " + role for name, role in directory)
+    return "\n".join(lines)
+
+
+def act(p, decision, confirmed, *, peer=None):
     from . import synchronization
 
     with p.transaction():
-        view = activity(p, decision)
+        view = activity(p, decision, peer=peer)
         check(view == confirmed, CHANGED)
         if decision == "pause":
             pause(p)
@@ -524,9 +584,9 @@ def act(p, decision, confirmed):
         elif decision == "discard":
             discard(p, confirmed["proposal"])
         else:
-            synchronization.invalidate(p)
-            for peer in view["targets"]:
-                synchronization.request(p, peer)
+            synchronization.invalidate(p, peer)
+            for target in view["targets"]:
+                synchronization.request(p, target)
         return {"decision": decision}
 
 

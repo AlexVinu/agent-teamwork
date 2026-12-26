@@ -5,6 +5,37 @@ from .language import tr
 from .membership import eligible
 
 
+def sync_label(state, key):
+    """Distinguish a current handshake from a queued or historical delivery."""
+    receipt = state.get("sync", {}).get(key)
+    delivery = state.get("roster_delivery", {}).get(key)
+    if key in state.get("isolated", []):
+        return tr("Карантин")
+    if receipt and receipt["state"] == "conflict":
+        return tr("Конфликт версий") + " · " + str(receipt["revision"])
+    if state.get("paused"):
+        return tr("Участие приостановлено")
+    if receipt and receipt["state"] == "current":
+        return tr("Согласовано") + " · " + str(receipt["revision"])
+    label = tr("Нет подтверждения")
+    if delivery == "queued":
+        label = tr("Ожидает сверки") if state.get("running") else tr("В очереди до подключения")
+    elif delivery in ("rejected", "cancelled"):
+        label = tr("Сверка не завершена")
+    old = state.get("previous_sync", {}).get(key)
+    if old is not None:
+        label += " · " + tr("Последняя подтверждённая версия") + " " + str(old)
+    return label
+
+
+def can_sync(state, key):
+    doc = state.get("invite", {})
+    return bool(doc and key in state["team"] and key != state["public_id"]
+                and (governance.modern(doc) or state["public_id"] == doc["owner"])
+                and not state.get("paused") and key not in state["isolated"]
+                and state.get("sync", {}).get(key, {}).get("state") != "conflict")
+
+
 def contact(state, key):
     peers = state["policy"].get("peers")
     if state.get("paused"):
@@ -114,14 +145,8 @@ def card(state, key):
             )
         )
     sync = state.get("sync", {}).get(key)
-    if sync:
-        lines.append(
-            tr("Сверка состава")
-            + " · "
-            + str(sync["revision"])
-            + " · "
-            + tr("Конфликт состава" if sync["state"] == "conflict" else "Согласовано")
-        )
+    if key != state["public_id"]:
+        lines.append(tr("Сверка состава") + " · " + sync_label(state, key))
     delivery = state.get("roster_delivery", {}).get(key)
     if key in state["isolated"] and delivery:
         lines.append(

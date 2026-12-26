@@ -279,10 +279,13 @@ def exercise(window):
             assert not events.get_children()
             dialog.destroy()
             buttons["Карточка"].invoke()
-            assert any(
-                isinstance(w, tk.Toplevel) and "beta" in w.title()
-                for w in widgets(window)
-            )
+            member = next(w for w in widgets(window)
+                          if isinstance(w, tk.Toplevel) and "beta" in w.title())
+            member.update_idletasks()
+            assert member.winfo_reqwidth() <= 800
+            sync = next(w for w in widgets(member)
+                        if w.winfo_class() == "TButton" and w.cget("text") == "Синхронизировать")
+            assert sync.instate(["!disabled"])
             board = next(w for w in widgets(window) if w.winfo_class() == "Treeview" and w.exists("outgoing"))
             board.selection_set("outgoing")
             buttons["Переназначить…"].invoke()

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from . import activity, consent, desktop_export, git_tasks, governance, invites, team_controls
 from . import settings as team_settings
+from . import synchronization
 from .directory import hierarchy
 from .language import tr
 from .tools import status
@@ -36,8 +37,9 @@ def snapshot(p):
         **status(p),
         "policy_state": p.policy_state(),
         "participation": team_settings.participation(p),
+        "previous_sync": synchronization.previous(p),
         "roster_delivery": dict(p.db.execute(
-            "SELECT peer,status FROM q WHERE kind='roster' AND side='out'"
+            "SELECT peer,status FROM q WHERE kind='roster' AND side='out' ORDER BY rowid"
         )),
         "approvals": consent.pending(p),
         "history": p.history(),

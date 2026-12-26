@@ -529,7 +529,6 @@ class Project:
                 self.save("project_application", None)
                 self.save("project_join_receipt", None)
                 self.save("project_variants", {})
-            self.db.execute("DELETE FROM roster_sync WHERE revision<?", (doc["revision"],))
             self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
             policy = self.policy
             if restored:
@@ -553,6 +552,7 @@ class Project:
                 policy={"types":[], "auto":[], "peers":[], "files":[], "directions":{}}
                 self.save("git",{"mode":"off"})
                 self.db.execute("UPDATE edits SET state='cancelled' WHERE state='pending'")
+            synchronization.adopted(self, doc, retained)
             if governance.modern(doc) and "directions" not in policy:
                 # The roster cannot authorize traffic with newly joined peers.
                 policy["directions"] = {
@@ -661,7 +661,7 @@ class Project:
             for key, state, version in self.db.execute(
                 "SELECT peer,state,revision FROM roster_sync"
             )
-            if key in team and (state == "conflict" or synchronization.confirmed(self, key, doc))
+            if key in team and (state == "conflict" or state == "current" and synchronization.confirmed(self, key, doc))
         }
 
     def allowed(self, key):

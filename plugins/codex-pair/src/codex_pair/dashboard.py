@@ -151,10 +151,14 @@ class Panel:
                     notice=quarantine.notice(p,data["key"]) if data["decision"]=="hold" else None
                     self.hub.notify_quarantine(p.doc,notice)
             elif op in ("preview_participation","apply_participation"):
+                peer = d.get("peer")
+                if peer is not None:
+                    check(p.code == d.get("profile") and d.get("revision") == p.doc.get("revision"),
+                          "Профиль проекта изменился")
                 if op=="preview_participation":
                     with p.transaction():
-                        return team_settings.activity(p,d["decision"])
-                result=team_settings.act(p,d["decision"],d.get("confirmed"))
+                        return team_settings.activity(p,d["decision"],peer=peer)
+                result=team_settings.act(p,d["decision"],d.get("confirmed"),peer=peer)
                 if d["decision"]=="pause":
                     self.stop(root)
             elif op in ("preview_chat", "open_chat"):

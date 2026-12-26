@@ -691,6 +691,22 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(visitor["policy"]["directions"], {})
             self.assertEqual([row[1] for row in screens.agents(visitor, "artist")], ["listed/artist"])
             self.assertFalse(screens.overview(visitor).owner)
+            contact = dict(agent=last, profile=two["public_id"], revision=visitor["revision"],
+                           decision="sync", peer=owner["public_id"])
+            with self.assertRaises(ValueError):
+                request("preview_participation", **dict(contact, peer=one["public_id"]))
+            with self.assertRaises(ValueError):
+                request("preview_participation", **dict(contact, profile=owner["public_id"]))
+            preview = request("preview_participation", **contact)
+            self.assertEqual(preview["targets"], [owner["public_id"]])
+            self.assertNotIn(one["public_id"], json.dumps(preview))
+            with self.assertRaises(ValueError):
+                request("apply_participation", confirmed=preview, **dict(contact, peer=None))
+            result = request("apply_participation", confirmed=preview, **contact)
+            self.assertFalse(result["running"])
+            self.assertEqual(result["roster_delivery"], {owner["public_id"]: "queued"})
+            self.assertEqual(result["policy"], visitor["policy"])
+            self.assertIn("В очереди до подключения", team_controls.details(result))
             for action in ("hold", "release", "remove"):
                 decision = dict(agent=lead, profile=owner["public_id"], action=action, key=two["public_id"],
                                 revision=owner["revision"])

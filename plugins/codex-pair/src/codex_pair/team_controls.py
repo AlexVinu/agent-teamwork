@@ -3,6 +3,7 @@
 import json
 
 from . import governance, settings
+from .directory import can_sync, sync_label
 from .files import check
 from .language import tr
 from .privacy import safe_error
@@ -18,7 +19,6 @@ PARTICIPATION = {
     "pause": "Отозвать согласие и приостановить участие. Ожидающие отправки будут отменены.",
     "resume": "Возобновить участие с этими правами. Автоответы останутся выключены.",
     "discard": "Убрать локальную копию предложения. Переданные подписи сохраняют силу.",
-    "sync": "Повторно отправить подписанные настройки перечисленным участникам при активной связи.",
 }
 
 
@@ -178,19 +178,7 @@ def details(state):
         for key, member in doc["members"].items():
             if key == state["public_id"]:
                 continue
-            sync = state.get("sync", {}).get(key)
-            label = tr("Нет подтверждения")
-            if sync:
-                label = (
-                    tr(
-                        "Согласовано"
-                        if sync["state"] == "current"
-                        else "Конфликт версий"
-                    )
-                    + " · "
-                    + str(sync["revision"])
-                )
-            lines.append(member["name"] + " · " + label + "\n" + key)
+            lines.append(member["name"] + " · " + sync_label(state, key) + "\n" + key)
         if governance.modern(doc):
             lines += [
                 tr("Журнал подписанных настроек"),
@@ -252,7 +240,7 @@ def show(window, state, request, copy):
         else:
             button(bar, "Ключ проекта", lambda: copy(doc["owner"]))
             button(bar, "Копировать состав", lambda: copy(json.dumps(doc, ensure_ascii=False)))
-        if not state.get("paused") and (governance.modern(doc) or mine in leaders):
+        if any(can_sync(state, key) for key in doc["members"]):
             button(bar, "Синхронизировать", lambda: action("sync"))
         if data.get("forks") and "project" not in doc:
             button(bar, "Согласовать эту версию…", lambda: propose("resolve"))

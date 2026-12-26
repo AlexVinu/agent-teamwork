@@ -41,13 +41,40 @@ def request(p, peer):
 
 
 def invalidate(p, peer=None):
-    """Keep forks until resolution. A failed handshake never restores an old ACK."""
+    """Keep the last revision for comparison only. Never reuse an earlier ACK."""
     with p.transaction():
         if governance.modern(p.doc):
             p.db.execute(
-                "DELETE FROM roster_sync WHERE state='current' AND (? IS NULL OR peer=?)",
+                "UPDATE roster_sync SET state='previous' WHERE state='current' AND (? IS NULL OR peer=?)",
                 (peer, peer),
             )
+
+
+def adopted(p, doc, retained):
+    """A new revision invalidates every ACK. Retain history only for continuous contacts."""
+    if not governance.modern(doc):
+        p.db.execute("DELETE FROM roster_sync WHERE revision<?", (doc["revision"],))
+        return
+    p.db.execute("DELETE FROM roster_sync WHERE state='conflict' AND revision<?", (doc["revision"],))
+    for (peer,) in p.db.execute("SELECT peer FROM roster_sync").fetchall():
+        if peer not in retained:
+            p.db.execute("DELETE FROM roster_sync WHERE peer=?", (peer,))
+    p.db.execute("UPDATE roster_sync SET state='previous' WHERE state='current'")
+
+
+def previous(p):
+    """Human diagnostics only. A different branch has no comparable receipt."""
+    doc = p.doc
+    result = {}
+    # A legacy team can switch to shared signatures after revision 1.
+    proof = {event["revision"]: event for event in doc.get("proof", [])}
+    for key, revision, fingerprint in p.db.execute(
+        "SELECT peer,revision,digest FROM roster_sync WHERE state='previous'"
+    ):
+        if (key in doc.get("members", {}) and revision in proof
+                and governance.digest(proof[revision]) == fingerprint):
+            result[key] = revision
+    return result
 
 
 def reconnect(p):

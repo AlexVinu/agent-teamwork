@@ -743,6 +743,26 @@ class Governance(unittest.IsolatedAsyncioTestCase):
         await settings.cli(a, "sync")
         self.assertIn(b.code, output.getvalue())
 
+    async def test_cli_sync_with_name_requires_review_and_is_limited_to_that_contact(self):
+        a, b, c = self.begin("managed")
+        for contact in (b, c):
+            synchronization.record(a, contact.code, a.doc, "current")
+        parse, answer, output = self.interactive()
+        args = parse("settings", "sync", "--with", a.team[b.code]["name"])
+        self.assertEqual(args["contact"], a.team[b.code]["name"])
+        with self.assertRaises(ValueError):
+            await settings.cli(a, "sync", contact=args["contact"])
+        self.assertTrue(a.confirmed(b.code))
+        answer.return_value = "yes"
+        with self.assertRaises(ValueError):
+            await settings.cli(a, "sync", contact="missing")
+        await settings.cli(a, "sync", contact=args["contact"])
+        self.assertFalse(a.confirmed(b.code))
+        self.assertTrue(a.confirmed(c.code))
+        self.assertIn(b.code, output.getvalue())
+        self.assertIn("Открытые ключи и профили", output.getvalue())
+        self.assertIn("Личные разрешения и файлы не передаются", output.getvalue())
+
     async def test_legacy_cli_add_remove_and_join_show_exact_changes(self):
         from codex_pair import terminal
         from codex_pair.membership import encode

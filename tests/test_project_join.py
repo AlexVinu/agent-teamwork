@@ -68,6 +68,140 @@ class Fixture:
 
 
 class ProjectContacts(Fixture, unittest.IsolatedAsyncioTestCase):
+    async def test_sync_preview_matches_the_recipients_view_in_each_mode(self):
+        from codex_pair import directory, screens
+
+        for mode in roster.VISIBILITY:
+            a = await self.new("a" + mode, mode)
+            b, c = await self.new("b" + mode), await self.new("c" + mode)
+            self.enroll(a, b, "writer")
+            self.enroll(a, c, "reader", role="Designer", automatic=True)
+            plan = settings.activity(a, "sync", peer=b.code)
+            view = roster.for_peer(a.doc, b.code)
+            self.assertEqual(plan["targets"], [b.code])
+            self.assertEqual(plan["members"], view["members"])
+            self.assertEqual(plan["scopes"][b.code]["directory"], view["directory"])
+            preview = settings.sync_summary(plan)
+            self.assertIn(b.code, preview)
+            self.assertIn(a.doc["project"]["id"], preview)
+            for content in [preview, json.dumps(plan)]:
+                self.assertEqual(c.code in content, mode == roster.ALL)
+                self.assertEqual("Designer" in content, mode != roster.HEADS)
+                self.assertNotIn("directions", content)
+            with self.assertRaises(ValueError):
+                settings.act(a, "sync", plan, peer=c.code)
+            with self.assertRaises(ValueError):
+                settings.act(a, "sync", plan)
+            b.adopt(view, a.code)
+            state = screens.snapshot(b)
+            self.assertTrue(directory.can_sync(state, a.code))
+            self.assertFalse(directory.can_sync(state, b.code))
+            self.assertEqual(directory.can_sync(state, c.code), mode == roster.ALL)
+            self.assertFalse(directory.can_sync(state, "listed/reader"))
+            if mode != roster.ALL:
+                with self.assertRaises(ValueError):
+                    settings.activity(b, "sync", peer=c.code)
+            group = settings.activity(a, "sync")
+            self.assertEqual(set(group["targets"]), {b.code, c.code})
+            self.assertEqual(group["scopes"][b.code], plan["scopes"][b.code])
+            self.assertIn(c.code, settings.sync_summary(group))
+
+    async def test_selective_sync_only_invalidates_one_contact_until_an_actual_ack(self):
+        from codex_pair import directory, screens, team_controls
+
+        a = await self.new("a", "listed")
+        b, c = await self.new("b"), await self.new("c")
+        self.enroll(a, b, "writer")
+        self.enroll(a, c, "reader")
+        permit(a, b, c)
+        permit(b, a)
+        permit(c, a)
+        owner, writer, reader = await self.links(a, b, c)
+        for guest in (b, c):
+            await owner.deliver(guest.code, self.queued(a, guest))
+        jobs = []
+        for link in (writer, reader):
+            key = link.p.send("task", "Check textures", to="lead")[0]["id"]
+            await link.deliver(a.code, key)
+            jobs.append(key)
+        access = a.policy
+        view = settings.activity(a, "sync", peer=b.code)
+        for _ in range(2):
+            settings.act(a, "sync", view, peer=b.code)
+        selected = self.queued(a, b)
+        self.assertEqual(a.db.execute("SELECT id FROM q WHERE kind='roster' AND status='queued'").fetchall(),
+                         [(selected,)])
+        self.assertFalse(a.confirmed(b.code))
+        self.assertTrue(a.confirmed(c.code))
+        self.assertEqual(a.policy, access)
+        with self.assertRaisesRegex(ValueError, "совпадение"):
+            a.visible(a.read(jobs[0]))
+        self.assertEqual(a.visible(a.read(jobs[1]))["text"], "Check textures")
+        state = screens.snapshot(a)
+        self.assertEqual(state["previous_sync"], {b.code: 3})
+        self.assertNotIn(b.code, state["sync"])
+        self.assertNotIn("previous_sync", tools.status(a))
+        self.assertIn("В очереди до подключения", directory.card(state, b.code))
+        self.assertIn("Последняя подтверждённая версия 3", team_controls.details(state))
+        self.assertIn("Ожидает сверки", directory.sync_label(dict(state, running=True), b.code))
+        self.assertIn("Согласовано · 3", directory.card(state, c.code))
+        await owner.deliver(b.code, selected)
+        self.assertTrue(a.confirmed(b.code))
+        self.assertFalse(sync.previous(a))
+        self.assertEqual(a.visible(a.read(jobs[0]))["text"], "Check textures")
+        self.assertEqual(a.policy, access)
+
+    async def test_previous_revision_is_diagnostic_and_forgotten_after_removal(self):
+        from codex_pair import directory, screens
+
+        a = await self.new("a", "heads")
+        b, c = await self.new("b"), await self.new("c")
+        self.enroll(a, b, "writer")
+        sync.record(a, b.code, a.doc, "current")
+        stale = settings.activity(a, "sync", peer=b.code)
+        self.enroll(a, c, "reader")
+        with self.assertRaises(ValueError):
+            settings.act(a, "sync", stale, peer=b.code)
+        self.assertEqual(sync.previous(a), {b.code: 2})
+        self.assertFalse(a.confirmed(b.code))
+        self.assertIn("Последняя подтверждённая версия 2", directory.card(screens.snapshot(a), b.code))
+        with a.db:
+            a.db.execute("UPDATE roster_sync SET digest=? WHERE peer=?", ("0"*64, b.code))
+        self.assertFalse(sync.previous(a))
+        sync.record(a, b.code, a.doc, "current")
+        a.adopt(roster.manage(a, b.code, "hold"), a.code)
+        self.assertFalse(directory.can_sync(screens.snapshot(a), b.code))
+        with self.assertRaises(ValueError):
+            settings.activity(a, "sync", peer=b.code)
+        self.assertNotIn(b.code, settings.activity(a, "sync")["targets"])
+        a.adopt(roster.manage(a, b.code, "remove"), a.code)
+        self.assertFalse(sync.previous(a))
+        self.assertIsNone(a.db.execute("SELECT 1 FROM roster_sync WHERE peer=?", (b.code,)).fetchone())
+
+    async def test_worker_requests_later_directory_without_opening_data_exchange(self):
+        from codex_pair import directory, screens
+
+        a = await self.new("a", "listed")
+        b, c = await self.new("b"), await self.new("c")
+        self.enroll(a, b, "writer")
+        self.enroll(a, c, "reader", role="Artist")
+        self.assertEqual(b.doc["revision"], 2)
+        head, guest = await self.links(a, b)
+        plan = settings.activity(b, "sync", peer=a.code)
+        settings.act(b, "sync", plan, peer=a.code)
+        await guest.deliver(a.code, self.queued(b, a))
+        self.assertEqual(b.doc["revision"], 3)
+        self.assertTrue(a.confirmed(b.code) and b.confirmed(a.code))
+        self.assertEqual(b.doc["directory"], [dict(name="reader", role="Artist")])
+        self.assertNotIn(c.code, json.dumps(screens.snapshot(b)))
+        self.assertEqual(directory.contact(screens.snapshot(b), a.code), "Нет обмена")
+        self.assertFalse(a.allowed(b.code))
+        self.assertFalse(b.allowed(a.code))
+        with self.assertRaises(ValueError):
+            b.send("task", "Check textures", to="lead")
+        await head.deliver(b.code, self.queued(a, b))
+        self.assertEqual(set(b.team), {a.code, b.code})
+
     async def test_visibility_both_ways_including_history_status_and_queued_packets(self):
         for mode in roster.VISIBILITY:
             a = await self.new("a" + mode, mode)
