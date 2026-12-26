@@ -10,22 +10,22 @@ from .language import tr
 
 PALETTES = {
     "light": (
-        "#f3f6f5",
+        "#f5f7fb",
         "#ffffff",
-        "#142e30",
-        "#546b6e",
-        "#c5d6d5",
-        "#166458",
-        "#e0f0eb",
+        "#17243b",
+        "#53647d",
+        "#d7dfea",
+        "#3156cb",
+        "#e6edff",
     ),
     "dark": (
-        "#112326",
-        "#193437",
-        "#f0f8f6",
-        "#b2c7c6",
-        "#345355",
-        "#1a7666",
-        "#254849",
+        "#151d2b",
+        "#1d283b",
+        "#edf3ff",
+        "#afbeda",
+        "#384761",
+        "#365cce",
+        "#283c60",
     ),
 }
 
@@ -255,11 +255,11 @@ class Appearance:
                 self.notice.set(tr("Настройки действуют до выхода"))
 
     def allow_alerts(self):
-        from tkinter import messagebox
 
+        from . import ui_pages as pages
         if not self.alerts.get():
             return
-        if not messagebox.askyesno(
+        if not pages.askyesno(
             tr("Системные уведомления"),
             tr(
                 "Включить значок и показывать число новых входящих в открытом проекте до выхода? Система может запросить разрешение."

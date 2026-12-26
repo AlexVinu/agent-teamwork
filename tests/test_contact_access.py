@@ -1,11 +1,14 @@
 """Per-agent consent, revocation and isolated queues in the native project panel."""
 
+import asyncio
 import json
 import random
 import unittest
-from unittest.mock import patch
+from dataclasses import replace
+from unittest.mock import AsyncMock, patch
 
-from codex_pair import changes, consent, contact_access as access, controls, permissions
+from codex_pair import account, changes, consent, contact_access as access, controls, permissions, ui_chat
+from codex_pair.link import Link
 from codex_pair import project_roster as roster, screens, synchronization as sync, tools
 from test_git_edits import ASSET, CODE, CONFIG, OTHER, UPDATED, seed
 from test_project_join import Fixture
@@ -68,6 +71,100 @@ class ContactAccess(Fixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((a.root / ASSET).read_bytes(), b"fixture\0"*10000)
         self.assertFalse(a.policy["auto"] or b.policy["auto"])
 
+    async def test_direct_chat_never_selects_another_agent_or_grants_itself_access(self):
+        a, b, c = self.a, self.b, self.c
+        prompt = ui_chat.Draft(str(a.root), a.code, b.code, "artist", "delegate", "", "Check the scene")
+        for key in (a.code, b.code, None, "listed/writer"):
+            self.assertFalse(ui_chat.routes(screens.snapshot(a), key, "delegate")[0])
+        self.assertIn("Права участника", access.guidance(screens.snapshot(a), b.code))
+        with self.assertRaises(ValueError):
+            prompt.fields(screens.snapshot(a))
+        change(a, b, ASSIGN)
+        change(a, c, ASSIGN)
+        state = screens.snapshot(a)
+        self.assertIn("Связь выключена", access.guidance(state, b.code))
+        state.update(running=True)
+        self.assertIn("неизвестна", access.guidance(state, b.code))
+        state.update(worker={"contacts": {b.code: {"path": "direct"}}})
+        self.assertIn("Был контакт", access.guidance(state, b.code))
+        team = state["team"]
+        limited = dict(state, team={**team, b.code: dict(team[b.code], areas=["art"])})
+        self.assertEqual(ui_chat.routes(limited, b.code, "delegate")[0], ["art"])
+        self.assertEqual(replace(prompt, area="art").fields(limited)["args"]["area"], "art")
+        readonly = {**team, a.code: dict(team[a.code], routing=["work"])}
+        for changed in (dict(state, team=readonly), dict(state, isolated=[b.code]), dict(state, paused=True),
+                        dict(state, sync={b.code: {"state": "conflict"}}), limited):
+            with self.assertRaises(ValueError):
+                prompt.fields(changed)
+        for delta in (dict(peer=c.code), dict(name="*"), dict(mode="send"), dict(mode="blender"),
+                      dict(project="other"), dict(profile=b.code), dict(text=" "), dict(text="a"*16001)):
+            with self.assertRaises(ValueError):
+                replace(prompt, **delta).fields(state)
+        args = prompt.fields(state)["args"]
+        plan = await consent.dispatch(a, "delegate", args)
+        self.assertTrue(prompt.matches(plan))
+        alternate = await consent.dispatch(a, "delegate", dict(args, to="writer"))
+        self.assertFalse(prompt.matches(alternate))
+        self.assertFalse(prompt.matches(dict(plan, deliveries=plan["deliveries"] * 2)))
+        self.assertFalse(a.history())
+        change(a, b, [])
+        with self.assertRaises(ValueError):
+            await consent.dispatch(a, "delegate", args, plan)
+        self.assertFalse(a.history())
+
+    async def test_chat_prompt_uses_one_approved_worker_and_returns_to_private_conversation(self):
+        a, b = self.a, self.b
+        change(a, b, [*ASSIGN, "out.message"])
+        b.configure(["task", "answer", "message"], [], ["lead"], daily=1,
+                    directions={a.code: [*WORK, "in.message"]})
+        origin, worker = await self.links(a, b)
+        await origin.deliver(b.code, self.queued(a, b))
+        prompt = ui_chat.Draft(str(a.root), a.code, b.code, "artist", "delegate", "", "Check the scene")
+        model = AsyncMock(return_value="Scene checked")
+        with patch.object(account, "solve", model):
+            for draft in (replace(prompt, mode="send", text="Hello"), prompt):
+                args = draft.fields(screens.snapshot(a))["args"]
+                plan = await consent.dispatch(a, draft.mode, args)
+                self.assertTrue(draft.matches(plan))
+                packet, = await consent.dispatch(a, draft.mode, args, plan)
+                await origin.deliver(b.code, packet["id"])
+            model.assert_not_awaited()
+            task = b.read(packet["id"])
+            self.assertEqual(set(task), {"kind", "text", "sender", "to", "id", "project"})
+            self.assertEqual(task["text"], prompt.text)
+            actor = Link(b, 1)
+            self.assertTrue(actor.permitted(task))
+            await asyncio.wait_for(actor.worker(), 10)
+            model.assert_awaited_once()
+            self.assertEqual(model.await_args.args[0]["text"], prompt.text)
+        answer = b.db.execute("SELECT id FROM q WHERE parent=?", (task["id"],)).fetchone()[0]
+        await worker.deliver(a.code, answer)
+        self.assertNotIn("conversations", screens.snapshot(a))
+        view = screens.snapshot(a, desktop=True)
+        self.assertFalse(view["chat"])
+        self.assertEqual([r["text"] for r in view["conversations"]], ["Scene checked", prompt.text, "Hello"])
+        self.assertEqual(view["conversations"][0]["parent"], task["id"])
+        self.assertNotIn("Scene checked", json.dumps(screens.snapshot(self.c, desktop=True)))
+        change(a, b, [])
+        self.assertFalse(screens.snapshot(a, desktop=True)["conversations"])
+
+    async def test_files_and_direct_chat_hide_revoked_or_group_content(self):
+        a, b = self.a, self.b
+        path = a.root / "report.txt"
+        path.write_text("Contents not shown in previews")
+        change(a, b, ["out.message", "out.file"], [path.name])
+        a.send("message", "Everyone", to="*")
+        a.send("message", "Just you", to="artist", file=path.name)
+        view = screens.snapshot(a, desktop=True)
+        self.assertEqual([row["text"] for row in view["conversations"]], ["Just you"])
+        self.assertEqual([row["text"] for row in view["chat"]], ["Everyone"])
+        self.assertEqual(view["attachments"][0]["filename"], path.name)
+        self.assertNotIn("Contents not shown", json.dumps(view["attachments"] + view["conversations"]))
+        change(a, b, ["out.message"])
+        view = screens.snapshot(a, desktop=True)
+        self.assertFalse(view["attachments"])
+        self.assertFalse(view["conversations"])
+
     async def test_approval_is_bound_to_files_queues_profile_and_member(self):
         a, b, c = self.a, self.b, self.c
         change(a, b, ASSIGN)
@@ -115,6 +212,8 @@ class ContactAccess(Fixture, unittest.IsolatedAsyncioTestCase):
         first = access.preview(a, **args)
         self.assertEqual(first["cancelled"], [ids[0]])
         self.assertEqual(first["blocked"], ids[1:3])
+        for key in ids[:3]:
+            self.assertIn(key, access.text_preview(first))
         self.assertNotIn(ids[-1], access.summary(first))
         await consent.submit(a, "delegate", dict(text="Review me", to="writer"), force_review=True)
         with self.assertRaises(ValueError):

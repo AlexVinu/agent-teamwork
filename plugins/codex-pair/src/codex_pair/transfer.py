@@ -434,14 +434,15 @@ async def native_operation(agent, op, root, *, path=None, password=None, approve
 
 
 def choose(window, mode, state):
-    from tkinter import filedialog, messagebox, simpledialog
+    from . import ui_pages as pages
+    from tkinter import filedialog
 
     from .language import tr
 
     values = {}
     if mode == "export":
         if not state or state["running"] or state.get("worker"):
-            messagebox.showinfo(
+            pages.showinfo(
                 tr("Перенос профиля"),
                 tr("Откройте проект и остановите связь."),
                 parent=window,
@@ -469,7 +470,7 @@ def choose(window, mode, state):
     if mode != "resume":
 
         def password(prompt):
-            return simpledialog.askstring(
+            return pages.askstring(
                 tr("Перенос профиля"), tr(prompt), parent=window, show="*"
             )
 
@@ -477,7 +478,7 @@ def choose(window, mode, state):
         if not key:
             return None
         if len(key) < 14 or (mode == "export" and key != password("Повторите пароль")):
-            messagebox.showerror(
+            pages.showerror(
                 tr("Перенос профиля"),
                 tr("Проверьте длину и совпадение паролей."),
                 parent=window,

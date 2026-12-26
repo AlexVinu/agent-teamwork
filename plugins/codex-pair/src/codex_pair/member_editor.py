@@ -80,8 +80,9 @@ def summary(plan):
 
 
 def editor(window, state, request, key, initial=None, *, invitation=None, head=False):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
 
     from . import profile_dialogs
@@ -107,19 +108,15 @@ def editor(window, state, request, key, initial=None, *, invitation=None, head=F
         item.update(initial)
     modern = inviting or governance.modern(state["invite"])
     project = "project" in state["invite"]
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Профиль участника"))
-    dialog.transient(window)
-    dialog.grab_set()
     page = ttk.Frame(dialog, padding=14)
     page.pack(fill="both", expand=True)
     if inviting:
         def cancel():
             dialog.destroy()
-            window.grab_set()
 
-        dialog.protocol("WM_DELETE_WINDOW", cancel)
-        dialog.bind("<Escape>", lambda _: cancel())
+        dialog.on_back = cancel
         ttk.Label(page, text=tr("Профиль для приглашения"), font="TkHeadingFont").pack(anchor="w")
     else:
         ttk.Label(page, text=key).pack(anchor="w")
@@ -195,9 +192,9 @@ def editor(window, state, request, key, initial=None, *, invitation=None, head=F
         try:
             draft = parse_preset(dialog.clipboard_get())
         except (ValueError, tk.TclError) as error:
-            messagebox.showerror(tr("Импорт пресета"), safe_error(error), parent=dialog)
+            pages.showerror(tr("Импорт пресета"), safe_error(error), parent=dialog)
             return
-        if not messagebox.askyesno(
+        if not pages.askyesno(
             tr("Импорт пресета"),
             tr(
                 "Заменить поля редактора? Проверьте указания до сохранения. Права не изменятся."
@@ -222,7 +219,7 @@ def editor(window, state, request, key, initial=None, *, invitation=None, head=F
         try:
             fields = values()
         except ValueError as error:
-            messagebox.showerror(
+            pages.showerror(
                 tr("Проверьте пресет"), safe_error(error), parent=dialog
             )
             return
@@ -239,7 +236,7 @@ def editor(window, state, request, key, initial=None, *, invitation=None, head=F
             try:
                 invitation(fields)
             except ValueError as error:
-                messagebox.showerror(dialog.title(), tr(safe_error(error)), parent=dialog)
+                pages.showerror(dialog.title(), tr(safe_error(error)), parent=dialog)
                 return
             cancel()
             return

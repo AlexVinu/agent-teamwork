@@ -58,14 +58,13 @@ async def drafts(panel, root, public_id, *, expected=None, fields=None):
 
 
 def editor(window, history, save):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Мой пресет · локальный черновик"))
-    dialog.transient(window)
-    dialog.grab_set()
     page = ttk.Frame(dialog, padding=16)
     page.pack(fill="both", expand=True)
     ttk.Label(
@@ -136,7 +135,7 @@ def editor(window, history, save):
                 inputs["instructions"].get("1.0", "end-1c"),
             )
         except ValueError as exc:
-            messagebox.showerror(tr("Проверьте пресет"), safe_error(exc), parent=dialog)
+            pages.showerror(tr("Проверьте пресет"), safe_error(exc), parent=dialog)
             return
         if copy_only:
             dialog.clipboard_clear()
@@ -148,9 +147,9 @@ def editor(window, history, save):
         try:
             draft = parse_preset(dialog.clipboard_get())
         except (ValueError, tk.TclError) as exc:
-            messagebox.showerror(tr("Импорт пресета"), safe_error(exc), parent=dialog)
+            pages.showerror(tr("Импорт пресета"), safe_error(exc), parent=dialog)
             return
-        if messagebox.askyesno(
+        if pages.askyesno(
             tr("Импорт пресета"),
             tr(
                 "Заменить поля редактора? Проверьте указания до сохранения. Права не изменятся."

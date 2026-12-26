@@ -135,17 +135,16 @@ def export(provider, destination, base=None):
 
 
 def choose(window, state, request, selected_task):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, ttk
 
     from .controls import participants
     from .language import tr
     from .privacy import safe_error
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Чаты приложений"))
-    dialog.transient(window)
-    dialog.grab_set()
     body = ttk.Frame(dialog, padding=18)
     body.pack(fill="both", expand=True)
 
@@ -172,14 +171,14 @@ def choose(window, state, request, selected_task):
         try:
             export(client, Path(name))
         except (ValueError, OSError) as exc:
-            messagebox.showerror(tr("Подключение"), tr(safe_error(exc)), parent=dialog)
+            pages.showerror(tr("Подключение"), tr(safe_error(exc)), parent=dialog)
         else:
             hint = (
                 "Установите файл в настройках расширений Claude Desktop."
                 if client == "claude-desktop"
                 else "Если в Gemini для Mac доступен локальный MCP, импортируйте JSON. Файл содержит пути установки. Храните его на этом компьютере."
             )
-            messagebox.showinfo(CLIENTS[client], tr(hint), parent=dialog)
+            pages.showinfo(CLIENTS[client], tr(hint), parent=dialog)
 
     note(
         "Ключ профиля хранится на этом устройстве. Аккаунт и активный чат приложения не проверяются. Автоответы отключены."

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import blender_process, contact_access, controls, permissions
+from . import blender_process, codex_profile, contact_access, controls, permissions
 from .files import check
 from .language import tr
 from .membership import eligible
@@ -47,19 +47,17 @@ def grant(state, key, mode, daily=None):
 
 
 def dialog(window, state, request, mode, *, start=False):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, ttk
 
     people = choices(state, mode, ready=start)
     if not people:
-        messagebox.showinfo("Blender", tr("Сначала дайте главе права на задания для Blender.") if start
+        pages.showinfo("Blender", tr("Сначала дайте главе права на задания для Blender.") if start
                             else tr("Проверьте состав проекта, роли и области работы."), parent=window)
         return
-    box = tk.Toplevel(window)
+    box = pages.Page(window)
     box.title(tr("Только Blender") if start else tr("Права для Blender"))
-    box.transient(window)
-    box.grab_set()
-    box.bind("<Escape>", lambda _: box.destroy())
     page = ttk.Frame(box, padding=16)
     page.pack(fill="both", expand=True)
 
@@ -106,6 +104,7 @@ def dialog(window, state, request, mode, *, start=False):
         label(tr("До остановки связи Codex получит описания моделей от выбранного главы, включая ожидающие. "
                  "Blender создаст .blend и .glb на этом устройстве. Git упакует их в коммит, который получит только этот глава."))
         label(tr("Обычные задания останутся в очереди. Учитываются лимиты профиля и расходы аккаунта Codex."))
+        label(tr(codex_profile.BILLING))
         label(tr("При подключении через интернет iroh получит сетевые адреса и идентификаторы соединения."))
     elif mode == "assign":
         label(tr("Разрешить модели и обычные текстовые вложения от этого участника."))
@@ -129,7 +128,7 @@ def dialog(window, state, request, mode, *, start=False):
                           blender_from=name, blender_program=str(app.path), expected=state["policy_state"],
                           revision=state["revision"])
         except (ValueError, KeyError, OSError) as exc:
-            messagebox.showerror("Blender", tr(safe_error(exc)), parent=box)
+            pages.showerror("Blender", tr(safe_error(exc)), parent=box)
             return
         box.destroy()
         request("start", **fields)
@@ -139,14 +138,15 @@ def dialog(window, state, request, mode, *, start=False):
 
 
 def save(window, state, selected, request, *, discard=False, repository=False):
-    from tkinter import filedialog, messagebox
+    from . import ui_pages as pages
+    from tkinter import filedialog
 
     row = next((item for item in state["models"] if item["id"] in selected), None)
     if not row:
-        messagebox.showinfo("Blender", tr("Выберите полученную модель."), parent=window)
+        pages.showinfo("Blender", tr("Выберите полученную модель."), parent=window)
         return
     if discard:
-        if messagebox.askyesno("Blender", tr("Удалить оба файла из очереди на этом устройстве? Сохранённые копии останутся.")
+        if pages.askyesno("Blender", tr("Удалить оба файла из очереди на этом устройстве? Сохранённые копии останутся.")
                                + "\n" + row["id"], parent=window, default="no"):
             request("blender_discard", id=row["id"])
     else:

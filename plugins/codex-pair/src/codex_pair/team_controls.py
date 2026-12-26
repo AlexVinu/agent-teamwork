@@ -78,13 +78,12 @@ def model_buttons(page, initial, changed):
 
 
 def create(window, path, request):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Новая команда"))
-    dialog.transient(window)
-    dialog.grab_set()
     page = ttk.Frame(dialog, padding=18)
     page.pack(fill="both", expand=True)
     ttk.Label(page, text=str(path), wraplength=550).pack(anchor="w")
@@ -110,15 +109,15 @@ def create(window, path, request):
 
 
 def read_invite(window, state, request, raw):
-    from tkinter import messagebox, simpledialog
 
+    from . import ui_pages as pages
     try:
         doc = settings.parse_object(raw)
         if not governance.modern(doc):
             return False
         key = state["invite"].get("owner")
         if not key:
-            key = simpledialog.askstring(
+            key = pages.askstring(
                 tr("Сверка"),
                 tr("Введите открытый ключ проекта из другого канала"),
                 parent=window,
@@ -133,7 +132,7 @@ def read_invite(window, state, request, raw):
             revision=state["revision"],
         )
     except (ValueError, TypeError) as error:
-        messagebox.showerror(tr("Настройки команды"), safe_error(error), parent=window)
+        pages.showerror(tr("Настройки команды"), safe_error(error), parent=window)
     return True
 
 
@@ -196,6 +195,7 @@ def details(state):
 
 
 def show(window, state, request, copy):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
@@ -204,10 +204,8 @@ def show(window, state, request, copy):
     data = state.get("participation", {})
     mine = state["public_id"]
     leaders = governance.heads(doc)
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Настройки команды"))
-    dialog.transient(window)
-    dialog.grab_set()
     tabs = ttk.Notebook(dialog)
     tabs.pack(fill="both", expand=True, padx=12, pady=12)
     info = ttk.Frame(tabs, padding=10)

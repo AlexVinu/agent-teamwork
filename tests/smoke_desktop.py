@@ -9,7 +9,7 @@ from unittest.mock import patch
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "scripts"), str(root / "plugins/codex-pair/src")]
 import graphical
-from codex_pair import desktop
+from codex_pair import desktop, ui_pages
 
 original = tk.Tk.mainloop
 
@@ -25,7 +25,7 @@ async def demo(self, request):
         return {"provider": "codex", "id": "test", "folders": ["demo"]}
     if request["op"] == "stop_all":
         return {"stopped": True}
-    assert request["op"] == "open"
+    assert request["op"] in ("open", "status")
     return sample()
 
 
@@ -69,7 +69,7 @@ def exercise_projects(window, invoke):
         captured.append((op, fields))
 
     def modal():
-        dialog = window.grab_current()
+        dialog = ui_pages.current(window)
         dialog.update_idletasks()
         assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
         return dialog, [w for w in widgets(dialog) if w.winfo_class() == "TEntry"]
@@ -79,6 +79,9 @@ def exercise_projects(window, invoke):
     options = [w for w in widgets(dialog) if w.winfo_class() == "TRadiobutton"]
     assert len(options) == 3 and options[2].instate(["selected"])
     options[1].invoke()
+    assert title.get() == "Мой проект" and name.get() == "lead"
+    title.delete(0, "end")
+    name.delete(0, "end")
     title.insert(0, "Demo")
     name.insert(0, "alex")
     invoke(dialog, "Создать проект")
@@ -96,17 +99,17 @@ def exercise_projects(window, invoke):
     assert values[0].get() == "designer"
     values[1].insert(0, "art")
     invoke(editor, "Отмена")
-    assert window.grab_current() is dialog and not fields[2].get()
+    assert ui_pages.current(window) is dialog and not fields[2].get()
     invoke(dialog, "Профиль и задания…")
     editor, values = modal()
     values[1].insert(0, "art")
     next(w for w in widgets(editor) if w.winfo_class() == "TCheckbutton"
          and w.cget("text") == "Выдавать задания").invoke()
     preset = '{"role":"Artist","status":"Busy","skills":["Drawing"],"instructions":"Review samples"}'
-    with patch("tkinter.Misc.clipboard_get", return_value=preset), patch("tkinter.messagebox.askyesno", return_value=True):
+    with patch("tkinter.Misc.clipboard_get", return_value=preset), patch("codex_pair.ui_pages.askyesno", return_value=True):
         invoke(editor, "Вставить JSON")
     invoke(editor, "В приглашение")
-    assert window.grab_current() is dialog
+    assert ui_pages.current(window) is dialog
     invoke(dialog, "Проверить добавление…")
     op, fields = captured.pop()
     assert op == "preview_local_project" and fields["neighbor"] == "neighbor"
@@ -131,7 +134,7 @@ def exercise_projects(window, invoke):
     details = next(w for w in widgets(review) if w.winfo_class() == "Text")
     assert dialogs.INTERNET in details.get("1.0", "end") and details.cget("state") == "disabled"
     invoke(review, "Отмена")
-    assert window.grab_current() is dialog and not captured
+    assert ui_pages.current(window) is dialog and not captured
     invoke(dialog, "Открыть приглашение через интернет…")
     review, _ = modal()
     invoke(review, "Подтвердить")
@@ -141,6 +144,10 @@ def exercise_projects(window, invoke):
     link = "teamwork://project/" + "a"*64 + "/" + "b"*64 + "/" + "c"*48
     session.render("Demo", link=link)
     dialog, _ = modal()
+    assert session.image is None
+    invoke(dialog, "Показать QR-код")
+    assert session.image.width() > 100
+    invoke(dialog, "Скрыть QR-код")
     invoke(dialog, "Копировать ссылку")
     invoke(dialog, "Копировать ID проекта")
     assert copied == [link, "a" * 64]
@@ -181,7 +188,7 @@ def exercise_projects(window, invoke):
     route_dialog, (own, remote) = modal()
     own.insert(0, "127.0.0.1:41231")
     remote.insert(0, "127.0.0.1:41231")
-    with patch("tkinter.messagebox.showerror") as invalid:
+    with patch("codex_pair.ui_pages.showerror") as invalid:
         invoke(route_dialog, "Запросить условия")
         invalid.assert_called_once()
         assert not captured
@@ -197,7 +204,7 @@ def exercise_projects(window, invoke):
     dialog, (field, project_id) = modal()
     field.insert(0, link)
     project_id.insert(0, "b" * 64)
-    with patch("tkinter.messagebox.showerror") as invalid:
+    with patch("codex_pair.ui_pages.showerror") as invalid:
         invoke(dialog, "Проверить через интернет…")
         invalid.assert_called_once()
         assert not captured and dialog.winfo_exists()
@@ -241,7 +248,7 @@ def exercise_profile(window, invoke):
         calls.append((op, fields))
 
     member_editor.editor(window, state, request, "beta")
-    dialog = window.grab_current()
+    dialog = ui_pages.current(window)
     dialog.update_idletasks()
     entries = [w for w in widgets(dialog) if w.winfo_class() == "TEntry"]
     assert entries[0].instate(["readonly"])
@@ -257,7 +264,7 @@ def exercise_profile(window, invoke):
     state["public_id"] = "beta"
     state["participation"]["profile_change"] = dict(stage="received", peer="alpha", delivery=None)
     profile_dialogs.show(window, state, request)
-    dialog = window.grab_current()
+    dialog = ui_pages.current(window)
     dialog.update_idletasks()
     assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
     for action in ("accept", "decline"):
@@ -312,7 +319,7 @@ def exercise_models(window, invoke):
         calls.append((op, fields))
 
     def current():
-        popup = window.grab_current()
+        popup = ui_pages.current(window)
         popup.update_idletasks()
         assert popup.winfo_reqwidth() <= 800 and popup.winfo_reqheight() <= 750
         return popup
@@ -362,7 +369,7 @@ def exercise_models(window, invoke):
         blender_panel.save(window, state, ("a" * 32,), request, repository=True)
     op, fields = calls.pop()
     assert op == "blender_save" and fields["repository"]
-    with patch("tkinter.messagebox.askyesno", return_value=False):
+    with patch("codex_pair.ui_pages.askyesno", return_value=False):
         blender_panel.save(window, state, ("a" * 32,), request, discard=True)
     assert not calls
 
@@ -380,14 +387,14 @@ def exercise_git(window, invoke):
         captured.append((op, fields))
 
     desktop.dialogs.reference(window, state, request)
-    dialog = window.grab_current()
+    dialog = ui_pages.current(window)
     delivery = next(w for w in widgets(dialog) if w.winfo_class() == "TCombobox")
     delivery.current(2)
     invoke(dialog, "Проверить эталон…")
     op, fields = captured.pop()
     assert op == "preview_reference" and fields["delivery"] == "iroh"
     desktop.dialogs.compose(window, state, request, "edit")
-    dialog = window.grab_current()
+    dialog = ui_pages.current(window)
     box = next(w for w in widgets(dialog) if w.winfo_class() == "Listbox")
     box.selection_set(0, "end")
     next(w for w in widgets(dialog) if w.winfo_class() == "Text").insert("1.0", "Adjust both")
@@ -396,7 +403,7 @@ def exercise_git(window, invoke):
     assert op == "preview_dispatch" and fields["action"] == "edit"
     assert [fields["args"]["file"], *fields["args"]["also"]] == files
     desktop.dialogs.compose(window, state, request, "edit")
-    dialog = window.grab_current()
+    dialog = ui_pages.current(window)
     next(w for w in widgets(dialog) if w.winfo_class() == "Text").insert("1.0", "Create Coin")
     next(w for w in widgets(dialog) if w.winfo_class() == "TEntry").insert(0, "Assets/Coin.cs")
     invoke(dialog, "Проверить отправку…")
@@ -404,7 +411,7 @@ def exercise_git(window, invoke):
     assert op == "preview_dispatch" and fields["args"]["file"] == "Assets/Coin.cs"
     assert fields["args"]["create_script"] and not fields["args"]["also"]
     desktop.git_dialogs.create(window, state, request)
-    dialog = window.grab_current()
+    dialog = ui_pages.current(window)
     dialog.update_idletasks()
     assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
     member, area, delivery = [w for w in widgets(dialog) if w.winfo_class() == "TCombobox"]
@@ -428,8 +435,8 @@ def exercise_git(window, invoke):
                 received=True, sent=True, delivery="iroh", scope="snapshot", requested=False,
                 undone=False, branch="teamwork/test", source="main", base="b"*40)
     desktop.git_dialogs.manage(window, state, request, task)
-    invoke(window.grab_current(), "Тесты…")
-    dialog = window.grab_current()
+    invoke(ui_pages.current(window), "Тесты…")
+    dialog = ui_pages.current(window)
     next(w for w in widgets(dialog) if w.winfo_class() == "TEntry").insert(0, "test_main.py")
     invoke(dialog, "Проверить состав…")
     op, fields = captured.pop()
@@ -438,7 +445,7 @@ def exercise_git(window, invoke):
     state["git"].update(mode="pr", repo="demo/repo")
     stale = dict(task, live=False, renewable=True)
     desktop.git_dialogs.manage(window, state, request, stale, compare=True)
-    dialog = window.grab_current()
+    dialog = ui_pages.current(window)
     assert {w.cget("text") for w in widgets(dialog) if w.winfo_class() == "TButton"} == {
         "Перепроверить…", "Снять резерв…", "Закрыть",
     }
@@ -448,8 +455,8 @@ def exercise_git(window, invoke):
     pending = dict(task, state="pending", scope="agent", context=files, received=False)
     state["edits"] = [dict(id=pending["id"], task=pending)]
     desktop.git_dialogs.manage(window, state, request, pending)
-    invoke(window.grab_current(), "Переназначить…")
-    invoke(window.grab_current(), "Проверить отправку…")
+    invoke(ui_pages.current(window), "Переназначить…")
+    invoke(ui_pages.current(window), "Проверить отправку…")
     op, fields = captured.pop()
     assert op == "preview_reassign" and fields == {"id": pending["id"], "to": "gamma", "revision": 1}
     for label, action, publication in [
@@ -458,7 +465,7 @@ def exercise_git(window, invoke):
         ("Сверить слияние PR…", "pr-inspect", "published"),
     ]:
         desktop.git_dialogs.manage(window, state, request, dict(task, publication=publication))
-        dialog = window.grab_current()
+        dialog = ui_pages.current(window)
         dialog.update_idletasks()
         assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
         invoke(dialog, label)
@@ -470,17 +477,73 @@ def exercise_git(window, invoke):
         ("Сверить ветку…", "branch-inspect", "published"),
     ]:
         desktop.git_dialogs.manage(window, state, request, dict(task, publication=publication))
-        dialog = window.grab_current()
+        dialog = ui_pages.current(window)
         assert all("PR" not in w.cget("text") for w in widgets(dialog) if w.winfo_class() == "TButton")
         invoke(dialog, label)
         op, fields = captured.pop()
         assert op == "preview_git" and fields["action"] == action
     conflict = dict(action="merge", plan={"clean": False, "conflicts": {"main.py": "demo"}})
     desktop.git_dialogs.preview(window, conflict, lambda: captured.append(False))
-    dialog = window.grab_current()
+    dialog = ui_pages.current(window)
     assert all(w.cget("text") != "Подтвердить" for w in widgets(dialog) if w.winfo_class() == "TButton")
     invoke(dialog, "Закрыть")
     assert not captured
+
+
+def exercise_layout(window, menu, table):
+    """Measure mapped controls, including each notebook tab, after real Tk layout."""
+    shell = window.navigation.shell
+    tabs = next(w for w in widgets(shell.panes["settings"]) if w.winfo_class() == "TNotebook")
+    tracked = {"Чаты…", "Скрыть", "Остановить все связи", "Права", "Копировать JSON"}
+
+    def buttons():
+        window.update_idletasks()
+        return [w for w in widgets(window) if w.winfo_ismapped() and w.winfo_class() in ("TButton", "TMenubutton")]
+
+    def measure():
+        visible = buttons()
+        for control in visible:
+            w, x = control.winfo_width(), control.winfo_rootx() - window.winfo_rootx()
+            h, y = control.winfo_height(), control.winfo_rooty() - window.winfo_rooty()
+            assert w >= control.winfo_reqwidth() and h >= control.winfo_reqheight() and x >= 0 and y >= 0 and (
+                x + w <= window.winfo_width() and y + h <= window.winfo_height()
+            ), (size, lang, theme, shell.selected, control.cget("text"), x, y, w, h,
+                control.winfo_reqwidth(), control.winfo_reqheight())
+        return visible
+
+    for size in ("800x500", "1120x665"):
+        window.geometry(size)
+        window.update()
+        assert (window.winfo_width(), window.winfo_height()) == tuple(map(int, size.split("x")))
+        for lang, theme in (("Русский", 3), ("Русский", 4), ("English", 3), ("English", 4)):
+            menu.invoke(lang)
+            menu.invoke(theme)
+            shell.home()
+            assert len(measure()) == 5
+            shell.show()
+            found = {}
+            for key, nav in shell.navbuttons.items():
+                nav.invoke()
+                assert shell.selected == key
+                if key == "settings":
+                    for tab in tabs.tabs():
+                        tabs.select(tab)
+                        for item in measure():
+                            if item.cget("text") in tracked:
+                                found[item.cget("text")] = (item.winfo_width(), item.winfo_reqwidth())
+                    tabs.select(0)
+                else:
+                    measure()
+                    if key == "team":
+                        space = table.winfo_height()
+                        assert space >= 128, (size, lang, theme, space)
+            if lang == "Русский":
+                assert set(found) == tracked, found
+            print("Panel", size, lang, ("light", "dark")[theme - 3], "roster", space, found, flush=True)
+    menu.invoke("Русский")
+    menu.invoke("Светлая тема")
+    shell.select("team")
+    window.update_idletasks()
 
 
 def exercise(window):
@@ -493,15 +556,23 @@ def exercise(window):
             buttons = {w.cget("text"): w for w in controls}
             qr = tk.PhotoImage(master=window, data=desktop.invites.qr_png("teamwork://invite/demo"))
             assert qr.width() == qr.height() > 100
-            folders = next(w for w in widgets(window) if w.winfo_class() == "TCombobox")
+            shell = window.navigation.shell
             if not completed:
-                buttons["Codex"].invoke()
+                if not shell.cta.winfo_ismapped() or not all(b.winfo_ismapped() for b in shell.shortcuts.values()):
+                    window.after(50, step)
+                    return
+                visible = [w for w in widgets(window) if w.winfo_ismapped()
+                           and w.winfo_class() in ("TButton", "TMenubutton")]
+                assert 3 <= len(visible) <= 5, [w.cget("text") for w in visible]
+                shell.providers.invoke("Codex")
                 completed.append("connect")
-            elif completed == ["connect"] and folders.cget("values"):
-                folders.current(0)
-                folders.event_generate("<<ComboboxSelected>>")
+            elif completed == ["connect"] and shell.folders:
+                shell.recent_list.focus("0")
+                shell.recent_list.event_generate("<Return>")
+                if not shell.recent_list.focus_get() == shell.recent_list:
+                    shell.recent("demo")
                 completed.append("open")
-            table = next(w for w in widgets(window) if w.winfo_class() == "Treeview")
+            table = next(w for w in widgets(shell.panes["team"]) if w.winfo_class() == "Treeview")
             if not table.exists("beta"):
                 window.after(50, step)
                 return
@@ -510,12 +581,12 @@ def exercise(window):
             assert table.get_children() == ("beta",)
             table.selection_set("beta")
             buttons["Чаты…"].invoke()
-            dialog = window.grab_current()
-            assert isinstance(dialog, tk.Toplevel) and dialog.title() == "Чаты приложений"
+            dialog = ui_pages.current(window)
+            assert isinstance(dialog, ui_pages.Page) and dialog.title() == "Чаты приложений"
             dialog.destroy()
             desktop.activity.show(window,[{"event":"model_allowed","attachment":1,"id":"b"*32,
                                           "kind":"task","side":"in","timestamp":123}],lambda op: None)
-            dialog = window.grab_current()
+            dialog = ui_pages.current(window)
             assert dialog.title()=="Журнал действий"
             events=next(w for w in widgets(dialog) if w.winfo_class()=="Treeview")
             assert len(events.get_children()) == 1
@@ -525,27 +596,28 @@ def exercise(window):
             dialog.destroy()
             buttons["Карточка"].invoke()
             member = next(w for w in widgets(window)
-                          if isinstance(w, tk.Toplevel) and "beta" in w.title())
+                          if isinstance(w, ui_pages.Page) and "beta" in w.title())
             member.update_idletasks()
             assert member.winfo_reqwidth() <= 800
             sync = next(w for w in widgets(member)
                         if w.winfo_class() == "TButton" and w.cget("text") == "Синхронизировать")
             assert sync.instate(["!disabled"])
+            member.destroy()
             board = next(w for w in widgets(window) if w.winfo_class() == "Treeview" and w.exists("outgoing"))
             board.selection_set("outgoing")
             buttons["Переназначить…"].invoke()
-            dialog = window.grab_current()
+            dialog = ui_pages.current(window)
             assert (
-                isinstance(dialog, tk.Toplevel)
+                isinstance(dialog, ui_pages.Page)
                 and dialog.title() == "Переназначить задание"
             )
             target = next(w for w in widgets(dialog) if w.winfo_class() == "TCombobox")
             assert tuple(target.cget("values")) == ("gamma",)
             dialog.destroy()
             buttons["Разделить…"].invoke()
-            group = window.grab_current()
+            group = ui_pages.current(window)
             assert (
-                isinstance(group, tk.Toplevel) and group.title() == "Разделить работу"
+                isinstance(group, ui_pages.Page) and group.title() == "Разделить работу"
             )
 
             def invoke(dialog, label):
@@ -556,28 +628,28 @@ def exercise(window):
                 ).invoke()
 
             invoke(group, "Добавить часть")
-            edit = window.grab_current()
+            edit = ui_pages.current(window)
             assert edit is not group and edit.title().endswith("1")
             next(w for w in widgets(edit) if w.winfo_class() == "Text").insert(
                 "1.0", "test task"
             )
             invoke(edit, "Сохранить часть")
-            assert window.grab_current() is group
+            assert ui_pages.current(window) is group
             parts = next(w for w in widgets(group) if w.winfo_class() == "Treeview")
             assert len(parts.get_children()) == 1
             invoke(group, "Убрать")
             assert not parts.get_children()
             invoke(group, "Импорт плана")
-            paste = window.grab_current()
+            paste = ui_pages.current(window)
             assert paste.title() == "Импорт плана"
             body = next(w for w in widgets(paste) if w.winfo_class() == "Text")
             body.insert("1.0", '[{"id":"a","text":"loop","after":["a"]}]')
             invoke(paste, "Проверить план")
-            assert window.grab_current() is paste and not parts.get_children()
+            assert ui_pages.current(window) is paste and not parts.get_children()
             body.delete("1.0", "end")
             body.insert("1.0", '[{"id":"review","text":"check","review_of":"work"},{"id":"work","text":"write"}]')
             invoke(paste, "Проверить план")
-            assert window.grab_current() is group and len(parts.get_children()) == 2
+            assert ui_pages.current(window) is group and len(parts.get_children()) == 2
             assert parts.set("1", "text") == "write" and str(parts.set("2", "check")) == "1"
             group.destroy()
             from codex_pair import planning
@@ -601,7 +673,7 @@ def exercise(window):
                 },
                 lambda *a, **kw: None,
             )
-            group = window.grab_current()
+            group = ui_pages.current(window)
             assert group.title() == "Сводка группы"
             assert "test result" in next(
                 w for w in widgets(group) if w.winfo_class() == "Text"
@@ -616,8 +688,8 @@ def exercise(window):
                 ("Написать всем", "Общий чат"),
             ):
                 buttons[action].invoke()
-                dialog = window.grab_current()
-                assert isinstance(dialog, tk.Toplevel) and dialog.title() == title
+                dialog = ui_pages.current(window)
+                assert isinstance(dialog, ui_pages.Page) and dialog.title() == title
                 if action == "Права":
                     tabs = next(w for w in widgets(dialog) if w.winfo_class() == "TNotebook")
                     tabs.select(1)
@@ -633,23 +705,58 @@ def exercise(window):
                         choose.event_generate("<<ComboboxSelected>>")
                         assert checks[1].instate(["selected"]) == enabled
                 dialog.destroy()
-            menu_button = next(w for w in widgets(window) if w.winfo_class() == "TMenubutton")
+            menu_button = next(w for w in widgets(window) if w.winfo_class() == "TMenubutton"
+                               and w.cget("text") == "Настройки")
             menu = menu_button.nametowidget(menu_button.cget("menu"))
             menu.invoke("English")
             assert buttons["Права"].cget("text") == "Permissions"
             assert table.heading("#0","text") == "Member"
             menu.invoke("Dark theme")
-            assert window.cget("background") == "#112326"
+            assert window.cget("background") == "#151d2b"
             buttons["Права"].invoke()
-            dialog = window.grab_current()
+            dialog = ui_pages.current(window)
             assert dialog.title() == "Project permissions"
             dialog.destroy()
             menu.invoke("Русский")
             menu.invoke("Светлая тема")
             assert buttons["Права"].cget("text") == "Права"
-            assert window.cget("background") == "#f3f6f5"
+            assert window.cget("background") == "#f5f7fb"
+            search.delete(0, "end")
+            exercise_layout(window, menu, table)
+            table.selection_set("gamma")
+            window.update_idletasks()
+            buttons["Поручить задание"].invoke()
+            dialog = ui_pages.current(window)
+            assert next(w for w in widgets(dialog) if w.winfo_class() == "TCombobox").get() == "gamma"
+            dialog.destroy()
+            buttons["Права на файлы"].invoke()
+            dialog = ui_pages.current(window)
+            tabs = next(w for w in widgets(dialog) if w.winfo_class() == "TNotebook")
+            assert tabs.tab(tabs.select(), "text") == "Файлы"
+            dialog.destroy()
+            chat = shell.chat
+            shell.select("chat")
+            window.update_idletasks()
+            assert not chat.peer and chat.submit.instate(["disabled"])
+            chat.target.current(0)
+            chat.pick(None)
+            assert chat.peer == "beta" and chat.areas == ["art"]
+            chat.body.insert("1.0", "Only to beta")
+            chat.target.current(1)
+            chat.pick(None)
+            assert chat.peer == "gamma" and not chat.text()
+            chat.target.current(0)
+            chat.pick(None)
+            assert chat.text() == "Only to beta"
+            chat.kind.current(1)
+            chat.pick_mode(None)
+            assert chat.mode == "send" and not chat.text()
+            chat.update(dict(sample(), public_id="gamma"))
+            assert not chat.text() and not chat.drafts and not chat.peer
+            chat.update(shell.state)
+            shell.select("team")
             exercise_git(window, invoke)
-            assert "Новый проект" in buttons
+            assert {"Создать проект", "Присоединиться по ссылке", "Открыть проект…"} <= buttons.keys()
             exercise_projects(window, invoke)
             exercise_profile(window, invoke)
             exercise_contact(window, invoke)
@@ -671,7 +778,7 @@ def exercise(window):
                 captured_profiles.append((op,fields))
 
             desktop.team_controls.create(window,"folder",capture)
-            new_project=window.grab_current()
+            new_project=ui_pages.current(window)
             next(w for w in widgets(new_project) if w.winfo_class()=="TEntry").insert(0,"alice")
             radios=[w for w in widgets(new_project) if w.winfo_class()=="TRadiobutton"]
             assert len(radios)==2
@@ -681,7 +788,7 @@ def exercise(window):
             view=sample()
             view["invite"].update(revision=1,members=view["team"])
             desktop.team_controls.show(window,view,capture,lambda value: None)
-            manage=window.grab_current()
+            manage=ui_pages.current(window)
             assert manage.title()=="Настройки команды"
             invoke(manage,"Синхронизировать")
             op,fields=captured_profiles.pop()
@@ -697,7 +804,7 @@ def exercise(window):
             desktop.member_editor.editor(
                 window, sample(), lambda op, **args: captured_profiles.append((op, args)), "beta"
             )
-            profile = window.grab_current()
+            profile = ui_pages.current(window)
             assert profile.title() == "Профиль участника"
             title = [w for w in widgets(profile) if w.winfo_class() == "TEntry"][2]
             title.delete(0, "end")
@@ -716,6 +823,9 @@ def exercise(window):
                 and w.cget("text") == "Сохранить новую версию"
             ).invoke()
             assert captured == [(3, preset)]
+            while ui_pages.current(window):
+                ui_pages.current(window).destroy()
+            assert not any(isinstance(w, tk.Toplevel) for w in widgets(window))
             completed[:] = ["panel"]
             window.tk.call(window.protocol("WM_DELETE_WINDOW"))
             return
@@ -751,7 +861,7 @@ def exercise(window):
 
     window.report_callback_exception = fail
     window.after(100, step)
-    window.after(10000, lambda: fail(None, TimeoutError(), None))
+    window.after(30000, lambda: fail(None, TimeoutError(), None))
     original(window)
     if errors:
         raise errors[0]
@@ -763,18 +873,19 @@ def install(names, report, *, create_shortcut, registered):
     report("OK")
 
 
-with (
-    tempfile.TemporaryDirectory() as home,
-    patch.object(tk.Tk, "mainloop", exercise),
-    patch("webbrowser.open", side_effect=AssertionError),
-    patch("graphical.shortcut", side_effect=AssertionError),
-):
-    graphical.launch(
-        install, lambda: {"codex": False, "claude": True, "gemini": False}, Path(home)
-    )
-    graphical.launch(
-        install, lambda: {"codex": False, "claude": True, "gemini": False}, Path(home),
-        bundled=False, intel=True,
-    )
-    with patch.object(desktop.Workspace, "call", demo), patch.object(Path, "home", return_value=Path(home)):
-        desktop.launch()
+if __name__ == "__main__":
+    with (
+        tempfile.TemporaryDirectory() as home,
+        patch.object(tk.Tk, "mainloop", exercise),
+        patch("webbrowser.open", side_effect=AssertionError),
+        patch("graphical.shortcut", side_effect=AssertionError),
+    ):
+        graphical.launch(
+            install, lambda: {"codex": False, "claude": True, "gemini": False}, Path(home)
+        )
+        graphical.launch(
+            install, lambda: {"codex": False, "claude": True, "gemini": False}, Path(home),
+            bundled=False, intel=True,
+        )
+        with patch.object(desktop.Workspace, "call", demo), patch.object(Path, "home", return_value=Path(home)):
+            desktop.launch()

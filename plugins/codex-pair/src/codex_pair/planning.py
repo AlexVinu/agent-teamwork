@@ -116,28 +116,25 @@ def summary(plan):
 
 
 def popup(window, title):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(title)
-    dialog.transient(window)
-    dialog.grab_set()
     panel = ttk.Frame(dialog, padding=14)
     panel.pack(fill="both", expand=True)
 
     def close():
         dialog.destroy()
-        if isinstance(window, tk.Toplevel) and window.winfo_exists():
-            window.grab_set()
 
-    dialog.protocol("WM_DELETE_WINDOW", close)
-    dialog.bind("<Escape>", lambda event: close())
+    dialog.on_back = close
     return dialog, panel, close
 
 
 def editor(window, state, index, existing, accept):
-    from tkinter import messagebox, ttk
+    from . import ui_pages as pages
+    from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
 
     dialog, panel, close = popup(window, tr("Часть задания") + " · " + str(index))
@@ -209,7 +206,7 @@ def editor(window, state, index, existing, accept):
             if "source" in existing:
                 result = checked_part(dict(result, source=existing["source"]), index)
         except ValueError as exc:
-            messagebox.showerror(
+            pages.showerror(
                 tr("Часть задания"), tr(safe_error(exc)), parent=dialog
             )
             return

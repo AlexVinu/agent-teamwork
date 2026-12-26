@@ -200,21 +200,209 @@ def summary(plan):
     return "\n".join(lines)
 
 
+TEXT_TEMPLATES = {
+    "Поручать": ("out.task", "in.answer"),
+    "Выполнять": ("in.task", "out.answer"),
+    "Переписка": ("in.message", "out.message"),
+    "В обе стороны": ("in.message", "out.message", "out.task", "in.task", "out.answer", "in.answer"),
+}
+TEMPLATE_DETAILS = {
+    "Поручать": "Вы отправляете задания и принимаете ответы. Участнику нужно выбрать «Выполнять».",
+    "Выполнять": "Вы принимаете задания и отвечаете вручную. Главе нужно выбрать «Поручать».",
+    "Переписка": "Обе стороны могут отправлять и получать сообщения, если выберут «Переписка».",
+    "В обе стороны": "Разрешите друг другу переписку, задания и ответы в обоих направлениях.",
+}
+
+
+def local_mode(state, key):
+    if key not in state["team"] or key == state["public_id"]:
+        return "—"
+    if state.get("paused") or key in state["isolated"] or state.get("sync", {}).get(key, {}).get("state") == "conflict":
+        return "Заблокировано"
+    policy = state["policy"]
+    if not permissions.any_exchange(policy, key):
+        return "Нет обмена"
+    directions = set(access(policy, key, state["accept_files"])["directions"])
+    return next((title for title, codes in TEXT_TEMPLATES.items() if directions == set(codes)), "Свои права")
+
+
+def guidance(state, key):
+    """Distinguish local authorization from membership, a running worker and a known live peer."""
+    if state.get("paused"):
+        return tr("Обмен приостановлен. Откройте настройки управления проектом.")
+    if not state["revision"]:
+        return tr("Профиль готов. Для вступления откройте приглашение главы.")
+    if not key:
+        if len(state["team"]) == 1:
+            return tr("Пригласите участника. После вступления каждый выберет свои права.")
+        return tr("Выберите участника, чтобы проверить права и доступность.")
+    if key not in state["team"]:
+        return tr("По правилам этого проекта вы можете связываться только с главами.")
+    if key in state["isolated"] or state.get("sync", {}).get(key, {}).get("state") == "conflict":
+        return tr("Обмен заблокирован. Проверьте карантин и состав команды в настройках.")
+    policy = state["policy"]
+    name = state["team"][key]["name"]
+    if not permissions.any_exchange(policy, key):
+        return name + " · " + tr("В проекте. Выберите «Права участника». Свои права второй участник настраивает сам.")
+    mode = local_mode(state, key)
+    worker = state.get("worker") or {}
+    if not state.get("running") and not worker:
+        status = tr("На обоих устройствах выберите режим через «Связь выключена» вверху.")
+    elif key in worker.get("contacts", {}):
+        status = tr("Был контакт. Готовность к обмену зависит и от прав второй стороны.")
+    else:
+        status = tr("Связь запущена. Доступность второй стороны пока неизвестна.")
+    return name + " · " + tr(mode) + " · " + status
+
+
+def direction_summary(access):
+    if not access["directions"]:
+        return tr("Обмен закрыт")
+    lines = []
+    for side, label in permissions.SIDES.items():
+        items = [tr(caption) for kind, caption in permissions.ACTIONS.items()
+                 if f"{side}.{kind}" in access["directions"]]
+        lines.append(tr(label) + " · " + (", ".join(items) or tr("нет")))
+    return "      ".join(lines)
+
+
+def text_preview(plan, *, active=False):
+    """Keep revocations and queue side effects visible before the confirm button."""
+    lines = [tr("После изменения") + "    " + direction_summary(plan["after"])]
+    if plan["add_contact"]:
+        lines.append(tr("Добавить участника в разрешённые контакты этого профиля."))
+    if plan["before"]["auto"] or plan["before"]["fallback"]:
+        lines.append(tr(MANUAL))
+    for field, label in (("removed", "Отозвать персональные разрешения на файлы"),
+                         ("cancelled", "Отменятся отправки этому участнику"),
+                         ("blocked", "Остановятся зависимые задания"),
+                         ("running", "Прервётся выполнение"),
+                         ("approvals", "Истекут запросы подтверждения")):
+        if plan[field]:
+            lines.append(tr(label) + " · " + ", ".join(plan[field]))
+    if active or plan["before"]["directions"] or plan["approvals"] or plan["running"]:
+        lines.append(tr("Текущие автоответы профиля остановятся. Неподтверждённые запросы нужно будет создать заново."))
+    return "\n".join(lines)
+
+
+def quick(window, state, key, request, *, connection=None):
+    """Preview a single peer's effective rights before a distinct, explicit local decision."""
+    from tkinter import ttk
+    from . import controls, ui_pages as pages, ui_shell
+
+    check(available(state, key), CHANGED)
+    policy = state["policy"]
+    contact = state["team"][key]
+    old = access(policy, key, state["accept_files"])
+    box = pages.Page(window, tr("Права участника"))
+    box.connection_choice = connection
+    body = ttk.Frame(box, padding=(22, 16))
+    body.pack(fill="both", expand=True)
+    project = (state["invite"].get("project") or {}).get("title", "")
+    heading = "  ·  ".join(filter(None, (project, contact["name"], contact["role"])))
+    ttk.Label(body, text=heading, style="Section.TLabel", wraplength=680).pack(anchor="w")
+    ttk.Label(body, text=tr("Открытый ключ участника") + " · " + key, style="Muted.TLabel",
+              wraplength=700).pack(anchor="w", pady=(2, 10))
+    ttk.Label(body, text=tr("Сейчас") + "    " + direction_summary(old),
+              wraplength=680).pack(anchor="w", pady=(0, 10))
+    ttk.Label(body, text=tr("Доступ на этом устройстве"), style="Strong.TLabel").pack(anchor="w", pady=(0, 6))
+    row = ui_shell.flow(body)
+    buttons = {}
+    detail = ttk.Label(body, wraplength=680)
+    detail.pack(fill="x", pady=(0, 8))
+    review = ttk.Label(body, wraplength=670, justify="left", style="Highlight.TLabel")
+    review.pack(fill="x", pady=(0, 9))
+    actions = ui_shell.flow(body)
+    approved = None
+
+    def commit():
+        if approved is not None:
+            view, fields = approved
+            request("apply_contact", parent=box, confirmed=view, **fields)
+
+    def show_review():
+        if approved is not None:
+            controls.confirm(box, tr("Все изменения"), summary(approved[0]), None)
+
+    apply = ui_shell.button(actions, tr("Подтвердить права"), commit, primary=True)
+    ui_shell.button(actions, tr("Пока не разрешать"), box.destroy)
+    details = ui_shell.button(actions, tr("Все изменения"), show_review)
+    details.configure(state="disabled")
+    ttk.Label(body, text=tr("Изменения действуют только на этом устройстве. У второй стороны свои разрешения."),
+              wraplength=680, style="Muted.TLabel").pack(anchor="w")
+
+    def manual():
+        box.destroy()
+        editor(window, state, key, request)
+
+    def complete(view, fields):
+        nonlocal approved
+        if not box.winfo_exists():
+            return
+        review.configure(text=text_preview(view, active=bool((state.get("worker") or {}).get("auto"))))
+        approved = view, fields
+        apply.configure(state="normal")
+        details.configure(state="normal")
+        for control in buttons.values():
+            control.configure(state="normal")
+        box.resize()
+
+    def choose(name):
+        nonlocal approved
+        approved = None
+        apply.configure(state="disabled")
+        details.configure(state="disabled")
+        for title, control in buttons.items():
+            control.configure(style="Current.TButton" if name == title else "TButton")
+        row.schedule()
+        codes = TEXT_TEMPLATES[name]
+        detail.configure(text=tr(TEMPLATE_DETAILS[name]) + "\n" +
+                         tr("Только текст. Файлы, автоответы и сеть не включаются."))
+        if set(codes) == set(old["directions"]) and not (old["auto"] or old["fallback"]):
+            review.configure(text=tr("Эти права уже действуют."))
+            return
+        if not all(code.split(".")[1] in policy["types"] for code in codes):
+            review.configure(text=tr(BLOCKED))
+            return
+        review.configure(text=tr("Подождите…"))
+        for control in buttons.values():
+            control.configure(state="disabled")
+        request("preview_contact", parent=box, key=key, profile=state["public_id"],
+                revision=state["revision"], epoch=state["policy_state"]["epoch"],
+                directions=list(codes), files=[])
+
+    def failed(message):
+        review.configure(text=message)
+        for control in buttons.values():
+            control.configure(state="normal")
+
+    box.preview_rights = complete
+    box.failed_rights = failed
+    for name in TEXT_TEMPLATES:
+        buttons[name] = ui_shell.button(row, tr(name), lambda title=name: choose(title))
+    buttons["custom"] = ui_shell.button(row, tr("Настроить вручную"), manual)
+    active = next((title for title, codes in TEXT_TEMPLATES.items() if set(old["directions"]) == set(codes)), None)
+    if active or not old["directions"]:
+        choose(active or ("Поручать" if state["public_id"] in state["heads"] else "Выполнять"))
+    else:
+        apply.configure(state="disabled")
+        detail.configure(text=tr("Действуют индивидуальные настройки. Выберите шаблон или настройте вручную."))
+        review.configure(text=tr("Изменения вступят в силу только после подтверждения."))
+
+
 def editor(window, state, key, request):
+    from . import ui_pages as pages, ui_shell
     import tkinter as tk
     from pathlib import Path
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, ttk
 
     from .privacy import safe_error
 
     check(available(state, key), CHANGED)
     policy = state["policy"]
     old = access(policy, key, state["accept_files"])
-    box = tk.Toplevel(window)
+    box = pages.Page(window)
     box.title(tr("Права участника"))
-    box.transient(window)
-    box.grab_set()
-    box.bind("<Escape>", lambda _: box.destroy())
     page = ttk.Frame(box, padding=14)
     page.pack(fill="both", expand=True)
     member = state["team"][key]
@@ -238,17 +426,11 @@ def editor(window, state, key, request):
         for code, flag in flags.items():
             flag.set(code in codes)
 
-    presets = ttk.Frame(page)
-    presets.pack(fill="x", pady=6)
-    for title, codes in (
-        ("Поручать", ("out.task", "in.answer")),
-        ("Выполнять", ("in.task", "out.answer")),
-        ("Переписка", ("in.message", "out.message")),
-        ("Закрыть обмен", ()),
-    ):
+    presets = ui_shell.flow(page)
+    for title, codes in (*TEXT_TEMPLATES.items(), ("Закрыть обмен", ())):
         allowed = all(code.split(".")[1] in policy["types"] for code in codes)
-        ttk.Button(presets, text=tr(title), command=lambda c=codes: preset(c),
-                   state="normal" if allowed else "disabled").pack(side="left", padx=2)
+        ui_shell.button(presets, tr(title), lambda c=codes: preset(c)).configure(
+            state="normal" if allowed else "disabled")
     if set(policy["types"]) != {"task", "message", "answer"}:
         ttk.Label(page, text=tr(BLOCKED), wraplength=560).pack(anchor="w")
     ttk.Label(page, text=tr("Файлы для отправки") + " · " + tr("Выберите файлы только для этого участника."),
@@ -275,7 +457,7 @@ def editor(window, state, key, request):
         try:
             relative = {safe_name(Path(name).relative_to(state["project"]).as_posix()) for name in names}
         except ValueError:
-            messagebox.showerror(box.title(), tr("Выберите безопасные файлы внутри проекта."), parent=box)
+            pages.showerror(box.title(), tr("Выберите безопасные файлы внутри проекта."), parent=box)
             return
         selected.update(relative - common)
         flags["out.file"].set(True)

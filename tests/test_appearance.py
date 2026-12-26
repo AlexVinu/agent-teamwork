@@ -94,7 +94,7 @@ class AppearanceTests(unittest.TestCase):
         obj.window = Mock()
         obj.alerts = Mock()
         obj.alerts.get.return_value = True
-        with patch("tkinter.messagebox.askyesno", return_value=False) as prompt:
+        with patch("codex_pair.ui_pages.askyesno", return_value=False) as prompt:
             obj.allow_alerts()
         self.assertEqual(prompt.call_args.kwargs["default"], "no")
         obj.alerts.set.assert_called_once_with(False)

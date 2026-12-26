@@ -77,15 +77,13 @@ def request_change(request, state, window, decision, **options):
 
 
 def show(window, state, request):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
 
     status = state["participation"]["profile_change"]
-    box = tk.Toplevel(window)
-    box.transient(window)
+    box = pages.Page(window)
     box.title(tr("Профиль участника"))
-    box.grab_set()
-    box.bind("<Escape>", lambda _: box.destroy())
     page = ttk.Frame(box, padding=16)
     page.pack(expand=True, fill="both")
     peer = status["peer"]

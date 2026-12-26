@@ -111,14 +111,12 @@ def rows(records, *, files=False, search=""):
 
 
 def show(window, records, request):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Журнал действий"))
-    dialog.transient(window)
-    dialog.grab_set()
-    dialog.bind("<Escape>", lambda event: dialog.destroy())
     box = ttk.Frame(dialog, padding=14)
     box.pack(fill="both", expand=True)
     filters = ttk.Frame(box)

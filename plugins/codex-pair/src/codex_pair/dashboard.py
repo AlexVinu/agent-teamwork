@@ -37,8 +37,9 @@ ENTRY = Path(__file__).resolve().parents[2] / "main.py"
 
 
 class Panel:
-    def __init__(self, home=None, agent=None, hub=None):
+    def __init__(self, home=None, agent=None, hub=None, *, desktop=False):
         self.hub = hub
+        self.desktop = desktop
         self.agent = agent
         self.home = home or Path.home() / ".local/share/codex-teamwork"
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -399,7 +400,7 @@ class Panel:
             elif op not in ("status", "open", "stop"):
                 raise ValueError("Неизвестное действие")
             return {
-                **screens.snapshot(p),
+                **screens.snapshot(p, desktop=self.desktop),
                 "folders": self.folders(),
                 "chat_until": self.exchange.expires if self.exchange and
                     self.exchange.root == p.root and self.exchange.alive() else None,
@@ -449,7 +450,7 @@ class Workspace:
                 check(self.panels[agent.id].agent.model == agent.model,
                       "Чтобы изменить лимиты, перезапустите панель")
             if agent.id not in self.panels:
-                panel = Panel(agent.home, agent, self.hub)
+                panel = Panel(agent.home, agent, self.hub, desktop=self.desktop)
                 legacy = agent.base / "folders.json"
                 if (
                     provider == "codex"

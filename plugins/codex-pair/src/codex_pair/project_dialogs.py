@@ -22,14 +22,12 @@ COMPATIBILITY = "Для приглашения с особыми настрой�
 
 
 def dialog(window, title):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
 
-    box = tk.Toplevel(window)
-    box.transient(window)
+    box = pages.Page(window)
     box.title(tr(title))
-    box.grab_set()
-    box.bind("<Escape>", lambda _: box.destroy())
     page = ttk.Frame(box, padding=18)
     page.pack(fill="both", expand=True)
     return box, page
@@ -55,34 +53,49 @@ def entry(page, title, initial=""):
 
 
 def create(window, path, request):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import ttk
 
-    box, page = dialog(window, "Новый проект")
-    line(page, str(path))
-    title = entry(page, "Название проекта")
-    name = entry(page, "Ваше имя в проекте · a–z, 0–9, _ и -")
+    box, page = dialog(window, "Создать проект")
+    ttk.Label(page, text=str(path), style="Muted.TLabel", wraplength=680).pack(anchor="w", pady=(0, 10))
+    fields = ttk.Frame(page)
+    fields.pack(fill="x", pady=(0, 4))
+    fields.columnconfigure((0, 1), weight=1, uniform="names")
+
+    def field(column, label, initial):
+        ttk.Label(fields, text=tr(label), style="Strong.TLabel").grid(row=0, column=column, sticky="w")
+        value = ttk.Entry(fields, width=22)
+        value.insert(0, initial)
+        value.grid(row=1, column=column, sticky="ew", padx=(0, 14), pady=5)
+        return value
+
+    title = field(0, "Название проекта", tr("Мой проект"))
+    name = field(1, "Ваше имя в проекте · a–z, 0–9, _ и -", "lead")
+    ttk.Label(page, text=tr("Оба названия увидят участники. Папка останется на вашем устройстве."),
+              style="Muted.TLabel", wraplength=680).pack(anchor="w", pady=(0, 6))
     line(page, tr("Контакты участников"), strong=True)
     mode = tk.StringVar(page, value=roster.HEADS)
     for code, text in roster.VISIBILITY.items():
-        ttk.Radiobutton(page, text=tr(text), value=code, variable=mode).pack(anchor="w", pady=3)
-    line(page, tr("Главы видят всех участников. Видимость закрепляется при создании проекта."))
-    line(page, tr(leadership.AUTHORITY))
-    line(page, tr(LIMITS))
+        ttk.Radiobutton(page, text=tr(text), value=code, variable=mode).pack(anchor="w", pady=1)
+    ttk.Label(page, text=tr("Видимость закрепляется при создании проекта.") + " " + tr(leadership.AUTHORITY),
+              wraplength=690, justify="left").pack(anchor="w", pady=(8, 4))
+    ttk.Label(page, text=tr(LIMITS), style="Muted.TLabel", wraplength=680).pack(anchor="w")
 
     def submit():
         try:
             label = roster.label(title.get().strip())
             user = roster.profile(name.get().strip(), [], head=True)
         except ValueError as exc:
-            messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
+            pages.showerror(box.title(), tr(safe_error(exc)), parent=box)
             return
         selected = mode.get()
         box.destroy()
         request("open", root=path, mode="owner", name=user["name"], management="managed",
                 project_title=label, visibility=selected)
 
-    ttk.Button(page, text=tr("Создать проект"), command=submit).pack(anchor="e", pady=(10, 0))
+    ttk.Button(page, text=tr("Создать проект"), command=submit, style="Primary.TButton").pack(anchor="e", pady=(10, 0))
+    title.selection_range(0, "end")
     title.focus_set()
 
 
@@ -127,7 +140,8 @@ def local_summary(plan):
 
 def direct(window, *, guest, proceed):
     """Keep the one-use link and direct addresses separate. No network activity until submit."""
-    from tkinter import messagebox, ttk
+    from . import ui_pages as pages
+    from tkinter import ttk
 
     box, page = dialog(window, "Напрямую по IP")
     line(page, tr(DIRECT))
@@ -141,20 +155,18 @@ def direct(window, *, guest, proceed):
 
     def close():
         box.destroy()
-        window.grab_set()
 
     def submit():
         try:
             options = net.network(guest=guest, internet=False, listen=local.get().strip(),
                                   remote=remote.get().strip() if guest else None)
         except ValueError as exc:
-            messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
+            pages.showerror(box.title(), tr(safe_error(exc)), parent=box)
             return
         close()
         proceed(options)
 
-    box.protocol("WM_DELETE_WINDOW", close)
-    box.bind("<Escape>", lambda _: close())
+    box.on_back = close
     bar = ttk.Frame(page)
     bar.pack(fill="x", pady=(10, 0))
     ttk.Button(bar, text=tr("Назад"), command=close).pack(side="left")
@@ -163,15 +175,67 @@ def direct(window, *, guest, proceed):
     local.focus_set()
 
 
+def quick_invite(window, state, request, copy):
+    """Preview a manual, single-use member invitation. Opening the preview starts no network."""
+    from tkinter import ttk
+
+    doc = state["invite"]
+    issuer = state["public_id"]
+    if state.get("provider") in DESKTOP_CLIENTS:
+        return invite(window, state, request, copy, local=True)
+    names = {m["name"].casefold() for m in state["team"].values()}
+    name = "member"
+    n = 1
+    while name.casefold() in names:
+        n += 1
+        name = "member_" + str(n)
+    member = roster.profile(name, [], head=False)
+    grant = dict(project=doc["project"], member=member, head=False, issuer=issuer, name=state["team"][issuer]["name"])
+    box, page = dialog(window, "Пригласить участника")
+    ttk.Label(page, text=doc["project"]["title"], style="Section.TLabel").pack(anchor="w")
+    ttk.Label(page, text=tr("ID проекта") + " · " + doc["project"]["id"], style="Muted.TLabel",
+              wraplength=700).pack(anchor="w", pady=(3, 10))
+    ttk.Label(page, text=tr("Одноразовая ссылка на 30 минут. Вы проверите заявку перед вступлением."),
+              style="Strong.TLabel", wraplength=670).pack(anchor="w")
+    ttk.Label(page, text=name + " · Member · " + tr("Может поручать и выполнять задания во всех областях."),
+              wraplength=670).pack(anchor="w", pady=(8, 3))
+    ttk.Label(page, text=tr(roster.VISIBILITY[doc["project"]["visibility"]]), wraplength=670).pack(anchor="w")
+    ttk.Label(page, text=tr("Права на обмен каждый выбирает отдельно после вступления."),
+              wraplength=670).pack(anchor="w", pady=(3, 8))
+    ttk.Label(page, text=tr("Ссылка откроет название проекта, условия вступления и открытые ключи глав из подписанной истории.")
+              + " " + tr("Передайте ссылку только приглашённому человеку. Сверьте ID проекта отдельно."),
+              wraplength=680).pack(anchor="w")
+    ttk.Label(page, text=tr(INTERNET), style="Muted.TLabel", wraplength=680).pack(anchor="w", pady=7)
+
+    def advanced():
+        box.destroy()
+        invite(window, state, request, copy)
+
+    def start():
+        box.destroy()
+        config = dict(**roster.fields(member), head=False, automatic=False, minutes=30)
+        Session(window, state, request, copy, grant=config)
+
+    from . import controls
+    buttons = ttk.Frame(page)
+    buttons.pack(fill="x", pady=(8, 0))
+    ttk.Button(buttons, text=tr("Имя, роль и другие варианты…"), command=advanced).pack(side="left")
+    ttk.Button(buttons, text=tr("Все условия"), command=lambda: controls.confirm(
+        box, tr("Условия вступления"), grant_summary(grant, heads=governance.heads(doc)), None
+    )).pack(side="left", padx=8)
+    ttk.Button(buttons, text=tr("Создать ссылку через интернет"), style="Primary.TButton", command=start).pack(side="right")
+
+
 def invite(window, state, request, copy, *, local=False):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import ttk
     from . import controls, member_editor
 
     doc = state["invite"]
     people = state.get("neighbors", [])
     if local and not people:
-        messagebox.showinfo(tr("С этого компьютера"),
+        pages.showinfo(tr("С этого компьютера"),
                             tr("Откройте эту же папку в другом профиле через «Я участник», затем вернитесь к владельцу."),
                             parent=window)
         return
@@ -249,7 +313,7 @@ def invite(window, state, request, copy, *, local=False):
             if not 1 <= duration <= 1440:
                 raise ValueError(tr("Срок от 1 до 1440 минут"))
         except ValueError as exc:
-            messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
+            pages.showerror(box.title(), tr(safe_error(exc)), parent=box)
             return
         config = dict(**roster.fields(member), head=leader.get(), automatic=automatic.get(), minutes=duration)
         if local:
@@ -285,41 +349,77 @@ def invite(window, state, request, copy, *, local=False):
 
 
 def connect(window, state, request, copy):
-    from tkinter import messagebox, ttk
+    from . import ui_pages as pages
+    import tkinter as tk
+    from tkinter import ttk
 
-    box, page = dialog(window, "Подключиться к проекту")
-    line(page, tr("На этом компьютере"), strong=True)
-    line(page, tr("Оставьте профиль открытым. У главы выберите «С этого компьютера» и укажите этот профиль."))
+    box, page = dialog(window, "Присоединиться по ссылке")
     if state.get("provider") in DESKTOP_CLIENTS:
         line(page, tr("Для профилей чата доступно только локальное подключение"))
+        line(page, tr("Оставьте профиль открытым. У главы выберите «С этого компьютера» и укажите этот профиль."))
         ttk.Button(page, text=tr("Закрыть"), command=box.destroy).pack(anchor="e", pady=(8, 0))
         return
-    line(page, tr("С другого устройства"), strong=True)
     value = entry(page, "Вставьте ссылку teamwork://project/…")
     value.configure(show="•")
     expected = entry(page, "ID проекта из другого канала · необязательно")
     line(page, tr("Сначала вы увидите условия. Ваш открытый ключ будет отправлен после согласия."))
-    line(page, tr(INTERNET))
-    line(page, tr("Для приглашения в прежнюю команду закройте окно и выберите «QR / ссылка»."))
+    line(page, tr("Ссылку из буфера проверим через интернет.") + " " + tr(INTERNET))
 
-    def submit(network=None):
-        link = value.get().strip()
+    def submit(network=None, *, clipboard=False):
+        try:
+            link = (box.clipboard_get() if clipboard else value.get()).strip()
+        except tk.TclError:
+            pages.showerror(box.title(), tr("В буфере обмена нет ссылки на проект."), parent=box)
+            return
         expected_id = expected.get().strip() or None
         try:
             net.parse(link, expected_id=expected_id)
         except ValueError as exc:
-            messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
+            pages.showerror(box.title(), tr(safe_error(exc)), parent=box)
             return
         box.destroy()
         Session(window, state, request, copy, link=link, expected_id=expected_id, network=network)
 
     bar = ttk.Frame(page)
     bar.pack(fill="x", pady=(10, 0))
-    ttk.Button(bar, text=tr("Закрыть"), command=box.destroy).pack(side="left")
     ttk.Button(bar, text=tr("Напрямую по IP…"),
-               command=lambda: direct(box, guest=True, proceed=submit)).pack(side="left", padx=8)
+               command=lambda: direct(box, guest=True, proceed=submit)).pack(side="left")
+    ttk.Button(bar, text=tr("Проверить ссылку из буфера"), style="Primary.TButton",
+               command=lambda: submit(clipboard=True)).pack(side="right", padx=(8, 0))
     ttk.Button(bar, text=tr("Проверить через интернет…"), command=submit).pack(side="right")
+    ttk.Separator(page).pack(fill="x", pady=12)
+    line(page, tr("На этом компьютере"), strong=True)
+    line(page, tr("Оставьте профиль открытым. У главы выберите «С этого компьютера» и укажите этот профиль."))
     value.focus_set()
+
+
+def start_choice(window, state, request, *, internet):
+    """Keep admission, local permissions and starting the actual connection independent."""
+    from tkinter import ttk
+
+    box, page = dialog(window, "Запуск связи")
+    ttk.Label(page, text=state["invite"]["project"]["title"], style="Section.TLabel").pack(anchor="w")
+    line(page, tr("Права сохранены на этом устройстве. Для обмена второй участник тоже должен настроить права и запустить связь."))
+    line(page, state["project"])
+    line(page, tr("Мой ключ") + " · " + state["public_id"])
+    line(page, tr("Будут передаваться состав проекта и разрешённые записи очереди. Автоответы, проверка доступности и уведомления выключены."))
+    if internet:
+        line(page, tr(INTERNET))
+        line(page, tr("Интернет-связь может использовать обнаружение и ретрансляторы iroh."))
+    else:
+        line(page, tr("На этом компьютере"))
+
+    def connect_now():
+        box.destroy()
+        request("start", network="internet" if internet else "local", count=0, presence="no",
+                share_slot=False, report_stops=False, gemini_text=False, revision=state["revision"],
+                expected=state["policy_state"])
+
+    bar = ttk.Frame(page)
+    bar.pack(fill="x", pady=12)
+    ttk.Button(bar, text=tr("Оставить связь выключенной"), command=box.destroy).pack(side="left")
+    label = "Запустить связь через интернет" if internet else "Запустить локальную связь"
+    ttk.Button(bar, text=tr(label), command=connect_now, style="Primary.TButton").pack(side="right")
 
 
 class Session:
@@ -328,16 +428,23 @@ class Session:
     def __init__(self, window, state, request, copy, *, grant=None, link=None, expected_id=None, network=None):
         self.grant, self.link = grant, link
         self.expected_id = expected_id
+        self.peer = None
         self.network = dict(internet=True) if network is None else dict(network)
         self.copy = copy
         self.events = queue.SimpleQueue()
         self.stopped = threading.Event()
         self.box, self.page = dialog(window, "Подключение к проекту")
-        self.box.protocol("WM_DELETE_WINDOW", self.stop)
-        self.box.bind("<Escape>", lambda _: self.stop())
+        self.box.on_back = self.stop
         self.render(tr("Устанавливаем соединение…"))
-        self.box.after(80, self.poll)
+        self.timer = self.box.after(80, self.poll)
+        self.box.bind("<Destroy>", self.destroyed, add="+")
         request("project_session", session=self, profile=state["public_id"], revision=state["revision"])
+
+    def destroyed(self, _event):
+        self.stopped.set()
+        if self.timer:
+            self.box.after_cancel(self.timer)
+            self.timer = None
 
     def render(self, message, *, future=None, link=None):
         import tkinter as tk
@@ -346,32 +453,36 @@ class Session:
 
         for child in self.page.winfo_children():
             child.destroy()
+        self.box.canvas.yview_moveto(0)
+        self.image = None
         if future:
-            body = ScrolledText(self.page, width=70, height=20, wrap="word")
+            body = ScrolledText(self.page, width=66, height=14, wrap="word", borderwidth=0, padx=14, pady=10)
             body.insert("1.0", message)
             body.configure(state="disabled")
             body.pack(fill="both", expand=True)
         else:
             line(self.page, message)
         if link:
-            try:
-                self.image = tk.PhotoImage(data=invites.qr_png(link))
-                ttk.Label(self.page, image=self.image).pack(pady=5)
-            except (ImportError, tk.TclError):
-                pass
             project_id, _, _ = net.parse(link)
             line(self.page, tr("ID проекта") + " · " + project_id)
             if not self.network["internet"]:
                 line(self.page, tr("Мой IP и порт") + " · " + self.network["listen"])
             share = ttk.Frame(self.page)
-            share.pack(pady=4)
-            ttk.Button(share, text=tr("Копировать ссылку"),
-                       command=lambda: self.copy(link)).pack(side="left", padx=4)
+            share.pack(anchor="w", pady=4)
+            feedback = tk.StringVar(self.page)
+
+            def copied(data, label):
+                self.copy(data)
+                feedback.set(tr(label))
+
+            ttk.Button(share, text=tr("Копировать ссылку"), style="Primary.TButton",
+                       command=lambda: copied(link, "Ссылка скопирована. Передайте её приглашённому.")).pack(side="left", padx=4)
             ttk.Button(share, text=tr("Копировать ID проекта"),
-                       command=lambda: self.copy(project_id)).pack(side="left", padx=4)
+                       command=lambda: copied(project_id, "ID скопирован. Сверьте его по другому каналу.")).pack(side="left", padx=4)
             if not self.network["internet"]:
                 ttk.Button(share, text=tr("Копировать адрес"),
                            command=lambda: self.copy(self.network["listen"])).pack(side="left", padx=4)
+            ttk.Label(self.page, textvariable=feedback, style="Muted.TLabel").pack(anchor="w", pady=4)
         controls = ttk.Frame(self.page)
         controls.pack(fill="x", pady=(12, 0))
 
@@ -383,10 +494,29 @@ class Session:
         if future:
             ttk.Button(controls, text=tr("Отклонить"), command=lambda: answer(False)).pack(side="left")
             title = "Принять заявку" if self.grant else "Подтвердить вступление"
-            ttk.Button(controls, text=tr(title), command=lambda: answer(True)).pack(side="right")
+            ttk.Button(controls, text=tr(title), style="Primary.TButton", command=lambda: answer(True)).pack(side="right")
         else:
             ttk.Button(controls, text=tr("Отозвать ссылку" if link else "Отмена"),
                        command=self.stop).pack(side="right")
+            if link:
+                qr = ttk.Label(self.page)
+
+                def toggle():
+                    if qr.winfo_manager():
+                        qr.pack_forget()
+                        button.configure(text=tr("Показать QR-код"))
+                        return
+                    try:
+                        self.image = tk.PhotoImage(data=invites.qr_png(link))
+                    except (ImportError, tk.TclError):
+                        feedback.set(tr("QR-код недоступен. Скопируйте ссылку."))
+                        return
+                    qr.configure(image=self.image)
+                    qr.pack(pady=5)
+                    button.configure(text=tr("Скрыть QR-код"))
+
+                button = ttk.Button(controls, text=tr("Показать QR-код"), command=toggle)
+                button.pack(side="left")
 
     def poll(self):
         while not self.events.empty():
@@ -402,14 +532,16 @@ class Session:
                 hint = "ID проекта совпадает с указанным." if self.expected_id else (
                     "Сверьте ID проекта с главой по другому каналу.")
                 offer = data["offer"]
+                self.peer = offer["issuer"]
                 self.render(tr(hint) + "\n\n" + data["root"] + "\n" + tr("Мой ключ") + " · " + data["local"]
                             + "\n\n" + grant_summary(offer) + "\n\n"
                             + tr(AUTOMATIC if offer["automatic"] else MANUAL),
                             future=future)
             else:
+                self.peer = data["application"]["code"]
                 self.render(tr("Открытый ключ участника") + "\n" + data["application"]["code"] + "\n\n"
                             + grant_summary(data["offer"]), future=future)
-        self.box.after(80, self.poll)
+        self.timer = self.box.after(80, self.poll)
 
     def stop(self):
         self.stopped.set()
@@ -479,12 +611,12 @@ def resolution_summary(plan):
 
 
 def manage(window, state, key, action, request):
-    from tkinter import messagebox
 
+    from . import ui_pages as pages
     founder = state["invite"]["owner"]
     allowed = state["public_id"] == founder and key != founder and action == "remove"
     if key not in state["team"] or key in governance.heads(state["invite"]) and not allowed:
-        messagebox.showinfo(tr("Проект"), tr("Выберите исполнителя проекта"), parent=window)
+        pages.showinfo(tr("Проект"), tr("Выберите исполнителя проекта"), parent=window)
         return
     label = {"remove": "Исключить участника", "hold": "Приостановить обмен и очередь",
              "release": "Возобновить обмен, включая старую очередь"}[action]
@@ -493,7 +625,7 @@ def manage(window, state, key, action, request):
     if action == "remove":
         warning += tr("При следующей сверке с главой бывший участник сможет получить подтверждение исключения. "
                       "Новые контакты и файлы ему не передаются. Уже доставленные копии сохранятся.") + "\n"
-    if messagebox.askyesno(tr(label), state["team"][key]["name"] + "\n" + key + "\n\n" + warning
+    if pages.askyesno(tr(label), state["team"][key]["name"] + "\n" + key + "\n\n" + warning
                            + tr("Изменения будут доставлены участникам при следующей связи."),
                            default="no", parent=window):
         request("project_manage", revision=state["revision"], consent=True, action=action,

@@ -1,5 +1,6 @@
 """Native dashboard read model. Button state grants no permission to act."""
 
+import json
 from dataclasses import dataclass
 
 from . import activity, blender_assets, consent, desktop_export, git_tasks, governance, invites, team_controls
@@ -10,11 +11,42 @@ from .language import tr
 from .tools import status
 
 
-def snapshot(p):
+def snapshot(p, *, desktop=False):
     """Read every panel field from the same commit, even if a roster arrives mid-refresh."""
     consent.expire(p)
     with p.transaction(write=False):
-        return _snapshot(p)
+        view = _snapshot(p)
+        if desktop:
+            view["conversations"] = list(conversations(p))
+        return view
+
+
+def conversations(p):
+    """Local chat previews, bound to project keys. Keep the shared chat group-only."""
+    for key, peer, side, kind, status, raw in p.db.execute(
+        "SELECT id,peer,side,kind,status,data FROM q WHERE kind IN ('task','answer','message') "
+        "AND json_extract(CAST(data AS TEXT),'$.group') IS NULL ORDER BY rowid DESC LIMIT 100"
+    ):
+        data = json.loads(raw)
+        view = p.preview(data, 1200)
+        if view.get("redacted") or data.get("to" if side == "out" else "sender") != peer:
+            continue
+        yield dict(id=key, peer=peer, side=side, kind=kind, status=status, text=view["text"],
+                   parent=data.get("parent"), more=len(data["text"]) > len(view["text"]),
+                   blender="blender" in data, attachment="file" in data)
+
+
+def attachments(p):
+    """Names only after access checks. Read the actual message separately on demand."""
+    for key, peer, side, status, raw in p.db.execute(
+        "SELECT id,peer,side,status,data FROM q WHERE kind!='roster' "
+        "AND json_type(CAST(data AS TEXT),'$.file')='object' ORDER BY rowid DESC LIMIT 100"
+    ):
+        data = json.loads(raw)
+        preview = p.preview(data, 120)
+        if not preview.get("redacted") and peer in p.team:
+            yield dict(id=key, peer=p.team[peer]["name"], side=side, status=status,
+                       filename=data["file"]["name"], **preview)
 
 
 def _snapshot(p):
@@ -61,6 +93,7 @@ def _snapshot(p):
         },
         "board": p.timeline("task"),
         "models": blender_assets.inbox(p),
+        "attachments": list(attachments(p)),
         "chat": p.timeline("message"),
         "groups": p.progress(),
         "invite": p.doc,
@@ -178,6 +211,12 @@ def agents(state, search=""):
 
 
 def rows(state, key):
+    if key == "files":
+        for item in state.get("attachments", []):
+            direction = "←" if item["side"] == "in" else "→"
+            yield item["id"], (direction + " " + item["peer"], item["filename"],
+                               activity.title(item["status"]), item["text"])
+        return
     if key == "models":
         for item in state.get("models", []):
             yield item["id"], (item["peer"], ".blend + .glb", str((item["size"] + 1023) // 1024) + " KiB",

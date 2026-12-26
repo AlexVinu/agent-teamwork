@@ -148,11 +148,13 @@ jobs:
         shell: bash
         run: |
           base="$HOME/.local/share/codex-teamwork/venv"
-          case "$RUNNER_OS" in
-            Linux) xvfb-run -a "$base/bin/python" -IB tests/smoke_desktop.py ;;
-            Windows) "$base/Scripts/python.exe" -IB -X utf8 tests/smoke_desktop.py ;;
-            macOS) "$base/bin/python" -IB tests/smoke_desktop.py ;;
-          esac
+          for test in tests/smoke_desktop.py tests/smoke_onboarding.py; do
+            case "$RUNNER_OS" in
+              Linux) xvfb-run -a "$base/bin/python" -IB -X utf8 "$test" ;;
+              Windows) "$base/Scripts/python.exe" -IB -X utf8 "$test" ;;
+              macOS) "$base/bin/python" -IB -X utf8 "$test" ;;
+            esac
+          done
       - name: Recover a missing dependency in the disposable installation
         shell: bash
         run: |

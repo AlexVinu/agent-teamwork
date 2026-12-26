@@ -155,14 +155,13 @@ def available_files(state, recipients):
 
 
 def confirm(window, title, text, accept):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(title)
-    dialog.transient(window)
-    dialog.grab_set()
     viewer = ScrolledText(dialog, width=82, height=22, wrap="word")
     viewer.insert("1.0", text)
     viewer.configure(state="disabled")
@@ -172,15 +171,12 @@ def confirm(window, title, text, accept):
 
     def cancel():
         dialog.destroy()
-        if isinstance(window, tk.Toplevel) and window.winfo_exists():
-            window.grab_set()
 
     def submit():
         dialog.destroy()
         accept()
 
-    dialog.protocol("WM_DELETE_WINDOW", cancel)
-    dialog.bind("<Escape>", lambda _: cancel())
+    dialog.on_back = cancel
     if accept is not None:
         ttk.Button(bar, text=tr("Подтвердить"), command=submit).pack(side="right")
     dismiss = ttk.Button(bar, text=tr("Отмена") if accept is not None else tr("Закрыть"), command=cancel)
@@ -189,14 +185,12 @@ def confirm(window, title, text, accept):
 
 
 def review_requests(window, state, request):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Запросы MCP"))
-    dialog.transient(window)
-    dialog.grab_set()
-    dialog.bind("<Escape>", lambda _: dialog.destroy())
     frame = ttk.Frame(dialog, padding=16)
     frame.pack(fill="both", expand=True)
     rows = state.get("approvals", [])
@@ -317,15 +311,13 @@ def direction_editor(page, people, policy):
     return result
 
 
-def permissions(window, state, request):
+def permissions(window, state, request, *, show_files=False):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, ttk
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Права проекта"))
-    dialog.transient(window)
-    dialog.grab_set()
-    dialog.minsize(620, 410)
     policy = policy_form(state)
     people = participants(state)
     tabs = ttk.Notebook(dialog)
@@ -341,6 +333,14 @@ def permissions(window, state, request):
     ):
         tabs.add(page, text=title)
     read_directions = direction_editor(directions, people, policy)
+    if policy.get("directions") is not None:
+        enabled = sum(rights.any_exchange(state["policy"], key) for key in people.values())
+        ttk.Label(contacts, text=tr("Общие ограничения не открывают обмен. Действующие права смотрите в «По участникам».")
+                  + "\n" + tr("Разрешён обмен с участниками") + " · " + str(enabled) + " / " + str(len(people)),
+                  wraplength=640, style="Highlight.TLabel").pack(fill="x", pady=(0, 6))
+        tabs.select(directions)
+    if show_files:
+        tabs.select(files)
     flags = {}
     bar = ttk.Frame(contacts)
     bar.pack(fill="x")
@@ -444,7 +444,7 @@ def permissions(window, state, request):
                 Path(selected).relative_to(Path(state["project"])).as_posix()
             )
         except ValueError:
-            messagebox.showerror(
+            pages.showerror(
                 tr("Файлы"),
                 tr("Выберите безопасный файл в папке проекта"),
                 parent=dialog,
@@ -505,7 +505,7 @@ def permissions(window, state, request):
             diff = policy_diff(state, fields)
             check(diff, tr("Права не изменились"))
         except ValueError as exc:
-            messagebox.showerror(tr("Права"), safe_error(exc), parent=dialog)
+            pages.showerror(tr("Права"), safe_error(exc), parent=dialog)
             return
 
         def apply():
@@ -519,9 +519,10 @@ def permissions(window, state, request):
     )
 
 
-def compose(window, state, request, op, incoming=None):
+def compose(window, state, request, op, incoming=None, *, recipient=None):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
 
     people = participants(state)
@@ -534,12 +535,12 @@ def compose(window, state, request, op, incoming=None):
 
         people = recipients(state)
         if not people:
-            messagebox.showinfo("Blender", tr("Сначала настройте права главы для выбранного исполнителя."), parent=window)
+            pages.showinfo("Blender", tr("Сначала настройте права главы для выбранного исполнителя."), parent=window)
             return
-    if not people or incoming and incoming["peer"] not in people:
-        messagebox.showinfo(tr("Обмен"), tr("Нет доступных получателей"), parent=window)
+    if not people or incoming and incoming["peer"] not in people or recipient and recipient not in people.values():
+        pages.showinfo(tr("Обмен"), tr("Проверьте «Команда» → «Права участника», направления обмена и роль получателя."), parent=window)
         return
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     titles = {
         "delegate": tr("Поручить задание"),
         "blender": tr("Поручить модель"),
@@ -549,8 +550,6 @@ def compose(window, state, request, op, incoming=None):
         "direct": tr("Личное сообщение"),
     }
     dialog.title(titles[op])
-    dialog.transient(window)
-    dialog.grab_set()
     panel = ttk.Frame(dialog, padding=14)
     panel.pack(fill="both", expand=True)
     ttk.Label(panel, text=tr("Получатель")).pack(anchor="w")
@@ -561,6 +560,8 @@ def compose(window, state, request, op, incoming=None):
     elif incoming:
         target.set(incoming["peer"])
         target.configure(state="disabled")
+    elif recipient:
+        target.current(list(people.values()).index(recipient))
     else:
         target.current(0)
     target.pack(fill="x", pady=(4, 10))
@@ -572,7 +573,7 @@ def compose(window, state, request, op, incoming=None):
         area = ttk.Combobox(panel, values=areas(state), state="readonly")
         area.pack(fill="x", pady=(4, 10))
     ttk.Label(panel, text=tr("Опишите модель, размеры, стиль и материалы") if op == "blender" else tr("Текст")).pack(anchor="w")
-    body = ScrolledText(panel, height=9, width=60, wrap="word")
+    body = ScrolledText(panel, height=6, width=60, wrap="word")
     body.pack(fill="both", expand=True, pady=(4, 10))
     if op == "edit":
         script = tk.StringVar()
@@ -627,7 +628,7 @@ def compose(window, state, request, op, incoming=None):
             args["to"] = "*" if op == "send" else target.get()
         if area is not None:
             if area.current() < 0:
-                messagebox.showerror(
+                pages.showerror(
                     tr("Обмен"),
                     tr("Нет доступного исполнителя в этой области"),
                     parent=dialog,
@@ -644,7 +645,7 @@ def compose(window, state, request, op, incoming=None):
                 if len(selected) > 1:
                     args["also"] = selected[1:]
             else:
-                messagebox.showerror("Git", hint.cget("text"), parent=dialog)
+                pages.showerror("Git", hint.cget("text"), parent=dialog)
                 return
         elif op != "blender" and path.current() > 0:
             args["file"] = path.get()
@@ -729,14 +730,13 @@ def assembly_summary(plan):
 
 
 def reference(window, state, request):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
     from . import git_dialogs
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(tr("Эталон Git"))
-    dialog.transient(window)
-    dialog.grab_set()
     panel = ttk.Frame(dialog, padding=16)
     panel.pack(fill="both", expand=True)
     current = state.get("git", {"mode": "off"})
@@ -817,20 +817,19 @@ def replacements(state, item):
 
 
 def reassign(window, state, request, item):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import ttk
 
     names = replacements(state, item)
     title = tr("Переназначить задание")
     if not names:
-        messagebox.showwarning(
+        pages.showwarning(
             title, tr("Нет других разрешённых исполнителей"), parent=window
         )
         return
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(title)
-    dialog.transient(window)
-    dialog.grab_set()
     panel = ttk.Frame(dialog, padding=16)
     panel.pack(fill="both", expand=True)
     ttk.Label(panel, text=tr("Предыдущий исполнитель") + " · " + item["peer"]).pack(

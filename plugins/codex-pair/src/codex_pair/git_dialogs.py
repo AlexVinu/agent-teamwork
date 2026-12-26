@@ -60,35 +60,34 @@ def ask(request, state, action, **args):
 
 
 def popup(window, title):
+    from . import ui_pages as pages
     import tkinter as tk
     from tkinter import ttk
 
-    dialog = tk.Toplevel(window)
+    dialog = pages.Page(window)
     dialog.title(title)
-    dialog.transient(window)
-    dialog.grab_set()
-    dialog.bind("<Escape>", lambda _: dialog.destroy())
     panel = ttk.Frame(dialog, padding=14)
     panel.pack(fill="both", expand=True)
     return dialog, panel
 
 
 def create(window, state, request):
+    from . import ui_pages as pages
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, ttk
     from .planning import areas, candidates
 
     title = tr(TITLES["start"])
     cfg = state.get("git", {})
     if cfg.get("mode", "off") == "off" or not cfg.get("files"):
-        messagebox.showinfo(title, tr("Сначала выберите эталон Git и разрешённые файлы."), parent=window)
+        pages.showinfo(title, tr("Сначала выберите эталон Git и разрешённые файлы."), parent=window)
         return
     members = {name: key for name, key in controls.participants(state).items()
                if permissions.available(state, key, "out", "task")
                and permissions.available(state, key, "in", "answer")
                and set(controls.available_files(state, [key])).intersection(cfg["files"])}
     if not members:
-        messagebox.showinfo(title, tr("Проверьте права на задания, ответы и файлы."), parent=window)
+        pages.showinfo(title, tr("Проверьте права на задания, ответы и файлы."), parent=window)
         return
     dialog, panel = popup(window, title)
     ttk.Label(panel, text=tr("Участник") + " · " + cfg["branch"] + " · " + cfg["base"][:12]).pack(anchor="w")
@@ -160,12 +159,12 @@ def create(window, state, request):
                     full_history=full.get(), parallel=parallel.get(), delivery=delivery(),
                     text=text.get("1.0", "end-1c").strip())
         if work_area.current() < 0:
-            messagebox.showerror(title, tr("Нет доступного исполнителя в этой области"), parent=dialog)
+            pages.showerror(title, tr("Нет доступного исполнителя в этой области"), parent=dialog)
             return
         if work_area.get():
             args["area"] = work_area.get()
         if not (1 <= len(args["files"]) <= 20 and args["text"]) or args["destination"] == "":
-            messagebox.showerror(title, tr("Проверьте папку, задание и выбор файлов."), parent=dialog)
+            pages.showerror(title, tr("Проверьте папку, задание и выбор файлов."), parent=dialog)
             return
         dialog.destroy()
         ask(request, state, "start", **args)
@@ -394,10 +393,10 @@ def pr_status(result):
 
 
 def outcome(window, action, result):
+    from . import ui_pages as pages
     if action == "test" and result["status"] != "passed":
-        from tkinter import messagebox
 
-        messagebox.showwarning(tr("Тесты не пройдены"), consent.display(result), parent=window)
+        pages.showwarning(tr("Тесты не пройдены"), consent.display(result), parent=window)
         return
     if action == "pr-status":
         controls.confirm(window, tr("Статус PR"), pr_status(result), None)
