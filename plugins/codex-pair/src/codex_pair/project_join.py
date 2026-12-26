@@ -182,7 +182,12 @@ def finish(p, doc):
         verify_request(offer, claim["application"], p.code)
         roster.inspect(doc, offer["project"]["creator"])
         roster.require_view(doc, p.code)
+        heads = set(offer["history"][-1]["heads"])
+        if offer["head"]:
+            heads.add(p.code)
         check(doc["project"] == offer["project"] and doc["revision"] == offer["revision"] + 1
+              and doc["proof"][:-1] == offer["history"] and set(gov.heads(doc)) == heads
+              and doc["members"].get(offer["issuer"], {}).get("name") == offer["name"]
               and doc["proof"][-1]["previous"] == offer["base"] and gov.author(doc) == offer["issuer"]
               and doc["admissions"][p.code] == claim["application"]["receipt"]
               and doc["members"][p.code] == offer["member"] and (p.code in gov.heads(doc)) == offer["head"]
@@ -194,7 +199,8 @@ def local_plan(p, guest, grant):
     refreshed(p, grant)
     check(not guest.doc and guest.code not in p.team and p.root == guest.root and not guest.paused(),
           "Выберите свободный профиль в папке проекта")
-    return {"grant": grant, "participant": guest.code, "root": str(p.root), "provider": guest.provider}
+    return {"grant": grant, "participant": guest.code, "root": str(p.root), "provider": guest.provider,
+            "heads": gov.heads(p.doc)}
 
 
 def local_join(p, guest, grant, *, confirmed):

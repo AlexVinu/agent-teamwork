@@ -3,7 +3,7 @@
 import json
 
 from . import governance as gov
-from . import roles
+from . import project_leadership, roles
 from .files import MAX_WIRE, check
 from .language import tr
 
@@ -198,7 +198,8 @@ def describe(doc):
     if "project" in doc:
         from .project_roster import VISIBILITY
         return (doc["project"]["title"] + "\n" + tr(VISIBILITY[doc["project"]["visibility"]])
-                + "\n" + tr("Контакты не дают прав на файлы, задания и публикации."))
+                + "\n" + tr("Контакты не дают прав на файлы, задания и публикации.")
+                + "\n" + tr(project_leadership.AUTHORITY))
     if gov.mode(doc) == "equal":
         return tr(
             "Равноправный проект. Глав нет. Каждый меняет только свой профиль. Изменения состава и управления подписывают все участники."
@@ -274,7 +275,7 @@ def arguments(sub):
 
     parser = sub.add_parser("settings", help="Подписанные настройки проекта")
     action = parser.add_subparsers(dest="decision", required=True)
-    for name in ("show", "resolve", "pause", "resume", "discard"):
+    for name in ("show", "resolve", "pause", "resume", "discard", "approve-heads"):
         action.add_parser(name)
     action.add_parser("sync").add_argument("--with", dest="contact", metavar="NAME",
                                            help="Сверить состав только с этим участником")
@@ -391,6 +392,7 @@ async def cli(p, decision, **args):
                 "paused": p.paused(),
                 "sync": p.sync_status(),
                 "previous_sync": synchronization.previous(p),
+                "leadership_review": p.get(project_leadership.PENDING),
                 "pending": bool(p.get(PENDING)),
                 "conflicts": p.get(FORKS, {}),
                 "history": history(doc),
@@ -411,6 +413,14 @@ async def cli(p, decision, **args):
         await p.verify()
         check(doc == pending(p, current=args["current"]), CHANGED)
         private_file(args["path"], encode(doc))
+        return
+    if decision == "approve-heads":
+        from .terminal import approve as confirm_local
+
+        with p.transaction():
+            view = activity(p, decision)
+        await confirm_local(p, tr("Подтвердить состав глав?"), project_leadership.summary(view))
+        act(p, decision, view)
         return
     if decision in ("pause", "sync"):
         from .terminal import approve as confirm_local
@@ -473,6 +483,8 @@ def participation(p):
     return {
         "withdrawn": bool(p.get("withdrawn")),
         "departed": bool(p.get("departed")),
+        "leadership": p.get(project_leadership.PENDING),
+        "held": bool(p.get("owner_hold")),
         "forks": p.get(FORKS, {}),
         "pending": p.get(PENDING),
         "variants": p.get("settings_variants", {}),
@@ -481,6 +493,8 @@ def participation(p):
 
 def activity(p, decision, *, peer=None):
     check(peer is None or decision == "sync", CHANGED)
+    if decision == "approve-heads":
+        return project_leadership.review(p)
     if decision == "resume":
         return resume_plan(p)
     common = {
@@ -579,6 +593,8 @@ def act(p, decision, confirmed, *, peer=None):
         check(view == confirmed, CHANGED)
         if decision == "pause":
             pause(p)
+        elif decision == "approve-heads":
+            project_leadership.accept(p, confirmed)
         elif decision == "resume":
             resume(p, confirmed)
         elif decision == "discard":

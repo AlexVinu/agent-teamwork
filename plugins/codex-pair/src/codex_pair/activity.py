@@ -32,6 +32,8 @@ EVENTS = {
     "settings_signed": "Настройки подписаны",
     "settings_accepted": "Настройки применены",
     "withdrawn": "Согласие отозвано",
+    "heads_changed": "Состав глав изменился",
+    "heads_accepted": "Состав глав подтверждён",
     "resume": "Обмен возобновлён",
     "roster_conflict": "Конфликт версий",
     "roster_current": "Состав подтверждён",

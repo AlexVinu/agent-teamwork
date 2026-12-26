@@ -77,6 +77,15 @@ def previous(p):
     return result
 
 
+def pending_work(p):
+    """Return only inbound work that can still need a contact check."""
+    return p.db.execute(
+        "SELECT id,peer FROM q WHERE side='in' AND ("
+        "(kind='task' AND status='received') OR (kind='answer' AND "
+        "parent IN (SELECT id FROM edits WHERE state='pending'))) ORDER BY rowid"
+    ).fetchall()
+
+
 def reconnect(p):
     """Refresh pending work without enabling presence or contacting idle peers."""
     with p.transaction():
@@ -84,12 +93,7 @@ def reconnect(p):
         p.db.execute("UPDATE q SET status='interrupted' WHERE status='running'")
         if not governance.modern(p.doc) or p.paused():
             return
-        pending = p.db.execute(
-            "SELECT DISTINCT peer FROM q WHERE side='in' AND ("
-            "(kind='task' AND status='received') OR (kind='answer' AND "
-            "parent IN (SELECT id FROM edits WHERE state='pending')))"
-        ).fetchall()
-        for (peer,) in pending:
+        for peer in dict.fromkeys(peer for _, peer in pending_work(p)):
             if peer in p.team and p.allowed(peer):
                 request(p, peer)
 

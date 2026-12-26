@@ -26,6 +26,7 @@ from . import (
     planning,
     presets,
     project_dialogs,
+    project_leadership,
     reassignment,
     screens,
     team_controls,
@@ -272,6 +273,8 @@ def launch():
                     details = team_controls.settings.summary(result)
                 elif fields["decision"] == "sync":
                     details = team_controls.settings.sync_summary(result)
+                elif fields["decision"] == "approve-heads":
+                    details = project_leadership.summary(result)
                 else:
                     details = (tr(team_controls.PARTICIPATION[fields["decision"]])
                                + "\n\n" + json.dumps(result, ensure_ascii=False, indent=2))
@@ -469,7 +472,7 @@ def launch():
                 if state["result"].get("pending"):
                     notice.set(tr("Ожидаются подписи"))
                     team_controls.show(window, state, request, copy)
-                elif state["result"].get("decision") == "sync":
+                elif state["result"].get("decision") in ("sync", "approve-heads"):
                     notice.set(
                         tr(
                             "Настройки поставлены в очередь. Для передачи нужна активная связь."

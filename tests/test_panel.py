@@ -733,6 +733,53 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual(two["public_id"] in owner["isolated"], action == "hold")
             self.assertNotIn(two["public_id"], owner["team"])
 
+    def test_leadership_change_in_a_live_panel_requires_the_local_human(self):
+        from codex_pair import project_leadership, screens
+
+        workspace = dashboard.Workspace(self.root / "profiles", desktop=True)
+        self.addCleanup(workspace.close)
+
+        def request(op, **data):
+            return asyncio.run(workspace.call(dict(op=op, root=str(self.root), **data)))
+
+        with (
+            patch.object(dashboard, "Project", Project),
+            patch("codex_pair.agents.login", AsyncMock(return_value="local@localhost")),
+            patch("codex_pair.link.iroh.preset_n0", side_effect=AssertionError("network")),
+        ):
+            lead, member, second = (request("connect", provider=name)["id"]
+                                    for name in ("codex", "claude", "gemini"))
+            owner = request("open", agent=lead, mode="owner", name="first", management="managed",
+                            project_title="Demo", visibility="heads")
+            for other, name in ((member, "artist"), (second, "backup")):
+                request("open", agent=other, mode="member")
+                args = dict(agent=lead, neighbor=other, profile=owner["public_id"],
+                            revision=owner["revision"], grant=dict(name=name, head=other == second))
+                plan = request("preview_local_project", **args)
+                owner = request("local_project", confirmed=plan, **args)
+                if other == member:
+                    for agent in (member, lead):
+                        request("start", agent=agent, count=0, network="local")
+            try:
+                deadline = time.monotonic() + 15
+                while not (state := request("status", agent=member))["paused"]:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.1)
+                self.assertIn(project_leadership.REVIEW, screens.overview(state).connection)
+                fields = dict(agent=member, decision="approve-heads", revision=state["revision"])
+                view = request("preview_participation", **fields)
+                self.assertEqual(len(view["leaders"]), 2)
+                with self.assertRaises(ValueError):
+                    request("apply_participation", confirmed=dict(view, leaders={}), **fields)
+                self.assertTrue(request("status", agent=member)["paused"])
+                result = request("apply_participation", confirmed=view, **fields)
+                self.assertFalse(result["paused"])
+                self.assertFalse(result["policy"]["directions"])
+                with self.assertRaises(ValueError):
+                    request("apply_participation", confirmed=view, **fields)
+            finally:
+                request("stop_all")
+
     def test_local_join(self):
         workspace = dashboard.Workspace(self.root / "profiles")
         self.addCleanup(workspace.close)

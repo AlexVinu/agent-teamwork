@@ -39,6 +39,8 @@ EXPECTED = {
     "tests/test_quarantine.py",
     "tests/test_governance.py",
     PLUGIN + "src/codex_pair/project_roster.py",
+    PLUGIN + "src/codex_pair/project_leadership.py",
+    "tests/test_project_leadership.py",
     PLUGIN + "src/codex_pair/project_resolution.py",
     PLUGIN + "src/codex_pair/project_join.py",
     PLUGIN + "src/codex_pair/project_connection.py",

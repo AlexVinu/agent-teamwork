@@ -18,6 +18,7 @@ from . import (
     governance,
     maintenance,
     permissions,
+    project_leadership,
     project_roster,
     quarantine,
     reassignment,
@@ -536,6 +537,7 @@ class Project:
             check("suspended" not in prev or "suspended" in doc, "Отсутствует состояние карантина")
             self.save("roster", doc)
             if project_roster.active(doc):
+                project_leadership.observe(self, prev, doc)
                 self.save("project_invitation", None)
                 self.save("project_application", None)
                 self.save("project_join_receipt", None)
@@ -628,7 +630,8 @@ class Project:
                     suspended=blocked if blocked or "suspended" in doc else None)
 
     def paused(self):
-        return bool(self.get(quarantine.HOLD) or self.get("withdrawn") or self.get("settings_forks"))
+        return bool(self.get(quarantine.HOLD) or self.get("withdrawn") or self.get("settings_forks")
+                    or self.get(project_leadership.PENDING))
 
     def isolated(self, peer):
         return self.db.execute("SELECT 1 FROM quarantine WHERE peer=?", (peer,)).fetchone() is not None

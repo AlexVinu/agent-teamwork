@@ -7,6 +7,7 @@ import time
 from concurrent.futures import Future
 
 from . import governance, invites, project_connection as net, project_join as join, project_roster as roster
+from . import project_leadership as leadership
 from .agents import DESKTOP_CLIENTS
 from .language import tr
 from .privacy import safe_error
@@ -64,6 +65,7 @@ def create(window, path, request):
     for code, text in roster.VISIBILITY.items():
         ttk.Radiobutton(page, text=tr(text), value=code, variable=mode).pack(anchor="w", pady=3)
     line(page, tr("Главы видят всех участников. Видимость закрепляется при создании проекта."))
+    line(page, tr(leadership.AUTHORITY))
     line(page, tr(LIMITS))
 
     def submit():
@@ -82,14 +84,17 @@ def create(window, path, request):
     title.focus_set()
 
 
-def grant_summary(grant):
+def grant_summary(grant, *, heads=None):
     project, member = grant["project"], grant["member"]
+    if heads is None:
+        heads = grant["history"][-1]["heads"]
     details = [
         project["title"], tr("ID проекта") + " · " + project["id"],
         tr(roster.VISIBILITY[project["visibility"]]),
         tr("Приглашает") + " · " + grant["name"] + "\n" + grant["issuer"],
         tr("Участник") + " · " + member["name"] + " · " + member["role"],
         tr("Области") + " · " + (", ".join(member["areas"]) or tr("все области")),
+        leadership.describe(project, heads),
     ]
     if grant["head"]:
         details.append(tr("Новый глава получит все контакты и сможет приглашать и исключать участников."))
@@ -106,7 +111,7 @@ def grant_summary(grant):
 
 
 def local_summary(plan):
-    return "\n\n".join([grant_summary(plan["grant"]), plan["root"],
+    return "\n\n".join([grant_summary(plan["grant"], heads=plan["heads"]), plan["root"],
                         plan["provider"] + " · " + plan["participant"], tr(LOCAL)])
 
 
@@ -176,8 +181,11 @@ def invite(window, state, request, copy, *, local=False):
         else:
             if not messagebox.askyesno(box.title(), "\n\n".join([
                     doc["project"]["title"] + " · " + member["name"] + " · " + member["role"],
+                    tr("Области") + " · " + (", ".join(member["areas"]) or tr("все области")),
+                    tr("Срок ссылки в минутах") + " · " + str(duration),
+                    tr(roster.VISIBILITY[doc["project"]["visibility"]]),
                     tr(AUTOMATIC if automatic.get() else MANUAL),
-                    tr("Ссылка откроет название проекта и открытые ключи глав."),
+                    tr("Ссылка откроет название проекта, условия вступления и открытые ключи глав из подписанной истории."),
                     tr("Передайте ссылку только приглашённому человеку. Сверьте ID проекта отдельно."),
                     tr(INTERNET)]), parent=box, default="no"):
                 return
@@ -298,8 +306,10 @@ class Session:
             elif kind == "guest":
                 hint = "ID проекта совпадает с указанным." if self.expected_id else (
                     "Сверьте ID проекта с главой по другому каналу.")
-                self.render(tr(hint) + "\n\n"
-                            + grant_summary(data) + "\n\n" + tr(AUTOMATIC if data["automatic"] else MANUAL),
+                offer = data["offer"]
+                self.render(tr(hint) + "\n\n" + data["root"] + "\n" + tr("Мой ключ") + " · " + data["local"]
+                            + "\n\n" + grant_summary(offer) + "\n\n"
+                            + tr(AUTOMATIC if offer["automatic"] else MANUAL),
                             future=future)
             else:
                 self.render(tr("Открытый ключ участника") + "\n" + data["application"]["code"] + "\n\n"
@@ -326,7 +336,7 @@ class Session:
             return await net.host(p, grant, lambda link, end: self.events.put(("show", (link, end), None)),
                                   lambda item: self.prompt("owner", item), internet=True)
         view = await net.preview(p, self.link, internet=True, expected_id=self.expected_id)
-        if not await self.prompt("guest", view["offer"]):
+        if not await self.prompt("guest", view):
             return "declined"
         return await net.enroll(p, self.link, view, lambda: self.events.put(("pending", None, None)), internet=True)
 

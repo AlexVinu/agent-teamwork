@@ -134,7 +134,20 @@ def exercise_projects(window, invoke):
     op, fields = captured.pop()
     assert op == "project_session" and fields["session"].link == link
     assert fields["session"].expected_id == "a" * 64
-    fields["session"].close()
+    session = fields["session"]
+    choice = dialogs.Future()
+    offer = dict(project=dict(title="Demo", id="a"*64, creator="b"*64, visibility="listed"),
+                 head=False, automatic=True, issuer="d"*64, name="lead",
+                 history=[dict(heads=["b"*64, "d"*64])],
+                 member=dict(name="guest", role="Developer", areas=["art"]))
+    session.events.put(("guest", dict(offer=offer, local="e"*64, root="demo"), choice))
+    session.poll()
+    text = next(w for w in widgets(session.page) if w.winfo_class() == "Text").get("1.0", "end")
+    assert all(value in text for value in ("b"*64, "d"*64, "e"*64, "Проект неравноправный"))
+    assert link not in text and "c"*48 not in text
+    invoke(session.box, "Отклонить")
+    assert choice.result() is False
+    session.close()
     assert not captured
 
 

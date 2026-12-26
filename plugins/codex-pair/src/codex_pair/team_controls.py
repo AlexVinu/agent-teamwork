@@ -2,7 +2,7 @@
 
 import json
 
-from . import governance, settings
+from . import governance, project_leadership, settings
 from .directory import can_sync, sync_label
 from .files import check
 from .language import tr
@@ -44,6 +44,8 @@ def status(state):
         return tr("Участие приостановлено")
     if data.get("forks"):
         return tr("Конфликт версий")
+    if project_leadership.needs_review(data):
+        return tr(project_leadership.REVIEW)
     if state.get("paused"):
         return tr("Карантин")
     return ""
@@ -259,6 +261,8 @@ def show(window, state, request, copy):
         button(bar, "Убрать предложение…", lambda: action("discard"))
     if doc and not data.get("departed"):
         bar = row()
+        if project_leadership.needs_review(data):
+            button(bar, "Подтвердить глав…", lambda: action("approve-heads"))
         if data.get("withdrawn"):
             button(bar, "Возобновить участие…", lambda: action("resume"))
         else:

@@ -1,6 +1,6 @@
 """Read-only agent directory built from the current local panel snapshot."""
 
-from . import governance, permissions, roles
+from . import governance, permissions, project_leadership, roles
 from .language import tr
 from .membership import eligible
 
@@ -39,6 +39,8 @@ def can_sync(state, key):
 def contact(state, key):
     peers = state["policy"].get("peers")
     if state.get("paused"):
+        if project_leadership.needs_review(state.get("participation", {})):
+            return tr("Смена глав")
         return tr("Карантин")
     if key == state["public_id"]:
         return tr("Мой профиль")
@@ -154,7 +156,9 @@ def card(state, key):
             if delivery == "delivered"
             else tr("Остановка пока не подтверждена")
         )
-    if state.get("paused"):
+    if project_leadership.needs_review(state.get("participation", {})):
+        lines.append(tr(project_leadership.REVIEW))
+    elif state.get("paused"):
         lines.append(tr("Владелец приостановил обмен и выполнение задач"))
     elif key == state["public_id"]:
         lines.append(tr("Для просмотра разрешений выберите другого участника."))
