@@ -302,6 +302,10 @@ if __name__ == "__main__":
                 "Agent Teamwork",
                 "-srcfolder",
                 args.output,
+                # Choose the same filesystem across hosts. APFS formatting can stall
+                # on the temporary image before any application files are copied.
+                "-fs",
+                "HFS+",
                 "-format",
                 "UDZO",
                 str(args.output) + ".dmg",

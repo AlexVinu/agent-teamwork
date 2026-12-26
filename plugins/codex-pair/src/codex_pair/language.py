@@ -230,6 +230,10 @@ ENGLISH = {
     "Тесты…": "Tests…",
     "Перепроверить…": "Recheck…",
     "Задача Git перепроверена": "Git task rechecked",
+    "Предыдущий исполнитель мог сохранить файлы. Новый получит показанное содержимое задания.":
+        "The previous assignee may still have the files. The new assignee will receive the content shown.",
+    "Принимается только ответ нового исполнителя. Слияние потребует отдельного подтверждения.":
+        "Only the new assignee's reply will be accepted. Merging requires separate confirmation.",
     "Перепроверить задачу после изменения состава": "Recheck task after a membership update",
     "Сначала синхронизируйте состав с исполнителем и проверяющим.":
         "Sync membership with the assignee and reviewer first.",
@@ -603,6 +607,13 @@ ENGLISH = {
     "Подтвердите точное содержимое запроса": "Review the exact request before confirming",
     "Переназначить…": "Reassign…",
     "Переназначить задание": "Reassign task",
+    "Отменить задание": "Cancel task",
+    "Бывший участник": "Former member",
+    "Отменить задание…": "Cancel task…",
+    "Отмена остановит отправку и приём ответа. Зависимые шаги в списке будут заблокированы.":
+        "Cancellation will stop delivery and reject replies. The listed dependent tasks will be blocked.",
+    "Исполнитель мог получить задание и сохранить файлы. Удалённая работа может продолжиться.":
+        "The assignee may already have the task and files. Work on their device may continue.",
     "Предыдущий исполнитель": "Previous assignee",
     "Новый исполнитель": "New assignee",
     "Проверьте текст задания": "Review the task text",

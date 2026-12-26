@@ -237,6 +237,9 @@ def parse():
     replace = sub.add_parser("reassign")
     replace.add_argument("id")
     replace.add_argument("--to", required=True)
+    cancel = sub.add_parser("cancel-task", help="Отменить задание и заблокировать зависимые шаги")
+    cancel.add_argument("id")
+    cancel.add_argument("--apply", action="store_true", help="Запросить подтверждение владельца")
     edit = sub.add_parser("edit")
     edit.add_argument("file")
     edit.add_argument("text")
@@ -436,10 +439,19 @@ async def execute(args):
             check(input(prompt).strip() == preview["commit"], "Публикация отменена")
             await p.verify()
             print(publish(p, args["id"], preview))
+        elif op == "cancel-task":
+            plan = reassignment.cancellation(p, args["id"])
+            summary = reassignment.cancel_summary(plan)
+            if not args["apply"]:
+                print(summary)
+                return
+            await terminal.approve(p, "Отменить это задание?", summary)
+            print(json.dumps(reassignment.cancel(p, args["id"], plan)))
         elif op == "reassign":
+            check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
             preview = reassignment.plan(p, args["id"], args["to"])
             print(reassignment.summary(preview))
-            check(sys.stdin.isatty() and input(
+            check(input(
                 "Для переназначения введите имя нового исполнителя\n"
             ).strip() == args["to"], "Переназначение отменено")
             await p.verify()

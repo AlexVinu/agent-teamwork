@@ -290,6 +290,10 @@ class Panel:
                 return reassignment.plan(p, d["id"], d["to"])
             elif op == "reassign":
                 result = reassignment.apply(p, d["id"], d["to"], d.get("confirmed"))
+            elif op == "preview_cancel_task":
+                return reassignment.cancellation(p, d["id"])
+            elif op == "cancel_task":
+                result = reassignment.cancel(p, d["id"], d.get("confirmed"))
             elif op == "collect":
                 result = await action(p, op, {"batch": d["batch"], "seconds": 0})
             elif op == "preview_assemble":
@@ -451,6 +455,7 @@ class Workspace:
             }
         check(self.desktop or d["op"] not in ("open_chat", "preview_chat", "end_chat", "project_session",
                                               "preview_contact", "apply_contact",
+                                              "preview_reassign", "reassign", "preview_cancel_task", "cancel_task",
                                               "preview_project_resolution", "project_resolution",
                                               "preview_project_profile", "apply_project_profile",
                                               "preview_local_project", "local_project", "project_manage",

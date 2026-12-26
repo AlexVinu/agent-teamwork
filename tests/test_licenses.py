@@ -112,6 +112,15 @@ class Licenses(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             check()
 
+    def test_development_packages_without_metadata_stay_out_of_each_runtime(self):
+        for name in ("hypothesis", "_hypothesis_globals.py", "SortedContainers", "hypothesis-6.dist-info"):
+            stray = self.folder / name
+            stray.mkdir()
+            for target in set(AUDIT["TARGETS"].values()):
+                with self.subTest(target=target, name=name), self.assertRaisesRegex(ValueError, "Development-only"):
+                    AUDIT["check_packages"](self.folder, target, "")
+            stray.rmdir()
+
     def test_packaging_refuses_substituted_or_missing_sources(self):
         name = "test-archive"
         dest = self.folder / name

@@ -230,6 +230,36 @@ class PanelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("reassign",**fields,confirmed=plan)
 
+    def test_cancel_one_waiting_step_or_entire_dependency_tree_needs_exact_plan(self):
+        from codex_pair.reassignment import cancel_summary
+
+        self.call("open", mode="owner", name="alice")
+        b = self.call("open", "work", mode="member")
+        self.call("invite", name="bob", key=b["public_id"], role="worker", manager=None, areas=[])
+        jobs = [dict(text=name, to="bob", after=after) for name, after in (
+            ("start", []), ("step", [1]), ("end", [1, 2]), ("independent", []),
+        )]
+        preview = self.call("preview_group", jobs=jobs)
+        posted = self.call("dispatch_group", jobs=jobs, confirmed=preview)
+        key, middle, last, other = (r["id"] for r in posted["result"])
+        plan = self.call("preview_cancel_task", id=key)
+        self.assertEqual(plan["blocked"], [middle, last])
+        self.assertIn(last, cancel_summary(plan))
+        with self.assertRaises(ValueError):
+            self.call("cancel_task", id=key)
+        with self.assertRaises(ValueError):
+            self.call("cancel_task", id=other, confirmed=plan)
+        step = self.call("preview_cancel_task", id=middle)
+        self.assertEqual(step["blocked"], [last])
+        self.call("cancel_task", id=middle, confirmed=step)
+        with self.assertRaises(ValueError):
+            self.call("cancel_task", id=key, confirmed=plan)
+        new = self.call("preview_cancel_task", id=key)
+        self.assertFalse(new["blocked"])
+        result = self.call("cancel_task", id=key, confirmed=new)
+        self.assertEqual({row["id"]: row["status"] for row in result["board"]},
+                         {key: "cancelled", middle: "cancelled", last: "blocked", other: "queued"})
+
     def test_group_preview_is_atomic_and_binds_routing_and_file(self):
         from codex_pair import planning
 

@@ -29,6 +29,7 @@ from . import (
 )
 from .files import MAX_FILE, MAX_WIRE, MSG_ID, check, project_dir, read_file, safe_name
 from .jobs import validate as validate_jobs
+from .language import tr
 from .membership import LABEL, eligible, encode, sign, unwrap, validate, wrap
 from .native import check_database, private, status_io, worker_lock
 from .privacy import secret_check
@@ -1081,6 +1082,10 @@ class Project:
                 if not self.confirmed(peer):
                     return None
                 self.authorize(self.code, peer, data)
+                if "file" in data and self.db.execute(
+                    "SELECT 1 FROM fallback WHERE task=? AND original!=?", (item, peer)
+                ).fetchone():
+                    reassignment.git_files(self, data, peer)
                 if "related" in data.get("file", {}):
                     from . import git_edits
 
@@ -1221,7 +1226,7 @@ class Project:
         parts = [
             {
                 "id": key,
-                "to": team.get(peer, {}).get("name", peer),
+                "to": team.get(peer, {}).get("name", tr("Бывший участник")),
                 "status": state,
                 "answer": answer,
                 "reassigned": bool(original and original != peer),
@@ -1350,7 +1355,7 @@ class Project:
         rows = [
             {
                 "id": item,
-                "peer": team.get(peer, {}).get("name", "Бывший участник"),
+                "peer": team.get(peer, {}).get("name", tr("Бывший участник")),
                 "side": side,
                 "status": status,
                 **self.preview(json.loads(data), 500),
@@ -1383,7 +1388,7 @@ class Project:
         return [
             {
                 "id": i,
-                "peer": self.team.get(peer, {}).get("name", peer),
+                "peer": self.team.get(peer, {}).get("name", tr("Бывший участник")),
                 "side": s,
                 "kind": k,
                 "status": t,

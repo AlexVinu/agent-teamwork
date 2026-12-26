@@ -86,6 +86,8 @@ def cards(p, *, panel=False):
                         source=task["source"], requested=bool(task.get("peer_review")),
                         pull=task.get("publication", {}).get("url"),
                         compare=task.get("publication", {}).get("compare"))
+            if task["scope"] == "agent" and task["state"] == "pending":
+                card.update(context=context_files(task), reassigned=bool(task.get("reassigned")))
         if task["state"] in ACTIVE:
             current.append(card)
         elif len(history) < 100:

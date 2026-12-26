@@ -264,6 +264,8 @@ def manage(window, state, request, task, *, compare=False):
         dialog.destroy()
         if action == "test":
             tests(window, state, request, task)
+        elif action == "reassign":
+            controls.reassign(window, state, request, {"id": key, "peer": task["agent"]})
         else:
             args = {"received": use_received.get()} if action in ("finish", "review") else {}
             ask(request, state, action, id=key, **args)
@@ -273,6 +275,8 @@ def manage(window, state, request, task, *, compare=False):
 
     if task.get("renewable"):
         add("renew", tr("Перепроверить…"))
+    if task["live"] and phase == "pending" and task["scope"] == "agent" and not task.get("reassigned"):
+        add("reassign", tr("Переназначить…"))
     if ready or phase == "review" and task["live"]:
         add("review", tr("Сравнить"))
     if ready:

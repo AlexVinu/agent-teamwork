@@ -348,6 +348,13 @@ def launch():
                     lambda: request("approve_request", **fields, confirmed=result),
                 )
                 return
+            if op == "preview_cancel_task":
+                notice.set(tr("Проверьте параметры"))
+                dialogs.confirm(
+                    window, tr("Отменить задание"), reassignment.cancel_summary(result),
+                    lambda: request("cancel_task", **fields, confirmed=result),
+                )
+                return
             if op == "preview_reassign":
                 notice.set(tr("Проверьте параметры"))
                 dialogs.confirm(
@@ -1553,7 +1560,7 @@ def launch():
         if selected:
             request("read", args={"id": selected[0]})
 
-    def reassign():
+    def reassign(*, cancel=False):
         if busy or not state:
             return
         selected = tables["board"].selection()
@@ -1561,12 +1568,15 @@ def launch():
         if (
             not item
             or item["side"] != "out"
-            or item["status"] not in ("queued", "delivered")
-            or item.get("redacted")
+            or item["status"] not in (("queued", "delivered", "waiting") if cancel else ("queued", "delivered"))
+            or (not cancel and item.get("redacted"))
         ):
             notice.set(tr("Выберите незавершённое исходящее задание"))
             return
-        dialogs.reassign(window, state, request, item)
+        if cancel:
+            request("preview_cancel_task", id=item["id"], revision=state["revision"])
+        else:
+            dialogs.reassign(window, state, request, item)
 
     tables = {}
     for key, label in (
@@ -1605,6 +1615,7 @@ def launch():
             button(controls, tr("Поручить"), lambda: compose("delegate"))
             button(controls, tr("Ответить"), lambda: compose("answer"))
             owner_actions.append(button(controls, tr("Переназначить…"), reassign))
+            owner_actions.append(button(controls, tr("Отменить задание…"), lambda: reassign(cancel=True)))
             project_actions.extend(
                 [
                     button(

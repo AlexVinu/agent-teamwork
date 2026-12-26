@@ -97,6 +97,12 @@ def normal(name):
 
 
 def check_packages(site, target, lock):
+    # Test tools are installed in a separate directory. Also reject importable
+    # copies without metadata, which the distribution check below cannot see.
+    for path in site.iterdir():
+        name = path.name.casefold().replace("-", "_")
+        if name.startswith(("hypothesis", "_hypothesis", "sortedcontainers", "sorted_containers")):
+            raise ValueError(f"Development-only package in runtime: {path.name}")
     expected = {"pip": "26.3.1"}
     for line in lock.splitlines():
         if not line or line.startswith("#"):

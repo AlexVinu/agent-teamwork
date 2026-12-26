@@ -773,17 +773,40 @@ def reference(window, state, request):
     )
 
 
-def reassign(window, state, request, item):
-    import tkinter as tk
-    from tkinter import messagebox, ttk
+def replacements(state, item):
+    """Offer candidates with grants for the whole Git context, never a partial selection."""
+    from . import governance, membership
 
-    names = sorted(
+    edit = next((row for row in state.get("edits", []) if row["id"] == item["id"]), None)
+    task = (edit or {}).get("task", {})
+    if task and (not task["live"] or task.get("reassigned")):
+        return []
+
+    def permitted(peer):
+        if not edit:
+            return True
+        if governance.modern(state.get("invite", {})) and state.get("sync", {}).get(peer, {}).get("state") != "current":
+            return False
+        paths = task["context"] if "context" in task else [edit["path"]]
+        return (rights.available(state, peer, "in", "answer") and rights.available(state, peer, "out", "file")
+                and set(paths) <= set(available_files(state, [peer]))
+                and (not task or membership.eligible(state["team"], state["public_id"], peer, task.get("area"))))
+
+    return sorted(
         name
         for name, peer in participants(state).items()
         if rights.available(state, peer, "out", "task")
         and name != item["peer"]
         and "work" in routing(state["team"][peer])
+        and permitted(peer)
     )
+
+
+def reassign(window, state, request, item):
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    names = replacements(state, item)
     title = tr("Переназначить задание")
     if not names:
         messagebox.showwarning(

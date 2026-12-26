@@ -302,6 +302,13 @@ def exercise_git(window, invoke):
     invoke(dialog, "Перепроверить…")
     op, fields = captured.pop()
     assert op == "preview_git" and fields["action"] == "renew" and fields["args"] == {"id": task["id"]}
+    pending = dict(task, state="pending", scope="agent", context=files, received=False)
+    state["edits"] = [dict(id=pending["id"], task=pending)]
+    desktop.git_dialogs.manage(window, state, request, pending)
+    invoke(window.grab_current(), "Переназначить…")
+    invoke(window.grab_current(), "Проверить отправку…")
+    op, fields = captured.pop()
+    assert op == "preview_reassign" and fields == {"id": pending["id"], "to": "gamma", "revision": 1}
     for label, action, publication in [
         ("Черновик PR…", "pr-publish", None),
         ("Статус PR…", "pr-status", "published"),
