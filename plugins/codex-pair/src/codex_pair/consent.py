@@ -191,6 +191,10 @@ async def _dispatch(p, op, args, origins, *, preview):
                     if key not in ("id", "sender", "to", "project")
                 },
             }
+            if op == "edit" and packet["file"].get("create_script"):
+                name = packet["file"]["name"]
+                entry["create_after_review"] = [name, name + ".meta"]
+                entry["read_only_context"] = [f["name"] for f in packet["file"]["related"]]
             for field in ("after", "review_of"):
                 if field in row:
                     entry[field] = row[field]

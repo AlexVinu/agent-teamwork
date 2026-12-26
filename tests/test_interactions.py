@@ -129,6 +129,33 @@ class Interactions(unittest.IsolatedAsyncioTestCase):
         await self.deliver(who, reply)
         return reply
 
+    async def test_create_unity_script_over_mcp_and_loopback(self):
+        from codex_pair import changes, git_tasks
+        from test_git_edits import CODE, seed
+        from test_git_unity import SCRIPT, META, BODY
+
+        base = seed(self.owner)
+        self.writer.configure(KINDS, [], [], accept_from=["owner"])
+        async with self.team():
+            args = dict(to="writer", area="qa", file=SCRIPT, text="Create Coin", also=[CODE])
+            await self.denied("owner", "edit", **args)
+            held = await self.call("owner", "edit", **args, create_script=True)
+            job = await self.approve("owner", held)
+            await self.deliver("owner", job)
+            packet = await self.call("writer", "read", id=job["id"])
+            self.assertTrue(packet["file"]["create_script"])
+            self.assertEqual(packet["file"]["related"][0]["name"], CODE)
+            self.assertNotIn(META, str(packet))
+            await self.answer("writer", job, json.dumps({"files": {SCRIPT: BODY}}))
+            self.assertEqual(changes.integrate(self.owner), "committed")
+            view = await self.call("owner", "review", id=job["id"])
+            self.assertEqual(view["paths"], [SCRIPT, META])
+            self.assertNotIn(CODE, view["diff"])
+            self.assertEqual(git_tasks.record(self.owner, job["id"])["state"], "review")
+            self.assertEqual(changes.current(self.owner)["base"], base)
+            self.assertFalse((self.owner.root / SCRIPT).exists())
+            await self.denied("owner", "merge", id=job["id"])
+
     async def test_agent_git_proposal_over_mcp_and_loopback(self):
         from codex_pair import changes, git_tasks
         from test_git_edits import CODE, CONFIG, OTHER, UPDATED, seed

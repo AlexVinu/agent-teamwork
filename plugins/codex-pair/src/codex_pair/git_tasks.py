@@ -6,7 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import changes, git_data as data, governance, maintenance, permissions
+from . import changes, git_data as data, git_unity, governance, maintenance, permissions
 from .files import MSG_ID, check, safe_name
 from .membership import eligible, private_file
 from .privacy import secret_check
@@ -115,8 +115,9 @@ def reserved(p):
     for task in active(p):
         if task["scope"] == "edit":
             continue  # Already listed with the queue's delivery state.
+        new = git_unity.paths(task["new_script"]) if task.get("new_script") else []
         for name in task["files"]:
-            yield name, {"id": task["id"], "agent": task["agent"], "state": task["state"]}
+            yield name, {"id": task["id"], "agent": task["agent"], "state": task["state"]}, name in new
 
 
 def close_for_reference(p):
@@ -149,21 +150,26 @@ def originals(p, cfg, names):
 
 
 def fingerprints(files):
-    return {name: {"mode": mode, "bytes": len(raw), "sha256": data.digest(raw)}
-            for name, (mode, raw) in files.items()}
+    return {name: None if value is None else {
+        "mode": value[0], "bytes": len(value[1]), "sha256": data.digest(value[1]),
+    } for name, value in files.items()}
 
 
 def owner_revert(p, task):
     """Local owner reversal can revoke an accepted change without involving a former peer."""
     owner(p)
     cfg = p.get("git", {})
+    permitted = set(cfg.get("files", []))
+    if task.get("new_script"):
+        permitted = set(git_unity.paths(task["new_script"]))
+        check(task["changes"].keys() == permitted, STALE)
     check(cfg.get("mode") in ("commit", "pr") and cfg.get("branch") == task["source"]
-          and task["changes"].keys() <= set(cfg.get("files", [])), STALE)
+          and task["changes"].keys() <= permitted, STALE)
     return cfg
 
 
 def basis(p, task):
-    names = data.paths(task["files"])
+    names = context_files(task)
     if task["scope"] == "revert":
         check(task["peer"] == p.code and record(p, task["undo_of"])["state"] == "accepted", STALE)
         cfg = owner_revert(p, task)
@@ -181,15 +187,30 @@ def basis(p, task):
     return cfg
 
 
+def context_files(task):
+    names = data.paths(task["files"])
+    if task.get("new_script"):
+        generated = git_unity.paths(task["new_script"])
+        check(set(generated) <= set(names), STALE)
+        return [name for name in names if name not in generated]
+    return names
+
+
 def inputs(p, task):
     cfg = basis(p, task)
-    if cfg["base"] == task["base"]:
-        files = originals(p, cfg, task["files"])
+    names = context_files(task)
+    if task.get("new_script"):
+        check(changes.current(p) == {k: cfg[k] for k in ("base", "branch")}, STALE)
+        git_unity.check_target(p, task, cfg["base"])
+    if not names:
+        files = {}
+    elif cfg["base"] == task["base"]:
+        files = originals(p, cfg, names)
     else:
         data.check_repository(p.root)
         check(changes.current(p) == {k: cfg[k] for k in ("base", "branch")}, STALE)
         data.git(p.root, "merge-base", "--is-ancestor", task["base"], cfg["base"])
-        files = data.blobs(p.root, task["base"], task["files"], p.key)
+        files = data.blobs(p.root, task["base"], names, p.key)
     check(fingerprints(files) == task["original"], STALE)
     return files
 
@@ -423,7 +444,10 @@ def approved_result(p, task):
     raw = data.git(p.root, "diff", "--no-renames", "--name-only", "-z", base, tip)
     names = [name.decode() for name in raw.split(b"\0") if name]
     check(set(names) == task["changes"].keys() <= set(task["files"]), "Изменились пути результата")
-    result = data.blobs(p.root, tip, names, p.key, syntax=True)
+    if task.get("new_script"):
+        result = git_unity.changes(p.root, base, tip, task, p.key)
+    else:
+        result = data.blobs(p.root, tip, names, p.key, syntax=True)
     check(fingerprints(result) == task["changes"], "Изменилось содержимое результата")
     return result
 

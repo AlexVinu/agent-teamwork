@@ -89,6 +89,14 @@ def exercise_git(window, invoke):
     op, fields = captured.pop()
     assert op == "preview_dispatch" and fields["action"] == "edit"
     assert [fields["args"]["file"], *fields["args"]["also"]] == files
+    desktop.dialogs.compose(window, state, request, "edit")
+    dialog = window.grab_current()
+    next(w for w in widgets(dialog) if w.winfo_class() == "Text").insert("1.0", "Create Coin")
+    next(w for w in widgets(dialog) if w.winfo_class() == "TEntry").insert(0, "Assets/Coin.cs")
+    invoke(dialog, "Проверить отправку…")
+    op, fields = captured.pop()
+    assert op == "preview_dispatch" and fields["args"]["file"] == "Assets/Coin.cs"
+    assert fields["args"]["create_script"] and not fields["args"]["also"]
     desktop.git_dialogs.create(window, state, request)
     dialog = window.grab_current()
     dialog.update_idletasks()

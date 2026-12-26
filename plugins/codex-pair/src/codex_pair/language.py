@@ -3,6 +3,9 @@
 LANGUAGE = "ru"
 ENGLISH = {
     "Файлы правки Git · выберите от 1 до 20": "Git proposal · select 1 to 20 files",
+    "Новый скрипт Unity · Assets/Имя.cs (необязательно)": "New Unity script · Assets/Name.cs (optional)",
+    "Примеры только для чтения · до 18": "Read-only examples · up to 18",
+    "Новый скрипт Unity и его .meta в одной ветке": "New Unity script and its .meta on one branch",
     "Задача разрешена только локально. Используйте «Новая задача Git» или git-start.": "This task is local only. Use New Git task or git-start.",
     "Git не найден. Доступны сообщения и обычные задания.": "Git is missing. Messages and regular tasks are available.",
     "В работе": "In progress",

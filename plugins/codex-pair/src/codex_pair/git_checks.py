@@ -35,8 +35,9 @@ def prepare(p, key, tests, files):
     if previous:
         check(set(previous["suite"]) <= set(tests), "Нельзя исключать уже запрошенные тесты")
     # Read the merge result, never a modified working file or the unmerged topic branch.
-    original = data.blobs(p.root, view["target"], selected, p.key, syntax=False)
-    merged = original | updates
+    remaining = [name for name in selected if name not in updates]
+    original = data.blobs(p.root, view["target"], remaining, p.key) if remaining else {}
+    merged = original | {name: value for name, value in updates.items() if value is not None}
     suite = {name: data.file_content(name, raw, p.key, syntax=True) for name, (_, raw) in merged.items()}
     manifest = tasks.fingerprints(merged)
     proof = {k: view[k] for k in BIND}

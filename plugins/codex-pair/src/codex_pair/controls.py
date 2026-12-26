@@ -567,7 +567,14 @@ def compose(window, state, request, op, incoming=None):
     body = ScrolledText(panel, height=9, width=60, wrap="word")
     body.pack(fill="both", expand=True, pady=(4, 10))
     if op == "edit":
-        ttk.Label(panel, text=tr("Файлы правки Git · выберите от 1 до 20")).pack(anchor="w")
+        script = tk.StringVar()
+        ttk.Label(panel, text=tr("Новый скрипт Unity · Assets/Имя.cs (необязательно)")).pack(anchor="w")
+        ttk.Entry(panel, textvariable=script).pack(fill="x", pady=(4, 10))
+        hint = ttk.Label(panel, text=tr("Файлы правки Git · выберите от 1 до 20"))
+        hint.pack(anchor="w")
+        script.trace_add("write", lambda *_: hint.configure(text=tr(
+            "Примеры только для чтения · до 18" if script.get() else "Файлы правки Git · выберите от 1 до 20"
+        )))
         path = tk.Listbox(panel, height=6, selectmode="multiple", exportselection=False)
     else:
         ttk.Label(panel, text=tr("Разрешённое вложение")).pack(anchor="w")
@@ -618,12 +625,15 @@ def compose(window, state, request, op, incoming=None):
                 args["area"] = area.get()
         if op == "edit":
             selected = [path.get(i) for i in path.curselection()]
-            if not 1 <= len(selected) <= 20:
-                messagebox.showerror("Git", tr("Файлы правки Git · выберите от 1 до 20"), parent=dialog)
+            if script.get() and len(selected) <= 18:
+                args.update(file=script.get(), create_script=True, also=selected)
+            elif not script.get() and 1 <= len(selected) <= 20:
+                args["file"] = selected[0]
+                if len(selected) > 1:
+                    args["also"] = selected[1:]
+            else:
+                messagebox.showerror("Git", hint.cget("text"), parent=dialog)
                 return
-            args["file"] = selected[0]
-            if len(selected) > 1:
-                args["also"] = selected[1:]
         elif path.current() > 0:
             args["file"] = path.get()
         dialog.destroy()
@@ -667,8 +677,17 @@ def dispatch_summary(plan):
             ]
         )
     if "file" in data:
-        lines.append(tr("После отправки у получателей останется копия файла."))
-        for file in (data["file"], *data["file"].get("related", [])):
+        existing = list(data["file"].get("related", []))
+        if data["file"].get("create_script"):
+            lines.extend([tr("Новый скрипт Unity и его .meta в одной ветке"), data["file"]["name"],
+                          data["file"]["name"] + ".meta"])
+            if existing:
+                lines.append(tr("Примеры только для чтения · до 18"))
+        else:
+            existing.insert(0, data["file"])
+        if existing:
+            lines.append(tr("После отправки у получателей останется копия файла."))
+        for file in existing:
             lines.extend([file["name"] + " · " + str(len(file["content"].encode())) + tr(" байт"),
                           file["content"]])
     from .consent import escaped

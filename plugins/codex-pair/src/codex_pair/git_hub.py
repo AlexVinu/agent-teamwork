@@ -176,7 +176,7 @@ def proposal(p, key, *, single):
         check(task["state"] == "review", STALE)
         tasks.basis(p, task)
         tasks.approved_result(p, task)
-        if (task.get("peer_review") or task.get("tests") or task.get("parallel")
+        if (task.get("peer_review") or task.get("tests") or task.get("parallel") or task.get("new_script")
                 or task["base"] != plan["base"]):
             review, _ = git_merge.evaluate(p, task, preview_only=True)
             check(review["clean"], "Сначала разрешите конфликт")
@@ -196,9 +196,10 @@ def proposal(p, key, *, single):
     data.validate_patch(diff, p.key)
     metadata = data.git(p.root, "cat-file", "commit", commit).decode()
     secret_check(metadata, key=p.key)
+    title = "Teamwork " + ("revert-" if branch == "teamwork/revert-" + key else "") + key
     return dict(plan, id=key, commit=commit, parent=parent, branch=branch, diff=diff.decode(),
                 metadata=metadata, state=state, attempt=info.get("attempt", 0),
-                title="Teamwork " + key, body="Review the changes for Teamwork task " + key + ".")
+                title=title, body="Review the changes for Teamwork task " + key + ".")
 
 
 def store(p, plan, *, single, url=None):

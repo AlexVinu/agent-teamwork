@@ -166,8 +166,8 @@ def reservations(p):
         return {}
     result = single_reservations(p)
     allowed = set(p.get("git", {}).get("files", []))
-    for path, holder in git_tasks.reserved(p):
-        if path in allowed:
+    for path, holder, new_script in git_tasks.reserved(p):
+        if path in allowed or new_script:
             if path in result:
                 result[path].setdefault("also", []).append(holder)
             else:
@@ -175,11 +175,12 @@ def reservations(p):
     return result
 
 
-def assign(p, file, text, to=None, area=None, *, also=None):
-    if also is not None:
+def assign(p, file, text, to=None, area=None, *, also=None, create_script=False):
+    if also is not None or create_script:
         from . import git_edits
 
-        return git_edits.assign(p, file, text, to, area, also)
+        return git_edits.assign(p, file, text, to, area, [] if also is None else also,
+                                create_script=create_script)
     with p.transaction():
         cfg = p.get("git", {})
         check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")

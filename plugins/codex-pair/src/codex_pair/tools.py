@@ -109,9 +109,10 @@ class Actions:
         to: Name | None = None,
         area: Name | None = None,
         also: Annotated[list[File], Field(strict=True, max_length=19)] | None = None,
+        create_script: Annotated[bool, Field(strict=True)] = False,
     ):
-        """Request one Git proposal. Use also=[paths] for related files or also=[] for one large file. Requires owner approval. No push or merge."""
-        return changes.assign(self.p, file, text, to, area, also=also)
+        """Request a Git proposal. also=[] allows a diff. For a new Unity script use create_script=true and an unused Assets/*.cs path. Then also contains read-only context. Requires owner approval."""
+        return changes.assign(self.p, file, text, to, area, also=also, create_script=create_script)
 
 
 OPERATIONS = (

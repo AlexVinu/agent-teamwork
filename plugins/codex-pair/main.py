@@ -226,6 +226,8 @@ def parse():
     edit.add_argument("text")
     edit.add_argument("--area")
     edit.add_argument("--to")
+    edit.add_argument("--create-script", action="store_true",
+                      help="Новый Assets/Имя.cs и .meta в одной ветке Unity. --also только для чтения.")
     batch = edit.add_mutually_exclusive_group()
     batch.add_argument("--also", action="append", metavar="FILE",
                        help="Дополнительный разрешённый файл в той же правке Git. Можно повторять.")

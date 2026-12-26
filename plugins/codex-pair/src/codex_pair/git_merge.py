@@ -6,7 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import changes, git_data as data, git_tasks as tasks
+from . import changes, git_data as data, git_tasks as tasks, git_unity
 from .files import MSG_ID, check, read_file
 
 
@@ -69,18 +69,21 @@ def conflicts(folder, tree, paths, permitted, key):
     return result
 
 
-def checked_tree(folder, target, tree, permitted, key):
+def checked_tree(folder, target, tree, permitted, key, *, task=None, undo=False):
     """Review changed paths and check the actual merged blobs in the disposable repository."""
     paths = data.git(folder, "diff", "--no-renames", "--name-only", "-z", target, tree)
     names = [raw.decode() for raw in paths.split(b"\0") if raw]
     check(names, "Нет новых изменений для принятия")
     check(set(names) <= set(permitted), "Слияние затрагивает посторонние пути")
     data.git(folder, "diff", "--check", target, tree)
-    before = data.blobs(folder, target, names, key)
-    result = data.blobs(folder, tree, names, key, syntax=True)
-    check(all(before[name][0] == result[name][0] for name in names), "Изменился режим файла")
-    for name in names:
-        data.unchanged_identity(name, before[name][1], result[name][1])
+    if task and task.get("new_script"):
+        result = git_unity.changes(folder, target, tree, task, key, undo=undo)
+    else:
+        before = data.blobs(folder, target, names, key)
+        result = data.blobs(folder, tree, names, key, syntax=True)
+        check(all(before[name][0] == result[name][0] for name in names), "Изменился режим файла")
+        for name in names:
+            data.unchanged_identity(name, before[name][1], result[name][1])
     diff = data.git(folder, *data.DIFF, target, tree)
     data.validate_patch(diff, key)
     checks = {"git diff --check": True, "paths": names,
@@ -141,6 +144,8 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
         tasks.approved_result(p, task)
         result = task["result"]
     target = clean_target(p, source)
+    if task.get("new_script"):
+        git_unity.check_target(p, task, target, undo=undo)
     data.git(p.root, "merge-base", "--is-ancestor", result if undo else task["base"], target)
     plan = {
         "operation": "revert" if undo else "merge", "project": str(p.root), "profile": p.code,
@@ -154,12 +159,16 @@ def evaluate(p, task, *, undo=False, confirmed=None, preview_only=False):
         # Windows TEMP can use an 8.3 alias. Compare open handles to the canonical path.
         folder = Path(work).resolve(strict=True)
         isolated(p.root, folder)
-        tree, status, paths, method = trial(folder, target, result, undo)
+        if undo and task.get("new_script"):
+            tree, status, paths, method = git_unity.reverse(folder, target, accepted, p.key)
+        else:
+            tree, status, paths, method = trial(folder, target, result, undo)
         plan.update(method=method, clean=not status)
         if status:
             plan.update(conflicts=conflicts(folder, tree, paths, permitted, p.key), diff="")
             return plan, {}
-        updates, diff, checks = checked_tree(folder, target, tree, permitted, p.key)
+        updates, diff, checks = checked_tree(folder, target, tree, permitted, p.key,
+                                             task=task, undo=undo)
         plan.update(tree=tree, changes=tasks.fingerprints(updates), checks=checks, diff=diff.decode(),
                     diff_sha256=data.digest(diff))
         if not undo and task.get("peer_review"):
@@ -253,6 +262,8 @@ def complete(p, key, decision):
         check(not changes.single_reservations(p, untracked=True)
               and clean_target(p, task["source"]) == decision["target"],
               "Изменились целевая ветка или резерв")
+        if task.get("new_script"):
+            git_unity.check_target(p, task, decision["target"])
         data.git(p.root, "merge", "--ff-only", "--no-edit", "--no-stat", "--no-autostash",
                  "--no-overwrite-ignore", decision["commit"])
         check(changes.current(p) == {"branch": task["source"], "base": decision["commit"]},
@@ -278,7 +289,8 @@ def revert(p, key, *, confirmed=None):
         check(plan["clean"] and plan == confirmed, "Проверьте отмену на новой базе")
         materialize(p, plan, updates)
         names = sorted(updates)
-        original = data.blobs(p.root, plan["target"], names, p.key)
+        restoring = task.get("deletes_script", False)
+        original = {} if restoring else data.blobs(p.root, plan["target"], names, p.key)
         record = {
             "id": new, "agent": p.team[p.code]["name"], "peer": p.code, "scope": "revert",
             "source": task["source"], "branch": branch, "profile": p.code, "project": str(p.root),
@@ -288,6 +300,9 @@ def revert(p, key, *, confirmed=None):
             "result": plan["commit"], "changes": plan["changes"], "patch_sha256": plan["diff_sha256"],
             "text": "Revert Teamwork " + key,
         }
+        if task.get("new_script"):
+            record.update(new_script=task["new_script"], guid=task["guid"],
+                          script_sha256=task["script_sha256"], deletes_script=not restoring)
         check(clean_target(p, task["source"]) == plan["target"], "Целевая ветка изменилась")
         tasks.create_branch(p.root, branch, plan["commit"], verify={task["source"]: plan["target"]})
         tasks.save(p, record)

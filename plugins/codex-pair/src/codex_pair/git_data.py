@@ -77,6 +77,9 @@ def run(root, *args, data=b"", index=None, date=None, codes=(0,), limit=MAX_WIRE
         GIT_COMMITTER_NAME="Agent Teamwork", GIT_COMMITTER_EMAIL="teamwork@localhost",
         LC_ALL="C",
     )
+    if args[0] == "check-ignore":
+        # This command only accepts literal filenames and rejects pathspec magic.
+        env.pop("GIT_LITERAL_PATHSPECS")
     if date is not None:
         env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"@{int(date)} +0000"
     if index is not None:
@@ -213,6 +216,10 @@ def write_tree(root, files, parent=None):
             git(root, "read-tree", "--empty", index=index)
         entries = bytearray()
         for name in sorted(files):
+            if files[name] is None:
+                check(parent and OID.fullmatch(parent), "Для удаления нужна база Git")
+                entries.extend(f"0 {'0' * len(parent)}\t{safe_name(name)}\0".encode())
+                continue
             mode, raw = files[name]
             check(mode in MODES, "Неверный режим файла")
             blob = oid(git(root, "hash-object", "-w", "--stdin", data=raw))
