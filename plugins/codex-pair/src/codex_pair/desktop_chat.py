@@ -13,7 +13,7 @@ import secrets
 import tempfile
 import threading
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from . import changes, consent, governance, maintenance
@@ -21,7 +21,7 @@ from .agents import DESKTOP_CLIENTS
 from .files import check
 from .mcp_server import endpoint
 from .membership import encode
-from .native import private, worker_lock
+from .native import private, status_io, worker_lock
 from .privacy import secret_check
 from .store import Project
 
@@ -98,7 +98,7 @@ def publish(path, data):
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
             pending = Path(out.name)
             out.write(raw)
-        pending.replace(path)
+        status_io(pending.replace, path)
     finally:
         if pending:
             pending.unlink(missing_ok=True)
@@ -169,12 +169,13 @@ class Exchange:
             raise
 
     def cleanup(self):
-        try:
-            (self.folder / "active").unlink(missing_ok=True)
+        # A Windows client can still have the marker or a reply open. Keep the
+        # provider lock until both cleanups have been attempted, even on failure.
+        with ExitStack() as cleanup:
+            cleanup.callback(self.lock.close)
             if hasattr(self, "tmp"):
-                self.tmp.cleanup()
-        finally:
-            self.lock.close()
+                cleanup.callback(status_io, self.tmp.cleanup)
+            status_io((self.folder / "active").unlink, missing_ok=True)
 
     def alive(self):
         return (
@@ -250,7 +251,12 @@ class Exchange:
             asyncio.run(self.poll())
         finally:
             self.stop.set()
-            self.cleanup()
+            try:
+                self.cleanup()
+            except OSError:
+                # The closed lease cannot authorize a new request. An OS error
+                # may include private paths, so do not log its traceback.
+                logging.getLogger(__name__).warning("Chat closed. Temporary file cleanup was incomplete.")
 
     async def poll(self):
         while self.alive():
@@ -261,7 +267,7 @@ class Exchange:
                     continue
                 try:
                     request = read_private(message)
-                    message.unlink()
+                    status_io(message.unlink)
                     result = await self.handle(request)
                 except Exception:  # noqa: BLE001 - conceal private errors at the extension boundary
                     result = None
@@ -319,9 +325,9 @@ async def request(base, provider, client, op, args):
         raise ToolError(CLOSED) from None
     finally:
         if msg is not None:
-            with suppress(OSError):
-                msg.unlink(missing_ok=True)
-                msg.with_suffix(".reply").unlink(missing_ok=True)
+            for path in (msg, msg.with_suffix(".reply")):
+                with suppress(OSError):
+                    status_io(path.unlink, missing_ok=True)
 
 
 def server(provider, base=None):

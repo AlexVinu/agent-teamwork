@@ -241,6 +241,96 @@ class ManualTests(unittest.IsolatedAsyncioTestCase):
         lease.close()
         self.assertFalse(consent.pending(self.p))
 
+    async def test_transient_windows_cleanup_retries_marker_and_private_folder(self):
+        lease = self.grant(to="owner")
+        marker = lease.folder / "active"
+        original_unlink = type(marker).unlink
+        original_cleanup = lease.tmp.cleanup
+        attempts = []
+
+        def unlock(path, *args, **kwargs):
+            if path == marker:
+                attempts.append("marker")
+                if attempts.count("marker") == 1:
+                    raise PermissionError("active reader")
+            return original_unlink(path, *args, **kwargs)
+
+        def clean_folder():
+            attempts.append("folder")
+            if attempts.count("folder") == 1:
+                raise PermissionError("reply reader")
+            original_cleanup()
+
+        with (
+            patch("codex_pair.native.os") as system,
+            patch.object(type(marker), "unlink", unlock),
+            patch.object(lease.tmp, "cleanup", clean_folder),
+            patch("threading.excepthook") as unhandled,
+        ):
+            system.name = "nt"
+            lease.close()
+        unhandled.assert_not_called()
+        self.assertEqual(attempts, ["marker", "marker", "folder", "folder"])
+        self.assertTrue(lease.lock.closed)
+        self.assertFalse(marker.exists() or lease.path.exists())
+
+    async def test_busy_marker_never_leaves_a_live_lease_or_skips_folder_cleanup(self):
+        lease = self.grant(to="owner")
+        marker = lease.folder / "active"
+        original = type(marker).unlink
+        stale = lease.path / "private.reply"
+        chat.publish(stale, {"text": "synthetic"})
+
+        def locked(path, *args, **kwargs):
+            if path == marker:
+                raise PermissionError(str(marker))
+            return original(path, *args, **kwargs)
+
+        with (
+            patch.object(type(marker), "unlink", locked),
+            patch("threading.excepthook") as unhandled,
+            self.assertLogs(chat.__name__, level="WARNING") as logs,
+        ):
+            lease.close()
+        unhandled.assert_not_called()
+        self.assertNotIn(str(marker), str(logs.output))
+        self.assertTrue(marker.exists() and lease.lock.closed)
+        self.assertFalse(stale.exists() or lease.path.exists() or lease.alive())
+        with self.assertRaises(ValueError):
+            chat.active_folder(lease.folder)
+        await self.denied("send", to="owner", text="late")
+        replacement = self.grant(to="owner")
+        self.assertEqual(chat.active_folder(lease.folder), replacement.path)
+        replacement.close()
+        self.assertFalse(marker.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing violation")
+    async def test_windows_client_holding_active_file_during_stop(self):
+        lease = self.grant(to="owner")
+        marker = lease.folder / "active"
+        original = type(marker).unlink
+        blocked = []
+
+        def release_reader(path, *args, **kwargs):
+            try:
+                return original(path, *args, **kwargs)
+            except PermissionError as exc:
+                if path == marker:
+                    blocked.append(exc.winerror)
+                    reader.close()
+                raise
+
+        with (
+            marker.open("rb") as reader,
+            patch.object(type(marker), "unlink", release_reader),
+            patch("threading.excepthook") as unhandled,
+        ):
+            lease.close()
+        unhandled.assert_not_called()
+        self.assertIn(32, blocked)
+        self.assertTrue(lease.lock.closed)
+        self.assertFalse(marker.exists() or lease.path.exists())
+
     async def test_two_simultaneous_writers_only_one_proposal(self):
         second = await self.enterAsyncContext(Client(chat.server(CLIENT, self.base)))
         self.grant(to="owner")
