@@ -42,6 +42,8 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/project_leadership.py",
     PLUGIN + "src/codex_pair/project_profiles.py",
     PLUGIN + "src/codex_pair/project_revisions.py",
+    PLUGIN + "src/codex_pair/project_removal.py",
+    "tests/test_project_removal.py",
     PLUGIN + "src/codex_pair/profile_dialogs.py",
     "tests/test_project_profiles.py",
     "tests/test_project_leadership.py",

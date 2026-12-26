@@ -2,6 +2,16 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Не удалось подтвердить исключение из проекта": "Could not verify removal from this project",
+    "Вы исключены из проекта. Обмен остановлен.": "You were removed from the project. Sharing has stopped.",
+    "Подписанное исключение · версия ": "Signed removal · revision ",
+    "Сохранена предыдущая версия состава. Для повторного вступления нужен новый профиль.": "The last roster you received is stored locally. Rejoining requires a new profile.",
+    "Участник исключён": "Member removed",
+    "Получено подтверждение исключения": "Removal confirmed",
+    "При следующей сверке с главой бывший участник сможет получить подтверждение исключения. "
+    "Новые контакты и файлы ему не передаются. Уже доставленные копии сохранятся.":
+        "The former member may receive proof of removal when they next check with a lead. "
+        "They receive no new contacts or files. Copies already delivered stay with the recipient.",
     "Для приглашения с особыми настройками профиля всем нужна beta.46 или новее. Старые версии не смогут сверить новый состав.": "Custom invitations require beta.46 or newer for everyone. Older clients cannot verify the new roster.",
     "Полный профиль виден тем же участникам, что и открытый ключ.": "Everyone who receives the public key can also see the full profile.",
     "Профиль и задания…": "Profile and tasks…",

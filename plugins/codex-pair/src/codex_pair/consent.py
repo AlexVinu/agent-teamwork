@@ -121,7 +121,8 @@ def audit(p, event, request):
     )
 
 
-def pending(p):
+def expire(p):
+    """Prune separately so the status reader never has to promote a read transaction."""
     now = int(time.time())
     if p.db.execute(
         "SELECT 1 FROM approvals WHERE created<=? OR created>? LIMIT 1",
@@ -131,6 +132,12 @@ def pending(p):
             p.db.execute(
                 "DELETE FROM approvals WHERE created<=? OR created>?", (now - TTL, now)
             )
+
+
+def pending(p, *, prune=True):
+    if prune:
+        expire(p)
+    now = int(time.time())
     return [
         {"id": key, "created": created, "operation": op}
         for key, created, op in p.db.execute(
@@ -140,13 +147,13 @@ def pending(p):
     ]
 
 
-def receipts(p):
+def receipts(p, *, prune=True):
     """Only request identifiers and outcomes. Never include a proposal's contents."""
     events = p.db.execute(
         "SELECT event,item FROM audit WHERE event IN ('approved','dismissed') ORDER BY seq DESC LIMIT 20"
     ).fetchall()
     return {
-        "pending": pending(p),
+        "pending": pending(p, prune=prune),
         "recent": [
             {
                 "id": key,

@@ -17,7 +17,12 @@ Seconds = Annotated[int, Field(strict=True, ge=0, le=90)]
 
 
 def status(p):
-    from . import git_sandbox, git_tasks, governance
+    with p.transaction(write=False):
+        return _status(p)
+
+
+def _status(p):
+    from . import git_sandbox, git_tasks, governance, project_removal
 
     doc = p.doc
     return {
@@ -37,6 +42,7 @@ def status(p):
         "policy": p.policy,
         "auto_usage": p.auto_usage(),
         "paused": p.paused(),
+        **({"membership": "removed"} if p.get(project_removal.RECEIPT) else {}),
         "isolated": [key for key in p.team if p.isolated(key)],
         "accept_files": p.get("accept_files", False),
         "worker": p.worker_status(),

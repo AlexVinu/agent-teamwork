@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
@@ -242,6 +243,26 @@ class Sandbox(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.sample(b"pass")
             start.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_timeout_has_one_owner_for_termination_and_reaps_the_child(self):
+        # Keep a Darwin child in the window between sending a signal and
+        # observing its exit. A second killpg here can fail with EPERM.
+        with contextlib.ExitStack() as stack:
+            if sys.platform == "darwin":
+                stack.enter_context(patch.object(sandbox.git_process._Child, "poll", return_value=None))
+            stack.enter_context(patch.object(sandbox, "backend", return_value="fixture"))
+            stack.enter_context(patch.object(sandbox, "command", return_value=[
+                sys.executable, "-IBS", "-c", "import time; time.sleep(10)"
+            ]))
+            stack.enter_context(patch.object(sandbox, "SECONDS", 0))
+            kill = stack.enter_context(patch.object(os, "killpg", wraps=os.killpg))
+            self.assertEqual(self.sample(b"pass"), {"status": "timeout"})
+        kill.assert_called_once()
+        pid, sig = kill.call_args.args
+        self.assertEqual(sig, signal.SIGKILL)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
 
     def test_copied_venv_launcher_is_not_needed_inside_sandbox(self):
         with tempfile.TemporaryDirectory() as work:

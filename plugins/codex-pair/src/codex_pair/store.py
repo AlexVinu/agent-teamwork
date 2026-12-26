@@ -20,6 +20,7 @@ from . import (
     permissions,
     project_leadership,
     project_profiles,
+    project_removal,
     project_roster,
     quarantine,
     reassignment,
@@ -434,6 +435,7 @@ class Project:
         check(set(types) <= {"message", "task", "answer"}, "Неверный тип")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            check(not self.get(project_removal.RECEIPT), project_removal.ENDED)
             if expected is not None:
                 check(expected == self.policy_state(), "Права или очередь изменились. Обновите проект")
             check(
@@ -519,6 +521,7 @@ class Project:
         check(self.code in team, "Вы не приглашены")
         with self.transaction():
             prev = self.doc
+            check(not self.get(project_removal.RECEIPT), project_removal.ENDED)
             if invitation is not None:
                 from .invites import ACTIVE, link
                 check(self.code == owner and invitation == link(self), "Ссылка недействительна")
@@ -542,6 +545,7 @@ class Project:
                               and self.code in governance.heads(prev) and not self.paused() else None)
             self.save("roster", doc)
             if project_roster.active(doc):
+                project_removal.observe(self, prev, doc)
                 project_leadership.observe(self, prev, doc)
                 project_profiles.clear(self, adopted=True)
                 self.save("project_invitation", None)
@@ -1131,15 +1135,15 @@ class Project:
             return moved
 
     @contextmanager
-    def transaction(self):
-        """Nested dispatch may be previewed, rolled back or committed by the caller."""
+    def transaction(self, *, write=True):
+        """Nested readers share one snapshot. Only writers need an immediate reservation."""
         if self.db.in_transaction:
             yield
             return
         prior = self._owner, self._verified_roster
         try:
             with self.db:
-                self.db.execute("BEGIN IMMEDIATE")
+                self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield
         except BaseException:
             self._owner, self._verified_roster = prior

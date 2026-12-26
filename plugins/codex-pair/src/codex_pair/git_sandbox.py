@@ -2,7 +2,6 @@
 
 import json
 import os
-import signal
 import subprocess
 import sys
 import sysconfig
@@ -164,27 +163,20 @@ def execute(engine, files, tests, guard):
         guard()
         with git_process.process(args, cwd=folder, env=env, stdout=output) as proc:
             end = time.monotonic() + SECONDS
-            try:
-                while proc.poll() is None:
-                    if time.monotonic() >= end:
-                        return {"status": "timeout"}
-                    if engine == "sandbox-exec":
-                        used = mac_memory(proc.pid)
-                        if used is None and proc.poll() is None:
-                            return {"status": "blocked"}
-                        if used is not None and used > 384 << 20:
-                            return {"status": "memory"}
-                    guard()
-                    try:
-                        proc.wait(timeout=0.05)
-                    except subprocess.TimeoutExpired:
-                        pass
-            finally:
-                if proc.poll() is None:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+            while proc.poll() is None:
+                if time.monotonic() >= end:
+                    return {"status": "timeout"}
+                if engine == "sandbox-exec":
+                    used = mac_memory(proc.pid)
+                    if used is None and proc.poll() is None:
+                        return {"status": "blocked"}
+                    if used is not None and used > 384 << 20:
+                        return {"status": "memory"}
+                guard()
+                try:
+                    proc.wait(timeout=0.05)
+                except subprocess.TimeoutExpired:
+                    pass
         output.seek(0)
         raw = output.read(512)
         if not raw.startswith(b"isolated\n"):

@@ -166,6 +166,7 @@ def verify(package, key, current):
             "src/codex_pair/project_leadership.py",
             "src/codex_pair/project_profiles.py",
             "src/codex_pair/project_revisions.py",
+            "src/codex_pair/project_removal.py",
             "src/codex_pair/profile_dialogs.py",
             "src/codex_pair/planning.py",
             "src/codex_pair/activity.py",

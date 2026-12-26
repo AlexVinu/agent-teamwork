@@ -11,7 +11,13 @@ from .tools import status
 
 
 def snapshot(p):
-    """Read project tables for the native panel, including untrusted message text."""
+    """Read every panel field from the same commit, even if a roster arrives mid-refresh."""
+    consent.expire(p)
+    with p.transaction(write=False):
+        return _snapshot(p)
+
+
+def _snapshot(p):
     edits = [
         dict(
             zip(
@@ -42,7 +48,7 @@ def snapshot(p):
             "SELECT peer,status FROM q WHERE kind='roster' AND side='out' "
             "AND json_extract(CAST(data AS TEXT),'$.profile') IS NULL ORDER BY rowid"
         )),
-        "approvals": consent.pending(p),
+        "approvals": consent.pending(p, prune=False),
         "history": p.history(),
         "current_tasks": p.current_tasks(),
         "active_tasks": {
@@ -229,6 +235,7 @@ def overview(state):
         has_roster=bool(state["revision"]),
         can_stop_auto=bool(worker.get("auto") or (running and not worker and state["policy"]["auto"])),
         can_stop=running or chat,
-        can_start=bool(state["revision"] and not (running or worker)),
+        can_start=bool(state["revision"] and not (running or worker)
+                       and not state.get("participation", {}).get("removal")),
         manual=state.get("provider") in desktop_export.CLIENTS,
     )

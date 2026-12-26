@@ -34,6 +34,8 @@ EVENTS = {
     "withdrawn": "Согласие отозвано",
     "heads_changed": "Состав глав изменился",
     "heads_accepted": "Состав глав подтверждён",
+    "member_removed": "Участник исключён",
+    "membership_ended": "Получено подтверждение исключения",
     "profile_propose": "Предложение профиля подписано",
     "profile_received": "Получено решение по профилю",
     "profile_accept": "Согласие на профиль подписано",

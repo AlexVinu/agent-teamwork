@@ -14,6 +14,7 @@ from . import (
     gemini,
     maintenance,
     permissions,
+    project_removal,
     quarantine,
     submission,
     synchronization,
@@ -83,6 +84,7 @@ class Link:
             await self.p.verify()
 
     async def check_generation(self):
+        check(not self.p.get(project_removal.RECEIPT), project_removal.ENDED)
         check(not self.left or self.p.provider not in DESKTOP_CLIENTS, "Доступен только ручной ответ")
         check(not self.left or not self.p.paused(), quarantine.PAUSED)
         if self.left and self.epoch is None:
@@ -149,10 +151,15 @@ class Link:
                 conn = await (await incoming.accept()).connect()
                 peer = conn.remote_id().to_bytes().hex()
                 check(
-                    conn.alpn() == ALPN and peer in self.p.team and peer != self.p.code,
+                    conn.alpn() == ALPN and peer != self.p.code,
                     "Неизвестный участник",
                 )
                 check(self.network_peer(peer) and not self.p.isolated(peer), "Нет доступа")
+                if peer not in self.p.team:
+                    check(project_removal.recognized(self.p, peer), "Нет доступа")
+                    await self.verify()
+                    await synchronization.removal_reply(self, conn, peer)
+                    return
                 await self.verify()
                 purpose, agreement = await synchronization.incoming(self, conn, peer)
                 if purpose == "hold":
@@ -424,6 +431,8 @@ class Link:
                 pending = {k: t for k, t in pending.items() if not t.done()}
                 if self.p.paused():
                     self.contacts.clear()
+                    if self.p.get(project_removal.RECEIPT):
+                        raise maintenance.StopRequested()
                     await asyncio.sleep(.5)
                     continue
                 rows = self.p.db.execute("""SELECT peer,id FROM q WHERE side='out' AND status='queued'
@@ -659,6 +668,8 @@ class Link:
             pass
         finally:
             await self.close()
+        if self.p.get(project_removal.RECEIPT):
+            print(project_removal.ENDED, flush=True)
 
     async def close(self):
         self.closing = True

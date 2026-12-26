@@ -2,7 +2,7 @@
 
 import json
 
-from . import governance, project_leadership, settings
+from . import governance, project_leadership, project_removal, settings
 from .directory import can_sync, sync_label
 from .files import check
 from .language import tr
@@ -40,6 +40,8 @@ def header(doc):
 
 def status(state):
     data = state.get("participation", {})
+    if data.get("removal"):
+        return tr(project_removal.ENDED)
     if data.get("withdrawn"):
         return tr("Участие приостановлено")
     if data.get("forks"):
@@ -161,6 +163,10 @@ def details(state):
                     "Прежний формат с одним главой. Переход на общие подписи требует согласия всех участников."
                 )
             )
+    if receipt := data.get("removal"):
+        lines += [tr("Подписанное исключение · версия ") + str(receipt["revision"]), receipt["digest"],
+                  tr("Сохранена предыдущая версия состава. Для повторного вступления нужен новый профиль.")]
+        return "\n\n".join(lines)
     draft = data.get("pending")
     if draft:
         missing = governance.inspect(draft, draft["owner"], partial=True)

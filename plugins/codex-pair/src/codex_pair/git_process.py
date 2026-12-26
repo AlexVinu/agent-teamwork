@@ -101,7 +101,11 @@ class _Child:
                 self.returncode = os.waitstatus_to_exitcode(status)
         return self.returncode
 
-    def wait(self, timeout):
+    def wait(self, timeout=None):
+        if timeout is None:
+            if self.returncode is None:
+                self.returncode = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+            return self.returncode
         until = time.monotonic() + timeout
         delay = 0.0005
         while self.poll() is None:
@@ -112,28 +116,31 @@ class _Child:
             delay = min(0.02, delay * 2)
         return self.returncode
 
-    def close(self):
-        if self.poll() is None:
-            try:
-                os.killpg(self.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            self.returncode = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
-
 
 @contextmanager
 def process(command, *, cwd, env, stdout, source=None):
-    if sys.platform != "darwin":
-        with subprocess.Popen(command, cwd=cwd, env=env, stdin=source or subprocess.DEVNULL,
-                              stdout=stdout, stderr=subprocess.DEVNULL, close_fds=True,
-                              start_new_session=True) as proc:
+    """Own timeout and cancellation cleanup for the entire private POSIX session."""
+    with ExitStack() as stack:
+        if sys.platform == "darwin":
+            proc = _Child(_spawn(command, cwd, env, source, stdout))
+        else:
+            proc = stack.enter_context(subprocess.Popen(
+                command, cwd=cwd, env=env, stdin=source or subprocess.DEVNULL,
+                stdout=stdout, stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True))
+        try:
             yield proc
-        return
-    child = _Child(_spawn(command, cwd, env, source, stdout))
-    try:
-        yield child
-    finally:
-        child.close()
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # Darwin may reject signals while a child exits. Only a
+                    # confirmed exit can turn this into successful cleanup.
+                    if proc.poll() is None:
+                        raise
+                proc.wait()
 
 
 def run(command, *, cwd, env, stdout, input=b"", timeout=60):

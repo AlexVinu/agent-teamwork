@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-from . import governance, maintenance, project_roster, quarantine, synchronization
+from . import governance, maintenance, project_removal, project_roster, quarantine, synchronization
 from .files import check
 from .link import Link
 from .native import status_io
@@ -59,8 +59,15 @@ class LocalLink(Link):
     def synchronize(self):
         """Reconcile verified settings of active local members of this project."""
         current = self.p.doc
+        check(not self.p.get(project_removal.RECEIPT), project_removal.ENDED)
         if governance.modern(current):
-            for peer,link in tuple(self.hub.links.items()):
+            links = tuple(self.hub.links.items())
+            if project_roster.active(current):
+                # Only a known lead can confirm exclusion. Check the creator first
+                # in case a worker already has a newer directory without us.
+                heads = governance.heads(current)
+                links = sorted(links, key=lambda row: (row[0] != current["owner"], row[0] not in heads))
+            for peer, link in links:
                 if peer == self.p.code or peer not in current["members"] or self.p.isolated(peer):
                     continue
                 other = link.p.doc
@@ -73,6 +80,13 @@ class LocalLink(Link):
                 if project_roster.restricted(other) and other["audience"] != "*":
                     # The head can only get a newer full directory from another head.
                     continue
+                if (project_roster.active(current) and self.p.code not in other["members"]
+                        and peer in governance.heads(current) and project_removal.recognized(link.p, self.p.code)):
+                    notice = project_removal.reply(link.p, self.p.code, current["revision"],
+                                                   governance.fingerprint(current))
+                    project_removal.accept(self.p, peer, notice)
+                    self.contacts.clear()
+                    raise ValueError(project_removal.ENDED)
                 if self.p.code in other.get("suspended",[]):
                     if peer in governance.heads(other):
                         quarantine.accept(self.p,peer,quarantine.notice(link.p,self.p.code))

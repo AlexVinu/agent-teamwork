@@ -4,7 +4,7 @@ import hashlib
 import json
 import secrets
 
-from . import governance, project_roster, quarantine
+from . import governance, project_removal, project_roster, quarantine
 from .files import CODE, MAX_WIRE, check
 from .membership import encode, validate
 
@@ -280,6 +280,16 @@ def decode(raw):
         raise ValueError("Ошибка формата версии") from exc
 
 
+async def removal_reply(link, conn, peer):
+    """A former contact cannot open the normal roster or application data stream."""
+    stream = await conn.accept_bi()
+    hello = decode(await stream.recv().read_to_end(512))
+    check(link.network_peer(peer) and set(hello) == {"revision", "purpose", "digest"}
+          and hello["purpose"] in ("probe", "roster", "data"), project_removal.INVALID)
+    packet = project_removal.reply(link.p, peer, hello["revision"], hello["digest"])
+    await write(stream, project_removal.REMOVED + encode(packet), final=True)
+
+
 async def outgoing(link, conn, peer, purpose):
     p = link.p
     check(link.network_peer(peer), "Маршрут изменился")
@@ -290,6 +300,11 @@ async def outgoing(link, conn, peer, purpose):
         "purpose": purpose,
     }
     response = await exchange(conn, encode(hello))
+    if response.startswith(project_removal.REMOVED):
+        check(link.network_peer(peer) and p.doc == current, project_removal.INVALID)
+        project_removal.accept(p, peer, decode(response[len(project_removal.REMOVED):]))
+        link.contacts.clear()
+        raise ValueError(project_removal.ENDED)
     if response == NEED:
         invalidate(p, peer)
         check(

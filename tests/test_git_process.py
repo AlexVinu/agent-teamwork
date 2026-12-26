@@ -93,6 +93,20 @@ raise SystemExit(17)
                 runner.run(cmd, cwd=self.cwd / "absent", env=self.env, stdout=output)
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin system spawn")
+    def test_denied_termination_requires_a_confirmed_exit(self):
+        with (patch.object(runner, "_spawn", return_value=123),
+              patch.object(os, "killpg", side_effect=PermissionError) as signal_group,
+              patch.object(os, "waitpid", side_effect=[(0, 0), (123, 0), (0, 0), (0, 0)]) as wait):
+            with runner.process([], cwd=self.cwd, env=self.env, stdout=None) as exited:
+                pass
+            self.assertEqual(exited.returncode, 0)
+            with self.assertRaises(PermissionError):
+                with runner.process([], cwd=self.cwd, env=self.env, stdout=None):
+                    pass
+        self.assertEqual(signal_group.call_count, 2)
+        self.assertEqual(wait.call_count, 4)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin system spawn")
     def test_overlapping_git_commands_with_tcl_notifier(self):
         # A separate, bounded process keeps Tcl out of later headless tests.
         script = """

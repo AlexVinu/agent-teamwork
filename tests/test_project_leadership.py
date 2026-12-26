@@ -35,6 +35,52 @@ class Leadership(Fixture, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.b.paused())
         return settings.activity(self.b, REVIEW)
 
+    async def concurrent_update(self, read):
+        """Commit a valid new roster exactly after the reader got its old revision."""
+        a, b, h = self.a, self.b, self.h
+        self.enroll(a, h, "second", head=True)
+        next_doc = roster.for_peer(a.doc, b.code)
+        # WAL allows another connection to commit while this reader still has a snapshot.
+        self.assertEqual(b.db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+        writer = Project(b.root, b.state)
+        await writer.verify()
+        self.addCleanup(writer.db.close)
+        original = b.sync_status
+
+        def between_reads():
+            sync.reconcile(writer, a.code, next_doc)
+            self.assertTrue(writer.paused())
+            return original()
+
+        with patch.object(b, "sync_status", side_effect=between_reads) as changed:
+            before = read(b)
+        changed.assert_called_once()
+        after = read(b)
+        self.assertFalse(b.db.in_transaction)
+        self.assertEqual((before["revision"], after["revision"]), (2, 3))
+        self.assertEqual((before["paused"], after["paused"]), (False, True))
+        self.assertEqual(before["heads"], [a.code])
+        self.assertEqual(set(after["heads"]), {a.code, h.code})
+        return before, after
+
+    async def test_panel_reads_revision_approval_and_hold_from_one_commit(self):
+        before, after = await self.concurrent_update(screens.snapshot)
+        for state in (before, after):
+            self.assertEqual(state["policy_state"]["revision"], state["revision"])
+            self.assertEqual(state["invite"]["revision"], state["revision"])
+            self.assertEqual(state["team"], state["invite"]["members"])
+            self.assertEqual(bool(state["participation"]["leadership"]), state["paused"])
+        self.assertIn(leaders.REVIEW, screens.overview(dict(after, running=True)).connection)
+        self.assertNotIn(leaders.REVIEW, screens.overview(dict(before, running=True)).connection)
+
+    async def test_agent_status_never_combines_earlier_revision_and_later_pause(self):
+        await self.concurrent_update(tools.status)
+
+    async def test_cli_status_reads_the_same_leadership_and_revision(self):
+        before, after = await self.concurrent_update(settings.current_status)
+        self.assertFalse(before["leadership_review"])
+        self.assertTrue(after["leadership_review"])
+
     async def test_preview_identifies_all_leads_but_never_other_workers(self):
         a, b, h = self.a, self.b, self.h
         self.enroll(a, h, "second", head=True)

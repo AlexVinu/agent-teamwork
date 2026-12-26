@@ -74,9 +74,13 @@ def create_server(root, provider="codex", expected=None):
                         with project.transaction():
                             result = await consent.submit(project, op, kwargs)
                             return mcp_output(project, op, result)
-                    result = await action(project, op, kwargs)
                     if op == "status":
-                        result["requests"] = consent.receipts(project)
+                        consent.expire(project)
+                        with project.transaction(write=False):
+                            result = await action(project, op, kwargs)
+                            result["requests"] = consent.receipts(project, prune=False)
+                    else:
+                        result = await action(project, op, kwargs)
                     output = mcp_output(project, op, result)
                     consent.remember(project, op, json.loads(output))
                     return output

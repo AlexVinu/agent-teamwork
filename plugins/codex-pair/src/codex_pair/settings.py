@@ -3,7 +3,7 @@
 import json
 
 from . import governance as gov
-from . import project_leadership, project_profiles, roles
+from . import project_leadership, project_profiles, project_removal, roles
 from .files import MAX_WIRE, check
 from .language import tr
 
@@ -364,6 +364,30 @@ def discard(p, expected):
         p.save(PENDING, None)
 
 
+def current_status(p):
+    from . import synchronization
+
+    with p.transaction(write=False):
+        doc = p.doc
+        return {
+            "my_key": p.code,
+            "project": gov.project_id(doc) if doc else None,
+            "visibility": doc.get("project", {}).get("visibility"),
+            "mode": gov.mode(doc),
+            "heads": gov.heads(doc),
+            "revision": doc.get("revision"),
+            "paused": p.paused(),
+            "removal": p.get(project_removal.RECEIPT),
+            "sync": p.sync_status(),
+            "previous_sync": synchronization.previous(p),
+            "leadership_review": p.get(project_leadership.PENDING),
+            "profile_change": project_profiles.state(p),
+            "pending": bool(p.get(PENDING)),
+            "conflicts": p.get(FORKS, {}),
+            "history": history(doc),
+        }
+
+
 async def cli(p, decision, **args):
     import sys
 
@@ -381,27 +405,7 @@ async def cli(p, decision, **args):
         )
 
     if decision == "show":
-        from . import synchronization
-
-        doc = p.doc
-        display(
-            {
-                "my_key": p.code,
-                "project": gov.project_id(doc) if doc else None,
-                "visibility": doc.get("project", {}).get("visibility"),
-                "mode": gov.mode(doc),
-                "heads": gov.heads(doc),
-                "revision": doc.get("revision"),
-                "paused": p.paused(),
-                "sync": p.sync_status(),
-                "previous_sync": synchronization.previous(p),
-                "leadership_review": p.get(project_leadership.PENDING),
-                "profile_change": project_profiles.state(p),
-                "pending": bool(p.get(PENDING)),
-                "conflicts": p.get(FORKS, {}),
-                "history": history(doc),
-            }
-        )
+        display(current_status(p))
         return
     if decision == "profile" or decision == "member" and "project" in p.doc:
         from .profile_dialogs import CHOICES, summary as profile_summary
@@ -502,6 +506,7 @@ async def cli(p, decision, **args):
 def participation(p):
     """Only for the human's desktop. Excluded from the model's status response."""
     return {
+        "removal": p.get(project_removal.RECEIPT),
         "withdrawn": bool(p.get("withdrawn")),
         "departed": bool(p.get("departed")),
         "leadership": p.get(project_leadership.PENDING),

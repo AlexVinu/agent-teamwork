@@ -490,6 +490,9 @@ def manage(window, state, key, action, request):
              "release": "Возобновить обмен, включая старую очередь"}[action]
     warning = tr("Ключ главы останется в подписанной истории после исключения.") + "\n" if (
         key in governance.heads(state["invite"])) else ""
+    if action == "remove":
+        warning += tr("При следующей сверке с главой бывший участник сможет получить подтверждение исключения. "
+                      "Новые контакты и файлы ему не передаются. Уже доставленные копии сохранятся.") + "\n"
     if messagebox.askyesno(tr(label), state["team"][key]["name"] + "\n" + key + "\n\n" + warning
                            + tr("Изменения будут доставлены участникам при следующей связи."),
                            default="no", parent=window):
