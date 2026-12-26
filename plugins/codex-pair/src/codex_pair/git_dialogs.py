@@ -17,6 +17,7 @@ TITLES = {
     "review": "Сравнение изменений",
     "test": "Проверить тесты перед запуском",
     "merge": "Принять изменения в целевую ветку",
+    "renew": "Перепроверить задачу после изменения состава",
     "revert": "Подготовить отмену в новой ветке",
     "cancel": "Снять резерв задачи",
     "pr-publish": "Опубликовать ветку и создать черновик PR",
@@ -221,8 +222,8 @@ def manage(window, state, request, task, *, compare=False):
 
     key, phase = task["id"], task["state"]
     received = task["received"] and phase == "working"
-    ready = phase == "working" and (task["directory"] or received)
-    if compare and (ready or phase == "review"):
+    ready = task["live"] and phase == "working" and (task["directory"] or received)
+    if compare and (ready or phase == "review" and task["live"]):
         ask(request, state, "review", id=key, received=received)
         return
     dialog, panel = popup(window, tr("Действия с задачей"))
@@ -242,6 +243,8 @@ def manage(window, state, request, task, *, compare=False):
               "publication", "shared") if task.get(field)]
     if not task["live"]:
         lines.append(tr("Состав или права изменились. Проверьте задачу заново."))
+        if task.get("renewable"):
+            lines.append(tr("Сначала синхронизируйте состав с исполнителем и проверяющим."))
     if task["requested"] and not task["review"]:
         lines.append(tr("Ожидается независимое ревью"))
     if task["undone"]:
@@ -268,12 +271,15 @@ def manage(window, state, request, task, *, compare=False):
     def add(action, label):
         ttk.Button(buttons, text=label, command=lambda: click(action)).pack(side="left", padx=3)
 
-    if ready or phase == "review":
+    if task.get("renewable"):
+        add("renew", tr("Перепроверить…"))
+    if ready or phase == "review" and task["live"]:
         add("review", tr("Сравнить"))
     if ready:
         add("finish", tr("Создать коммит…"))
-    if phase == "review":
+    if phase == "review" and task["live"]:
         add("test", tr("Тесты…"))
+    if phase == "review" and (task["live"] or task.get("interrupted")):
         add("merge", tr("Слияние…"))
     if phase == "accepted" and not task["undone"]:
         add("revert", tr("Подготовить откат…"))
@@ -300,6 +306,15 @@ def manage(window, state, request, task, *, compare=False):
 
 def summary(action, plan):
     notes = []
+    if action == "renew":
+        notes.append(tr("Продолжить прежнюю задачу с текущим составом проекта. Права и рабочие файлы сохранятся."))
+        notes.append(tr("Сейчас ничего не отправляется. Публикация и слияние потребуют отдельного подтверждения."))
+        if plan["state"] == "pending":
+            notes.append(tr("После получения ответа станет возможна подготовка локальной ветки для ревью."))
+        if plan["tests"]:
+            notes.append(tr("Потребуется заново пройти все запрошенные тесты."))
+        if plan["reviewer"]:
+            notes.append(tr("Запросите новое ревью у того же проверяющего через git-request-review."))
     if action == "branch-publish":
         notes.append(tr("GitHub получит ветку и коммит. Ссылка позволит создать PR в браузере вручную."))
     if action in ("branch-inspect", "branch-accept"):

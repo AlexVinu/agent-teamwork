@@ -44,6 +44,7 @@ EVENTS = {
     "resume": "Обмен возобновлён",
     "roster_conflict": "Конфликт версий",
     "roster_current": "Состав подтверждён",
+    "git_renewed": "Задача Git перепроверена",
     "import": "Профиль перенесён",
     "export": "Ключ экспортирован",
     "move_cancelled": "Перенос отменён",

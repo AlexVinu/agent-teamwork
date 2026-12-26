@@ -121,10 +121,14 @@ def preview(p, **fields):
 
 
 def apply(p, confirmed, **fields):
+    from . import git_renew
+
     with p.transaction():
         view, policy = _change(p, **fields)
         check(view == confirmed, CHANGED)
+        previous = p.policy
         p._apply_policy(policy, peer=view["key"], cancel=view["cancelled"])
+        git_renew.contact_changed(p, previous, view)
         for item in view["blocked"]:
             check(p.db.execute("SELECT status FROM q WHERE id=?", (item,)).fetchone() == ("blocked",), CHANGED)
 

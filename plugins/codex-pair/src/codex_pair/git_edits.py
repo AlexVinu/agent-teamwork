@@ -147,7 +147,10 @@ def pending(p):
 
 def integrate(p):
     """A model answer can create a proposal only. No checkout, network, tests or merge."""
-    row = next((r for r in pending(p) if p.confirmed(r[2])), None)
+    from . import git_renew
+
+    row = next((r for r in pending(p) if p.confirmed(r[2])
+                and not git_renew.available(p, tasks.record(p, r[0]))), None)
     if not row:
         return
     key, answer, peer = row

@@ -537,6 +537,8 @@ class Project:
             for identity, member in team.items():
                 roles.verify(member, identity == owner and not governance.modern(doc), key=self.key)
             check("suspended" not in prev or "suspended" in doc, "Отсутствует состояние карантина")
+            previous_epoch = (self.grant_epoch() if project_roster.active(prev)
+                              and self.code in governance.heads(prev) and not self.paused() else None)
             self.save("roster", doc)
             if project_roster.active(doc):
                 project_leadership.observe(self, prev, doc)
@@ -601,6 +603,10 @@ class Project:
                         (key,),
                     )
             self.db.execute("UPDATE q SET status='interrupted' WHERE side='in' AND status='running'")
+            if previous_epoch is not None:
+                from . import git_renew
+
+                git_renew.observe(self, prev, doc, previous_epoch, retained)
             if governance.modern(doc):
                 self.db.execute("DELETE FROM q WHERE kind='roster'")
             if (self.code == governance.author(doc) or publish and governance.modern(doc)) and not restored:

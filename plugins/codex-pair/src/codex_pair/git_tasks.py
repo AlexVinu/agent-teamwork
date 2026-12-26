@@ -77,7 +77,11 @@ def cards(p, *, panel=False):
             tests=task.get("tests", {}).get("status"), publication=task.get("publication", {}).get("state"),
         )
         if panel:
+            from . import git_renew
+
             card.update(files=task["files"], directory=task.get("directory"), live=live,
+                        renewable=not live and git_renew.available(p, task),
+                        interrupted=bool(task.get("decision")),
                         suite=task.get("tests", {}).get("suite", []), branch=task["branch"],
                         source=task["source"], requested=bool(task.get("peer_review")),
                         pull=task.get("publication", {}).get("url"),

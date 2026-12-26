@@ -1,6 +1,5 @@
 """Local TUF mirrors and the application update approval boundary."""
 
-import asyncio
 import json
 import unittest
 from unittest.mock import patch
@@ -64,9 +63,11 @@ class Repository:
         return path
 
 
-class Catalog(UpdateFixture, unittest.TestCase):
+class Catalog(UpdateFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
+        # Windows creates its local wakeup socket when unittest builds the loop.
+        # Block every connect made by the catalog, including loopback, after that.
         self.offline = self.enterContext(patch("socket.socket.connect", side_effect=AssertionError))
         self.probe = self.enterContext(patch.object(update, "probe"))
         self.repo = Repository(self.home / "mirror")
@@ -191,7 +192,7 @@ class Catalog(UpdateFixture, unittest.TestCase):
         self.assertFalse(self.apply(reenter))
         self.assertFalse(self.apply())
 
-    def test_graphical_catalog_does_not_open_file_or_install_without_approval(self):
+    async def test_graphical_catalog_does_not_open_file_or_install_without_approval(self):
         with (
             patch.object(maintenance, "BASE", self.base),
             patch.object(maintenance, "PLUGIN", self.plugin),
@@ -204,9 +205,9 @@ class Catalog(UpdateFixture, unittest.TestCase):
             patch("tkinter.messagebox.askyesno", return_value=False) as confirm,
             patch("tkinter.messagebox.showerror") as error,
         ):
-            asyncio.run(update.window())
+            await update.window()
             folder.assert_not_called()
-            asyncio.run(update.window())
+            await update.window()
             error.assert_not_called()
             confirm.assert_called_once()
             self.assertEqual(json.loads(self.manifest.read_bytes())["version"], OLD)

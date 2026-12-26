@@ -293,6 +293,15 @@ def exercise_git(window, invoke):
     assert op == "preview_git" and fields["action"] == "test"
     assert fields["args"]["tests"] == ["test_main.py"]
     state["git"].update(mode="pr", repo="demo/repo")
+    stale = dict(task, live=False, renewable=True)
+    desktop.git_dialogs.manage(window, state, request, stale, compare=True)
+    dialog = window.grab_current()
+    assert {w.cget("text") for w in widgets(dialog) if w.winfo_class() == "TButton"} == {
+        "Перепроверить…", "Снять резерв…", "Закрыть",
+    }
+    invoke(dialog, "Перепроверить…")
+    op, fields = captured.pop()
+    assert op == "preview_git" and fields["action"] == "renew" and fields["args"] == {"id": task["id"]}
     for label, action, publication in [
         ("Черновик PR…", "pr-publish", None),
         ("Статус PR…", "pr-status", "published"),

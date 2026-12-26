@@ -228,6 +228,20 @@ ENGLISH = {
     "Тесты выполнят показанный код в изоляции. До успеха принятие будет заблокировано.": "Tests will run the code shown in isolation. Acceptance is blocked until they pass.",
     "Тесты не пройдены": "Tests did not pass",
     "Тесты…": "Tests…",
+    "Перепроверить…": "Recheck…",
+    "Задача Git перепроверена": "Git task rechecked",
+    "Перепроверить задачу после изменения состава": "Recheck task after a membership update",
+    "Сначала синхронизируйте состав с исполнителем и проверяющим.":
+        "Sync membership with the assignee and reviewer first.",
+    "Продолжить прежнюю задачу с текущим составом проекта. Права и рабочие файлы сохранятся.":
+        "Resume this task with the current project members. Permissions and working files will stay unchanged.",
+    "Сейчас ничего не отправляется. Публикация и слияние потребуют отдельного подтверждения.":
+        "Nothing is sent now. Publishing or merging requires separate confirmation.",
+    "После получения ответа станет возможна подготовка локальной ветки для ревью.":
+        "After the reply arrives, a local branch can be prepared for review.",
+    "Потребуется заново пройти все запрошенные тесты.": "All requested tests must pass again.",
+    "Запросите новое ревью у того же проверяющего через git-request-review.":
+        "Use git-request-review to request a new review from the same reviewer.",
     "Файлы unittest из Git через пробел": "Unittest files from Git, separated by spaces",
     "Файлы задачи включены. Запуск потребует отдельного подтверждения.": "Task files are included. Running the tests requires separate approval.",
     "для автоматического создания PR нужен gh": "gh is required for automatic PR creation",

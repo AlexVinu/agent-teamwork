@@ -309,7 +309,8 @@ def verify_queue(p, task):
         "AND state IN ('committed','published','pr_error')", (key,)
     ).fetchone()
     check(row == (path, task["base"], task["result"]) and p.read(key)["to"] == task["peer"]
-          and p.get("edit_epoch/" + key) == task["epoch"], "Изменилось исходное задание")
+          and p.get("edit_epoch/" + key) == task.get("original_epoch", task["epoch"]),
+          "Изменилось исходное задание")
     before, after = edit_result(p, key, path)
     check(git_data.digest(before) == task["original"][path]["sha256"]
           and git_data.digest(after.encode()) == task["changes"][path]["sha256"],

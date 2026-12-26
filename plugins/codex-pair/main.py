@@ -148,6 +148,9 @@ def parse():
     listing.add_argument("id", nargs="?")
     closing = sub.add_parser("git-cancel", help="Освободить резерв задачи, сохранив работу")
     closing.add_argument("id")
+    renew = sub.add_parser("git-renew", help="Перепроверить задачу после изменения состава проекта")
+    renew.add_argument("id")
+    renew.add_argument("--apply", action="store_true", help="Запросить подтверждение владельца")
     for command in (listing, closing):
         command.add_argument("--incoming", action="store_true", help="Полученные копии исполнителя")
     export = sub.add_parser("git-patch", help="Записать единый патч в новый локальный файл")

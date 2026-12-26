@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from . import changes, git_data as data, git_exchange as ex, git_merge, git_stream as stream, git_tasks as tasks
-from . import project_roster, synchronization as sync
+from . import governance, project_roster, synchronization as sync
 from .files import CODE, MSG_ID, check
 from .membership import encode
 from .privacy import secret_check
@@ -74,9 +74,15 @@ def received(p, key, *, required=True):
     if not record and not required:
         return None
     check(record and record["request"]["id"] == key and record["request"]["to"] == p.code
-          and record["project"] == str(p.root) and record["epoch"] == p.grant_epoch()
-          and record["request"]["roster"] == sync.digest(p.doc), STALE)
+          and record["project"] == str(p.root), STALE)
     header = record["request"]
+    # A new, explicitly approved READ may replace an ancestor's request. Never allow
+    # SHOW or ANSWER to reuse that request, or accept a foreign project or fork.
+    if not required and project_roster.active(p.doc) and header["roster"] != sync.digest(p.doc):
+        check(header["project"] == governance.project_id(p.doc)
+              and any(governance.digest(event) == header["roster"] for event in p.doc["proof"][:-1]), STALE)
+    else:
+        check(record["epoch"] == p.grant_epoch() and header["roster"] == sync.digest(p.doc), STALE)
     ex.recipient(p, identity(p, header["from"]))
     ex.worker_rights(p, header["from"], header["files"], header.get("area"))
     return record
@@ -145,6 +151,7 @@ def prepare(p, op, args):
         prior = summary(task)
         if op == COLLECT:
             check(prior, "Сначала отправьте запрос ревью")
+            check(task["peer_review"]["request"]["roster"] == sync.digest(p.doc), STALE)
             peer = prior["reviewer"]
             area = prior.get("area")
         else:
@@ -164,8 +171,13 @@ def prepare(p, op, args):
             header = dict(intent(p, plan), author=task["peer"], files=files,
                           commit=task["result"], target=plan["target"], tree=plan["tree"],
                           size=len(raw), sha256=data.digest(raw))
+            renewed = task.get("peer_review", {}).get("expired")
             check(not prior or prior["request"] == digest(header)
-                  or (prior["reviewer"] == peer and prior["target"] != plan["target"]),
+                  or (prior["reviewer"] == peer and (
+                      (not renewed and prior["target"] != plan["target"])
+                      or (renewed and prior["commit"] == task["result"] and prior["files"] == files
+                          and prior.get("area") == area and task["peer_review"]["request"]["roster"] != plan["roster"])
+                  )),
                   "У этой версии уже есть другой запрос ревью")
             plan.update(header=header, diff=review["diff"])
         else:
@@ -212,9 +224,13 @@ def validate(p, plan, header):
         if row and row["request"] == header:
             ex.load(p, "patch", header)
             return True
-        check(not row or (row["request"]["target"] != header["target"]
-                          and row["request"]["author"] == header["author"]
-                          and row["request"]["commit"] == header["commit"]), STALE)
+        if row:
+            old = row["request"]
+            renewal = old["roster"] != header["roster"]
+            check(old["author"] == header["author"] and old["commit"] == header["commit"]
+                  and (old["target"] != header["target"] or renewal)
+                  and (not renewal or (old["files"] == header["files"] and old.get("area") == header.get("area")
+                                       and row.get("response", {}).get("decision") != "changes")), STALE)
     else:
         prior = row["peer_review"].get("response")
         if prior:

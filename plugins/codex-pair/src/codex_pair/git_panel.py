@@ -1,6 +1,6 @@
 """The native panel calls the same owner checks and Git operations as the CLI."""
 
-from . import git_checks, git_exchange, git_hub, git_merge, git_pull, git_tasks as tasks
+from . import git_checks, git_exchange, git_hub, git_merge, git_pull, git_renew, git_tasks as tasks
 from .files import check
 
 FIELDS = {
@@ -9,6 +9,7 @@ FIELDS = {
     "finish": {"id", "received"},
     "test": {"id", "tests", "files"},
     "merge": {"id"},
+    "renew": {"id"},
     "revert": {"id"},
     "cancel": {"id"},
     "pr-publish": {"id"},
@@ -95,6 +96,8 @@ def perform(p, action, args, *, confirmed=None):
         result = git_checks.run(p, args["id"], args["tests"], args["files"], confirmed=plan)
     elif action == "merge":
         result = merge(p, args["id"], plan)
+    elif action == "renew":
+        result = git_renew.renew(p, args["id"], confirmed=plan)
     elif action == "revert":
         result = git_merge.revert(p, args["id"], confirmed=plan)
     else:

@@ -251,6 +251,16 @@ async def git_task(p, op, args):
                     if merge else "Создать ветку отмены для отдельного ревью без слияния?")
         await approve(p, question, patch_view(plan))
         result = operation(p, args["id"], confirmed=plan)
+    elif op == "git-renew":
+        from . import git_dialogs, git_renew
+
+        plan = git_renew.renew(p, args["id"])
+        preview = git_dialogs.summary("renew", plan)
+        if not args["apply"]:
+            print(preview)
+            return
+        await approve(p, "Продолжить эту задачу с текущим составом проекта?", preview)
+        result = git_renew.renew(p, args["id"], confirmed=plan)
     elif op == "git-cancel":
         plan = git_tasks.cancel(p, args["id"])
         await approve(p, "Снять резерв этой задачи? Копия и ветки сохранятся.", plan)
