@@ -733,6 +733,69 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual(two["public_id"] in owner["isolated"], action == "hold")
             self.assertNotIn(two["public_id"], owner["team"])
 
+    def test_profile_changes_in_a_live_panel_require_both_local_people(self):
+        from codex_pair import profile_dialogs, screens
+
+        workspace = dashboard.Workspace(self.root / "profiles", desktop=True)
+        self.addCleanup(workspace.close)
+
+        def request(op, **data):
+            return asyncio.run(workspace.call(dict(op=op, root=str(self.root), **data)))
+
+        def wait(user, wanted):
+            deadline = time.monotonic() + 15
+            while True:
+                status = request("status", agent=user)
+                change = status["participation"]["profile_change"]
+                if (change and change["stage"] == wanted) or (not change and status["revision"] == wanted):
+                    return status
+                self.assertLess(time.monotonic(), deadline, (wanted, change))
+                time.sleep(.1)
+
+        def decision(agent, user, action, **changes):
+            options = dict(agent=agent, profile=user, decision=action, revision=2, fields=changes)
+            plan = request("preview_project_profile", **options)
+            self.assertIn("Designer", profile_dialogs.summary(plan))
+            self.assertIn(profile_dialogs.COMPATIBILITY, profile_dialogs.summary(plan))
+            with self.assertRaises(ValueError):
+                request("apply_project_profile", confirmed=dict(plan, scope=True), **options)
+            return request("apply_project_profile", confirmed=plan, **options)
+
+        with (
+            patch.object(dashboard, "Project", Project),
+            patch("codex_pair.agents.login", AsyncMock(return_value="local@localhost")),
+            patch("codex_pair.link.iroh.preset_n0", side_effect=AssertionError("network")),
+        ):
+            lead, member = (request("connect", provider=name)["id"] for name in ("codex", "claude"))
+            owner = request("open", agent=lead, mode="owner", name="first", management="managed",
+                            project_title="Demo", visibility="heads")
+            user = request("open", agent=member, mode="member")
+            a, b = owner["public_id"], user["public_id"]
+            options = dict(agent=lead, neighbor=member, profile=a, revision=1, grant=dict(name="artist"))
+            owner = request("local_project", confirmed=request("preview_local_project", **options), **options)
+            for agent, who, peer in ((member, b, a), (lead, a, b)):
+                prior = request("status", agent=agent)
+                directions = dict(agent=agent, profile=who, key=peer, revision=2,
+                                  epoch=prior["policy_state"]["epoch"],
+                                  directions=["in.message", "out.message"], files=[])
+                request("apply_contact", confirmed=request("preview_contact", **directions), **directions)
+                request("start", agent=agent, count=0, network="local")
+            try:
+                fields = dict(owner["team"][b], role="Designer", skills=["Design"])
+                fields.pop("version")
+                decision(lead, a, "propose", target=b, member=fields)
+                self.assertIn(profile_dialogs.REVIEW, screens.overview(wait(member, "received")).connection)
+                decision(member, b, "accept")
+                self.assertEqual(wait(lead, "approved")["revision"], 2)
+                updated = decision(lead, a, "publish")
+                self.assertEqual(updated["revision"], 3)
+                result = wait(member, 3)
+                self.assertEqual(updated["team"][b], result["team"][b])
+                self.assertEqual(result["team"][b]["role"], "Designer")
+                self.assertEqual(result["policy"]["directions"], {a: ["in.message", "out.message"]})
+            finally:
+                request("stop_all")
+
     def test_leadership_change_in_a_live_panel_requires_the_local_human(self):
         from codex_pair import project_leadership, screens
 

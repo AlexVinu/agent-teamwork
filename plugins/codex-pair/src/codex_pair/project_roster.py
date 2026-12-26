@@ -5,7 +5,7 @@ import secrets
 
 import iroh
 
-from . import governance as gov
+from . import governance as gov, project_revisions as revisions
 from .files import MAX_WIRE, check
 from .membership import LABEL, encode, verify_members
 from .privacy import secret_check
@@ -161,10 +161,11 @@ def other_branch(current, mine, peer, revision, fingerprint):
 
 
 def revoked(doc):
-    return {entry for event in doc.get("proof", []) for entry in event["revoked"]}
+    proof = doc.get("proof", [])
+    return revisions.invalidated(proof, *revisions.combine([proof]))
 
 
-def publish(key, before, spec, members, heads, admissions, suspended, *, resolves=(), withdrawn=()):
+def publish(key, before, spec, members, heads, admissions, suspended, *, resolves=(), withdrawn=(), profiles=None):
     sequence = before.get("revision", 0) + 1
     doc = dict(project=spec, owner=spec["creator"], revision=sequence, members=members,
                suspended=sorted(suspended), admissions=admissions, audience="*", directory=[], seals={})
@@ -175,6 +176,8 @@ def publish(key, before, spec, members, heads, admissions, suspended, *, resolve
     event = dict(author=gov.public(key), revision=sequence, heads=sorted(heads),
                  revoked=sorted((dropped | set(withdrawn)) - revoked(before)), resolves=sorted(resolves),
                  previous=gov.fingerprint(before) if before else "", snapshot=snapshot(doc))
+    if profiles:
+        event["profiles"] = profiles
     event["signature"] = sign(key, b"revision:", [spec["id"], event])
     doc["proof"] = [*before.get("proof", []), event]
     if restricted(doc):
@@ -231,7 +234,7 @@ def verify_history(spec, proof):
     previous = None
     owner = spec["creator"]
     for number, item in enumerate(proof, 1):
-        check(isinstance(item, dict) and set(item) == EVENT and gov.canonical(item["heads"])
+        check(isinstance(item, dict) and set(item) in (EVENT, EVENT | {"profiles"}) and gov.canonical(item["heads"])
               and gov.canonical(item["revoked"]) and gov.canonical(item["resolves"])
               and owner in item["heads"] and gov.identifier(item["snapshot"])
               and type(item["revision"]) is int and number == item["revision"]
@@ -241,6 +244,8 @@ def verify_history(spec, proof):
                   and not item["resolves"], INVALID)
         else:
             check(item["author"] in previous["heads"], gov.AUTHORITY)
+            if "profiles" in item and not item["resolves"]:
+                check(item["heads"] == previous["heads"] and not item["revoked"], INVALID)
             if item["resolves"] or item["heads"] != previous["heads"]:
                 check(item["author"] == owner, gov.AUTHORITY)
                 if not item["resolves"]:
@@ -249,6 +254,8 @@ def verify_history(spec, proof):
         verify(item["author"], b"revision:", [spec["id"],
                {k: v for k, v in item.items() if k != "signature"}], signature)
         previous = item
+    check("profiles" not in proof[0], INVALID)
+    return revisions.combine([proof])
 
 
 def inspect(doc, owner):
@@ -261,14 +268,19 @@ def inspect(doc, owner):
     spec = doc["project"]
     check_spec(spec)
     check(spec["creator"] == owner, INVALID)
-    verify_history(spec, doc["proof"])
+    forward, backward = verify_history(spec, doc["proof"])
     leaders = gov.heads(doc)
     members = verify_members(doc["members"], leaders, doc["suspended"], modern=True)
     check(members.keys() == doc["admissions"].keys(), INVALID)
-    removed = revoked(doc)
+    removed = revisions.invalidated(doc["proof"], forward, backward)
     for code, member in members.items():
-        verify_consent(code, spec, member, code in leaders, doc["admissions"][code])
-        check(gov.digest(doc["admissions"][code]) not in removed, INVALID)
+        grant = doc["admissions"][code]
+        token = gov.digest(grant)
+        check(token not in removed and token not in forward, INVALID)
+        if token in backward:
+            revisions.verify(doc, code, backward)
+        else:
+            verify_consent(code, spec, member, code in leaders, grant)
     target = doc["audience"]
     if target == "*":
         check(not doc["directory"] and snapshot(doc) == doc["proof"][-1]["snapshot"], INVALID)
@@ -302,5 +314,7 @@ def linked(current, after):
     check(revoked(current) <= withdrawn, gov.CONFLICT)
     for key in current["members"].keys() - after["members"].keys():
         check(gov.digest(current["admissions"][key]) in withdrawn, gov.CONFLICT)
-    for key in current["members"].keys() & after["members"].keys():
-        check(current["admissions"][key] == after["admissions"][key], STALE)
+    previous, _ = revisions.combine([current["proof"]])
+    following, _ = revisions.combine([after["proof"]])
+    check(all(following.get(k) == link for k, link in previous.items()), gov.CONFLICT)
+    revisions.transition(current, after)

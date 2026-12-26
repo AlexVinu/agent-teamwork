@@ -3,7 +3,7 @@
 import json
 
 from . import governance as gov
-from . import project_leadership, roles
+from . import project_leadership, project_profiles, roles
 from .files import MAX_WIRE, check
 from .language import tr
 
@@ -152,6 +152,7 @@ def pause(p):
         check(p.doc and not p.get("withdrawn"), CHANGED)
         p.stop_auto()
         p.save("withdrawn", gov.fingerprint(p.doc))
+        project_profiles.cancel_delivery(p)
         p.save(PENDING, None)
         p.db.execute("DELETE FROM approvals")
         p.db.execute("UPDATE fallback SET active=0 WHERE active=1")
@@ -279,6 +280,8 @@ def arguments(sub):
         action.add_parser(name)
     action.add_parser("sync").add_argument("--with", dest="contact", metavar="NAME",
                                            help="Сверить состав только с этим участником")
+    action.add_parser("profile").add_argument("operation", choices=(
+        "accept", "decline", "publish", "dismiss", "resend"))
     rule = action.add_parser("rules")
     rule.add_argument("management", choices=("managed", "equal"))
     rule.add_argument("--head", action="append", default=[], metavar="PUBLIC_ID")
@@ -393,11 +396,29 @@ async def cli(p, decision, **args):
                 "sync": p.sync_status(),
                 "previous_sync": synchronization.previous(p),
                 "leadership_review": p.get(project_leadership.PENDING),
+                "profile_change": project_profiles.state(p),
                 "pending": bool(p.get(PENDING)),
                 "conflicts": p.get(FORKS, {}),
                 "history": history(doc),
             }
         )
+        return
+    if decision == "profile" or decision == "member" and "project" in p.doc:
+        from .profile_dialogs import CHOICES, summary as profile_summary
+        from .terminal import approve as confirm_local
+
+        options = {}
+        if decision == "member":
+            operation = "propose"
+            options.update(target=args["key"], member=read_json(args["path"]))
+        else:
+            operation = args["operation"]
+        with p.transaction():
+            view = project_profiles.plan(p, operation, **options)
+        question = "publish" if view["author"] == view["target"] else operation
+        await confirm_local(p, tr(CHOICES[question]) + "?", profile_summary(view))
+        result = project_profiles.act(p, operation, view, **options)
+        display({"revision": p.doc["revision"], "profile_change": result})
         return
     if decision == "export":
         doc = pending(p, current=args["current"])
@@ -484,6 +505,7 @@ def participation(p):
         "withdrawn": bool(p.get("withdrawn")),
         "departed": bool(p.get("departed")),
         "leadership": p.get(project_leadership.PENDING),
+        "profile_change": project_profiles.state(p),
         "held": bool(p.get("owner_hold")),
         "forks": p.get(FORKS, {}),
         "pending": p.get(PENDING),

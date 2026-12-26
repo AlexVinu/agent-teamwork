@@ -34,7 +34,8 @@ def confirmed(p, peer, doc):
 
 def request(p, peer):
     if not p.db.execute(
-        "SELECT 1 FROM q WHERE side='out' AND peer=? AND kind='roster' AND status='queued'",
+        "SELECT 1 FROM q WHERE side='out' AND peer=? AND kind='roster' AND status='queued' "
+        "AND json_extract(CAST(data AS TEXT),'$.profile') IS NULL",
         (peer,),
     ).fetchone():
         p.insert(peer, "out", {"kind": "roster", "id": secrets.token_hex(16)})

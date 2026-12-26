@@ -389,7 +389,8 @@ class Link:
 
     def pending_hold(self, peer, item):
         return self.p.db.execute(
-            "SELECT 1 FROM q WHERE id=? AND peer=? AND side='out' AND status='queued' AND kind='roster'",
+            "SELECT 1 FROM q WHERE id=? AND peer=? AND side='out' AND status='queued' AND kind='roster' "
+            "AND json_extract(CAST(data AS TEXT),'$.profile') IS NULL",
             (item,peer),
         ).fetchone() is not None
 

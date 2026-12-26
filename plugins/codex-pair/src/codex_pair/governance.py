@@ -409,7 +409,9 @@ def unresolved(p, doc):
 def removed_since(before, after):
     """A removed key cannot regain a grant by being re-added between syncs."""
     if "project" in after:
-        return before["members"].keys() - after["members"].keys()
+        from . import project_revisions
+
+        return (before["members"].keys() - after["members"].keys()) | project_revisions.transition(before, after)
     revision = before.get("revision", 0)
     return {
         key

@@ -18,6 +18,7 @@ from . import (
     maintenance,
     member_editor,
     project_join,
+    project_profiles,
     project_roster,
     quarantine,
     reassignment,
@@ -125,6 +126,12 @@ class Panel:
                 check(self.agent and p.code == d["profile"] and d["revision"] == p.doc.get("revision"),
                       "Профиль проекта изменился")
                 result = await d["session"].run(p)
+            elif op in ("preview_project_profile", "apply_project_profile"):
+                with p.transaction():
+                    check(p.code == d["profile"] and d["revision"] == p.doc["revision"], project_profiles.STALE)
+                    if op == "preview_project_profile":
+                        return project_profiles.plan(p, d["decision"], **d["fields"])
+                    result = project_profiles.act(p, d["decision"], d["confirmed"], **d["fields"])
             elif op in ("preview_project_resolution", "project_resolution"):
                 from . import project_resolution
 
@@ -445,6 +452,7 @@ class Workspace:
         check(self.desktop or d["op"] not in ("open_chat", "preview_chat", "end_chat", "project_session",
                                               "preview_contact", "apply_contact",
                                               "preview_project_resolution", "project_resolution",
+                                              "preview_project_profile", "apply_project_profile",
                                               "preview_local_project", "local_project", "project_manage",
                                               "preview_git", "apply_git"),
               "Откройте настольную панель")

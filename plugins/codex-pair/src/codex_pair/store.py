@@ -19,6 +19,7 @@ from . import (
     maintenance,
     permissions,
     project_leadership,
+    project_profiles,
     project_roster,
     quarantine,
     reassignment,
@@ -499,6 +500,7 @@ class Project:
                         (peer, peer))
         self.db.execute("UPDATE q SET status='interrupted' WHERE side='in' AND status='running'")
         self.save("policy", policy)
+        project_profiles.cancel_delivery(self, peer)
         pending = "side='out' AND status IN ('queued','waiting') AND kind!='roster'"
         stop = "UPDATE q SET status='cancelled' WHERE " + pending
         if peer is None:
@@ -538,6 +540,7 @@ class Project:
             self.save("roster", doc)
             if project_roster.active(doc):
                 project_leadership.observe(self, prev, doc)
+                project_profiles.clear(self, adopted=True)
                 self.save("project_invitation", None)
                 self.save("project_application", None)
                 self.save("project_join_receipt", None)
@@ -559,10 +562,12 @@ class Project:
             quarantine.adopt(self, doc)
             retained = set(team) - governance.removed_since(prev,doc) if prev else set(team)
             if self.code not in retained:
-                # The local identity was removed, then re-invited while offline.
+                # Removal and routing changes invalidate the old identity's grants.
                 retained.clear()
                 self.save("accept_files",False)
-                policy={"types":[], "auto":[], "peers":[], "files":[], "directions":{}}
+                limits = ({key: policy[key] for key in ("types", "daily", "per_sender", "repeats") if key in policy}
+                          if project_roster.active(doc) else {})
+                policy={"types":[], "auto":[], "peers":[], "files":[], "directions":{}, **limits}
                 self.save("git",{"mode":"off"})
                 self.db.execute("UPDATE edits SET state='cancelled' WHERE state='pending'")
             synchronization.adopted(self, doc, retained)
@@ -843,6 +848,11 @@ class Project:
               and MSG_ID.fullmatch(d["id"]) and isinstance(d.get("kind"), str)
               and len(encode(d)) <= MAX_WIRE, "Неверный пакет")
         if d["kind"] == "roster":
+            if "profile" in d:
+                with self.transaction():
+                    check(expected == self.doc, "Состав изменился до получения")
+                    project_profiles.receive(self, peer, d)
+                return
             check(
                 set(d) == {"kind", "id", "roster"} and isinstance(d["roster"], dict)
                 and (peer == self.doc["owner"] or governance.modern(d["roster"])),
@@ -1056,6 +1066,10 @@ class Project:
                 data = synchronization.decode(row[0])
                 check(data["id"] == item, "Изменился идентификатор пакета")
                 if data["kind"] == "roster":
+                    if "profile" in data:
+                        if not self.confirmed(peer):
+                            return None
+                        return project_profiles.wire(self, peer, data)
                     check(set(data) == {"kind", "id"}, "Лишние поля состава")
                     return encode(dict(data, roster=project_roster.for_peer(self.doc, peer)))
                 if not self.confirmed(peer):

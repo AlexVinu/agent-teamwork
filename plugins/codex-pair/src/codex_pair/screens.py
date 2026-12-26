@@ -39,7 +39,8 @@ def snapshot(p):
         "participation": team_settings.participation(p),
         "previous_sync": synchronization.previous(p),
         "roster_delivery": dict(p.db.execute(
-            "SELECT peer,status FROM q WHERE kind='roster' AND side='out' ORDER BY rowid"
+            "SELECT peer,status FROM q WHERE kind='roster' AND side='out' "
+            "AND json_extract(CAST(data AS TEXT),'$.profile') IS NULL ORDER BY rowid"
         )),
         "approvals": consent.pending(p),
         "history": p.history(),
@@ -210,6 +211,8 @@ def overview(state):
         connection = tr("Внешний процесс") if worker else tr("Отключено")
     if chat:
         connection += " · " + tr("Обмен с чатом открыт")
+    if not state.get("paused") and state.get("participation", {}).get("profile_change"):
+        connection += " · " + tr("Согласование профиля…")
     stats = (
         team_controls.header(state["invite"])
         + "     " + tr("В команде · ") + str(len(state["team"]))

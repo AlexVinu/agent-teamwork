@@ -26,7 +26,9 @@ from . import (
     planning,
     presets,
     project_dialogs,
+    profile_dialogs,
     project_leadership,
+    project_profiles,
     reassignment,
     screens,
     team_controls,
@@ -238,6 +240,14 @@ def launch():
                     lambda: request("local_project", **fields, confirmed=result),
                 )
                 return
+            if op == "preview_project_profile":
+                if parent is not None and parent.winfo_exists():
+                    notice.set(tr("Проверьте параметры"))
+                    dialogs.confirm(
+                        parent, tr("Профиль участника"), profile_dialogs.summary(result),
+                        lambda: request("apply_project_profile", parent=parent, **fields, confirmed=result),
+                    )
+                return
             if op == "preview_project_resolution":
                 if parent is not None and parent.winfo_exists():
                     dialogs.confirm(
@@ -418,6 +428,17 @@ def launch():
                 notice.set(tr("Проект · ") + state["project"])
             render()
             settings.update(previous, state)
+            if op == "apply_project_profile":
+                if parent is not None and parent.winfo_exists():
+                    parent.destroy()
+                change = state["participation"].get("profile_change")
+                if change:
+                    notice.set(tr(profile_dialogs.LABELS[change["stage"]]))
+                elif fields["decision"] == "dismiss":
+                    notice.set(tr("Предложение убрано"))
+                else:
+                    notice.set(tr("Изменения будут доставлены участникам при следующей связи."))
+                return
             if op == "project_resolution":
                 if parent is not None and parent.winfo_exists():
                     parent.destroy()
@@ -622,8 +643,10 @@ def launch():
             enable(control, bool(state))
         scoped = bool((state or {}).get("connection"))
         joining = bool(state) and not view.has_roster
-        member_button.configure(text=tr("Подключиться…" if joining else "Участник…"))
-        enable(member_button, joining or (view.owner and not scoped))
+        change = scoped and state["participation"].get("profile_change")
+        title = profile_dialogs.REVIEW if change else profile_dialogs.EDIT if scoped else "Участник…"
+        member_button.configure(text=tr("Подключиться…" if joining else title))
+        enable(member_button, joining or (bool(change or view.owner) and not state.get("paused")))
         invite_button.configure(text=tr("Пригласить…" if scoped else "QR / ссылка"))
         enable(invite_button, bool(state) and (view.head if scoped else True))
         enable(join_file, bool(state) and not scoped)
@@ -974,6 +997,19 @@ def launch():
                 contact_access.editor(window, snapshot, key, request)
 
             ttk.Button(controls, text=tr("Права участника"), command=edit_contact).pack(side="left", padx=4)
+        if state.get("connection") and not state.get("paused"):
+            change = state["participation"].get("profile_change")
+            if (change and key in (change["target"], change["peer"])) or (
+                    not change and project_profiles.available(state["invite"], state["public_id"], key)):
+                def edit_profile(snapshot=state):
+                    popup.destroy()
+                    if change:
+                        profile_dialogs.show(window, snapshot, request)
+                    else:
+                        member_editor.editor(window, snapshot, request, key)
+
+                ttk.Button(popup, text=tr(profile_dialogs.REVIEW if change else profile_dialogs.EDIT),
+                           command=edit_profile).pack(pady=(0, 10))
 
     def copy(value):
         window.clipboard_clear()
@@ -1161,6 +1197,16 @@ def launch():
             return
         if not state["revision"]:
             project_dialogs.connect(window, state, request, copy)
+            return
+        if state.get("connection") and not remove:
+            if state["participation"].get("profile_change"):
+                profile_dialogs.show(window, state, request)
+                return
+            selected = team.selection()
+            if not selected or not project_profiles.available(state["invite"], state["public_id"], selected[0]):
+                notice.set(tr("Выберите исполнителя или свой профиль"))
+                return
+            member_editor.editor(window, state, request, selected[0])
             return
         if remove:
             selected = team.selection()

@@ -151,6 +151,47 @@ def exercise_projects(window, invoke):
     assert not captured
 
 
+def exercise_profile(window, invoke):
+    from codex_pair import member_editor, profile_dialogs, project_roster
+
+    state = sample()
+    state["connection"] = {"title": "Project"}
+    state["invite"].update(project=state["connection"], proof=[dict(heads=["alpha"])])
+    state["team"] = {"alpha": project_roster.profile("alpha", [], head=True),
+                     "beta": project_roster.profile("beta", ["art"])}
+    state["participation"] = {"profile_change": None}
+    calls = []
+
+    def request(op, **fields):
+        calls.append((op, fields))
+
+    member_editor.editor(window, state, request, "beta")
+    dialog = window.grab_current()
+    dialog.update_idletasks()
+    entries = [w for w in widgets(dialog) if w.winfo_class() == "TEntry"]
+    assert entries[0].instate(["readonly"])
+    assert next(w for w in widgets(dialog) if w.winfo_class() == "TCombobox").instate(["disabled"])
+    entries[2].delete(0, "end")
+    entries[2].insert(0, "Designer")
+    invoke(dialog, "Проверить изменения…")
+    op, fields = calls.pop()
+    assert op == "preview_project_profile" and fields["decision"] == "propose"
+    assert fields["fields"]["member"]["role"] == "Designer"
+    assert fields["fields"]["target"] == "beta"
+    dialog.destroy()
+    state["public_id"] = "beta"
+    state["participation"]["profile_change"] = dict(stage="received", peer="alpha", delivery=None)
+    profile_dialogs.show(window, state, request)
+    dialog = window.grab_current()
+    dialog.update_idletasks()
+    assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
+    for action in ("accept", "decline"):
+        invoke(dialog, profile_dialogs.CHOICES[action] + "…")
+        op, fields = calls.pop()
+        assert op == "preview_project_profile" and fields["decision"] == action and fields["profile"] == "beta"
+    dialog.destroy()
+
+
 def exercise_contact(window, invoke):
     state = sample()
     state["policy"]["directions"] = {}
@@ -451,6 +492,7 @@ def exercise(window):
             exercise_git(window, invoke)
             assert "Новый проект" in buttons
             exercise_projects(window, invoke)
+            exercise_profile(window, invoke)
             exercise_contact(window, invoke)
             captured = []
 

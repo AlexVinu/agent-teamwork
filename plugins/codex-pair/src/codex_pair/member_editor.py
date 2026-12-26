@@ -84,6 +84,7 @@ def editor(window, state, request, key, initial=None):
     from tkinter import messagebox, ttk
     from tkinter.scrolledtext import ScrolledText
 
+    from . import profile_dialogs
     from .presets import parse_preset
 
     old = state["team"].get(key)
@@ -104,6 +105,7 @@ def editor(window, state, request, key, initial=None):
     if not old and initial:
         item.update(initial)
     modern = governance.modern(state["invite"])
+    project = "project" in state["invite"]
     dialog = tk.Toplevel(window)
     dialog.title(tr("Профиль участника"))
     dialog.transient(window)
@@ -113,7 +115,7 @@ def editor(window, state, request, key, initial=None):
     ttk.Label(page, text=key).pack(anchor="w")
     ttk.Label(
         page,
-        text=tr(
+        text=tr(profile_dialogs.INSTRUCTIONS) if project else tr(
             "Все поля будут видны команде. Указания не запускают инструменты и не добавляются в запросы к модели."
         ),
         wraplength=550,
@@ -132,6 +134,8 @@ def editor(window, state, request, key, initial=None):
         return field
 
     name = entry(base, "Имя", item["name"])
+    if project:
+        name.configure(state="readonly")
     areas = entry(base, "Области через запятую", ", ".join(item["areas"]))
     managers = {"—": None}
     managers.update(
@@ -145,7 +149,7 @@ def editor(window, state, request, key, initial=None):
     manager = ttk.Combobox(base, values=list(managers), state="readonly")
     manager.pack(fill="x")
     manager.current(list(managers.values()).index(item["manager"]))
-    if not modern and key == state["public_id"]:
+    if project or (not modern and key == state["public_id"]):
         manager.configure(state="disabled")
     flags = {}
     for flag, title in (("assign", "Выдавать задания"), ("work", "Выполнять задания")):
@@ -155,6 +159,8 @@ def editor(window, state, request, key, initial=None):
         )
 
     role = entry(profile, "Роль", item["role"])
+    if project and key in governance.heads(state["invite"]):
+        role.configure(state="readonly")
     status = entry(profile, "Статус", item["status"])
     ttk.Label(profile, text=tr("Навыки · по одному в строке")).pack(
         anchor="w", pady=(6, 2)
@@ -196,6 +202,8 @@ def editor(window, state, request, key, initial=None):
             (skills, "1.0", "\n".join(draft["skills"])),
             (notes, "1.0", draft["instructions"]),
         ):
+            if field == role and role.instate(["readonly"]):
+                continue
             field.delete(start, "end")
             field.insert(start, value)
         tabs.select(profile)
@@ -217,6 +225,9 @@ def editor(window, state, request, key, initial=None):
             areas=[s.strip() for s in areas.get().split(",") if s.strip()],
             routing=route,
         )
+        if project:
+            profile_dialogs.request_change(request, state, dialog, "propose", target=key, member=fields)
+            return
         if modern:
             request(
                 "preview_settings",

@@ -2,7 +2,7 @@
 
 [English guide](docs/README.en.md) · [Developer guide](docs/development.md)
 
-**Проект — полный вайбкод.** Код и документация созданы с помощью ИИ. Экспериментальная версия 0.9.0-beta.41 для macOS, Windows и Linux. Перед работой с реальными данными прочитайте [SECURITY.md](SECURITY.md).
+**Проект — полный вайбкод.** Код и документация созданы с помощью ИИ. Экспериментальная версия 0.9.0-beta.42 для macOS, Windows и Linux. Перед работой с реальными данными прочитайте [SECURITY.md](SECURITY.md).
 
 [Скачать Agent Teamwork · ZIP](https://github.com/AlexVinu/agent-teamwork/archive/refs/heads/main.zip) · [Дорожная карта до 1.0](ROADMAP.md)
 

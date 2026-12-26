@@ -356,6 +356,8 @@ class Session:
 
 
 def resolution_summary(plan):
+    from . import profile_dialogs
+
     rows = [plan["project"]["title"], plan["project"]["id"],
             tr("Обмен остановлен из-за разных версий состава."),
             tr("Проверьте итоговый список. Приостановки и исключения сохранятся."),
@@ -366,6 +368,13 @@ def resolution_summary(plan):
         role = tr("Глава") if key in plan["heads"] else user["role"]
         rows.append(" · ".join((tr(state), user["name"], role, ", ".join(user["areas"]))))
         rows.append(key)
+        if key in plan.get("changed", {}):
+            rows.extend([tr("Сейчас"), profile_dialogs.describe(plan["changed"][key]),
+                         tr("После изменения"), profile_dialogs.describe(user)])
+        elif key in plan["added"] and user.get("version", 1) > 1:
+            rows.append(profile_dialogs.describe(user))
+    if plan.get("changed"):
+        rows.append(tr(profile_dialogs.COMPATIBILITY))
     if plan["skipped"]:
         rows.extend(("", tr("Исключены или имеют занятое имя. Для входа нужно новое приглашение.")))
         for key, name in plan["skipped"].items():
