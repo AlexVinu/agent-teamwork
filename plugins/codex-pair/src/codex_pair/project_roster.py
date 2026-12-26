@@ -62,17 +62,30 @@ def check_spec(spec):
           and project_id(spec) == spec["id"], INVALID)
 
 
-def profile(name, areas, *, head=False, role=None):
-    check(isinstance(name, str) and LABEL.fullmatch(name) and isinstance(areas, list)
-          and len(areas) <= 32 and all(isinstance(a, str) and LABEL.fullmatch(a) for a in areas)
-          and len(set(areas)) == len(areas) and type(head) is bool,
-          "Проверьте имя и области работы")
-    for item in (name, *areas):
-        secret_check(item)
-    title = ("Head" if head else "Member") if role is None else label(role)
-    check((title == "Head") == head, "Роль главы назначается отдельно")
-    return dict(name=name, role=title, manager=None, areas=areas, routing=["assign", "work"],
-                status="—", skills=[], instructions="", version=1)
+def initial(member, head, *, key=None):
+    """Apply the same rules as later profile changes, without permitting a revision at admission."""
+    check(type(head) is bool, INVALID)
+    revisions.validate(member, head, key=key)
+    check(member["version"] == 1, INVALID)
+    return member
+
+
+def profile(name, areas, *, head=False, role=None, routing=None, status="—", skills=(), instructions="", key=None):
+    title = ("Head" if head else "Member") if role is None else role
+    check(isinstance(skills, (tuple, list)) and (routing is None or isinstance(routing, list)), INVALID)
+    flags = ["assign", "work"] if routing is None else list(routing)
+    member = dict(name=name, role=title, manager=None, areas=areas, routing=flags,
+                  status=status, skills=list(skills), instructions=instructions, version=1)
+    return initial(member, head, key=key)
+
+
+def fields(member):
+    return {k: member[k] for k in ("name", "role", "areas", "routing", "status", "skills", "instructions")}
+
+
+def customized(member):
+    return (member["routing"] != ["assign", "work"] or member["status"] != "—"
+            or bool(member["skills"]) or bool(member["instructions"]))
 
 
 def consent(key, spec, member, head, ticket):
@@ -84,9 +97,8 @@ def consent(key, spec, member, head, ticket):
 
 def verify_consent(code, spec, member, head, receipt):
     check(isinstance(receipt, dict) and set(receipt) == {"ticket", "signature"}
-          and gov.identifier(receipt["ticket"]) and isinstance(member, dict)
-          and member == profile(member.get("name"), member.get("areas"), head=head, role=member.get("role")),
-          INVALID)
+          and gov.identifier(receipt["ticket"]), INVALID)
+    initial(member, head)
     verify(code, b"admission:", [spec["id"], code, member, head, receipt["ticket"]], receipt["signature"])
 
 

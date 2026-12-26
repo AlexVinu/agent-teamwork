@@ -2,6 +2,12 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Для приглашения с особыми настройками профиля всем нужна beta.46 или новее. Старые версии не смогут сверить новый состав.": "Custom invitations require beta.46 or newer for everyone. Older clients cannot verify the new roster.",
+    "Полный профиль виден тем же участникам, что и открытый ключ.": "Everyone who receives the public key can also see the full profile.",
+    "Профиль и задания…": "Profile and tasks…",
+    "Профиль для приглашения": "Profile for this invitation",
+    "В приглашение": "Use for invitation",
+    "Без заданий": "No tasks",
     "Участник добавлен. Подтверждение доставки не получено.": "Member added. The delivery receipt has not arrived.",
     "В папке уже есть профиль. Откройте его или выберите другую папку.": "A profile already exists in this folder. Open it or choose another folder.",
     "Подтвердите изменение проекта": "Confirm the project change",

@@ -55,6 +55,19 @@ def update(author, target, **changes):
 
 
 class Profiles(Fixture, unittest.IsolatedAsyncioTestCase):
+    async def test_profile_created_at_admission_can_be_revised_and_removed(self):
+        author, guest = await self.new("boss", "heads"), await self.new("new")
+        self.enroll(author, guest, "reviewer", routing=[], role="Expert", skills=["Logic"])
+        permit(author, guest)
+        permit(guest, author)
+        update(author, guest, routing=["work"], status="Available")
+        self.assertEqual(guest.team[guest.code]["version"], 2)
+        self.assertEqual(guest.team[guest.code]["skills"], ["Logic"])
+        self.assertFalse(author.allowed(guest.code) or guest.allowed(author.code))
+        change = roster.manage(author, guest.code, "remove")
+        self.assertNotIn(guest.code, change["members"])
+        validate(change, author.code)
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.a, self.b = await self.new("a", "listed"), await self.new("b")

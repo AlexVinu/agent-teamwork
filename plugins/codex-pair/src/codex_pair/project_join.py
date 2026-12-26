@@ -7,7 +7,6 @@ import time
 
 from . import governance as gov, project_roster as roster
 from .files import check
-from .privacy import secret_check
 
 PENDING = "project_invitation"
 CLAIM = "project_application"
@@ -24,7 +23,8 @@ def authorize(p):
     return doc
 
 
-def configure(p, name, *, role=None, areas=(), automatic=False, head=False, minutes=30):
+def configure(p, name, *, role=None, areas=(), automatic=False, head=False, minutes=30,
+              routing=None, status="—", skills=(), instructions=""):
     """Reviewable grant. No key, file access or standing network permission is created."""
     doc = authorize(p)
     check(type(automatic) is bool and type(head) is bool and type(minutes) is int
@@ -32,17 +32,16 @@ def configure(p, name, *, role=None, areas=(), automatic=False, head=False, minu
     check(not head or (p.code == doc["owner"] and not automatic),
           "Добавить главу может только создатель с ручным подтверждением")
     check(all(m["name"] != name for m in doc["members"].values()), "Имя уже занято")
-    member = roster.profile(name, list(areas), head=head, role=role)
-    for text in (name, member["role"], *member["areas"]):
-        secret_check(text, key=p.key)
+    member = roster.profile(name, list(areas), head=head, role=role, key=p.key,
+                            routing=routing, status=status, skills=skills, instructions=instructions)
     return dict(project=doc["project"], issuer=p.code, name=doc["members"][p.code]["name"],
                 member=member, head=head, automatic=automatic, minutes=minutes,
                 base=gov.fingerprint(doc), revision=doc["revision"])
 
 
 def refreshed(p, grant):
-    member = grant["member"]
-    actual = configure(p, member["name"], role=member["role"], areas=member["areas"],
+    member = roster.initial(grant["member"], grant["head"])
+    actual = configure(p, **roster.fields(member),
                        head=grant["head"], automatic=grant["automatic"], minutes=grant["minutes"])
     check(actual == grant, roster.STALE)
     return actual
@@ -81,9 +80,7 @@ def validate(offer, *, now=None):
           and offer["issuer"] in last["heads"], INVALID)
     check(not offer["head"] or (not offer["automatic"] and offer["issuer"] == offer["project"]["creator"]),
           INVALID)
-    member = offer["member"]
-    check(roster.profile(member.get("name"), member.get("areas"), head=offer["head"],
-                         role=member.get("role")) == member, INVALID)
+    roster.initial(offer["member"], offer["head"])
     roster.profile(offer["name"], [])
     roster.verify(offer["issuer"], b"offer:", {k: v for k, v in offer.items() if k != "signature"},
                   offer["signature"])

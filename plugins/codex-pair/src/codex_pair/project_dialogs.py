@@ -7,7 +7,7 @@ import time
 from concurrent.futures import Future
 
 from . import governance, invites, project_connection as net, project_join as join, project_roster as roster
-from . import project_leadership as leadership
+from . import project_leadership as leadership, roles
 from .agents import DESKTOP_CLIENTS
 from .language import tr
 from .privacy import safe_error
@@ -18,6 +18,7 @@ LIMITS = "Права на задания, файлы, запуск моделе�
 MANUAL = "Глава проверяет каждую заявку"
 AUTOMATIC = "Первый получатель ссылки вступит без дополнительного одобрения"
 LOCAL = "Подтвердите добавление только для двух своих профилей на этом компьютере."
+COMPATIBILITY = "Для приглашения с особыми настройками профиля всем нужна beta.46 или новее. Старые версии не смогут сверить новый состав."
 
 
 def dialog(window, title):
@@ -86,6 +87,8 @@ def create(window, path, request):
 
 
 def grant_summary(grant, *, heads=None):
+    from .profile_dialogs import INSTRUCTIONS
+
     project, member = grant["project"], grant["member"]
     if heads is None:
         heads = grant["history"][-1]["heads"]
@@ -93,10 +96,15 @@ def grant_summary(grant, *, heads=None):
         project["title"], tr("ID проекта") + " · " + project["id"],
         tr(roster.VISIBILITY[project["visibility"]]),
         tr("Приглашает") + " · " + grant["name"] + "\n" + grant["issuer"],
-        tr("Участник") + " · " + member["name"] + " · " + member["role"],
+        tr("Участник") + " · " + member["name"],
+        roles.describe(member),
         tr("Области") + " · " + (", ".join(member["areas"]) or tr("все области")),
         leadership.describe(project, heads),
     ]
+    if member["instructions"]:
+        details.append(tr(INSTRUCTIONS))
+    if roster.customized(member):
+        details.append(tr(COMPATIBILITY))
     if grant["head"]:
         details.append(tr("Новый глава получит все контакты и сможет приглашать и исключать участников."))
         details.append(tr("Открытый ключ получат все нынешние и будущие участники."))
@@ -107,6 +115,7 @@ def grant_summary(grant, *, heads=None):
         details.append(tr("Открытый ключ получат только нынешние и будущие главы."))
         if project["visibility"] == roster.LISTED:
             details.append(tr("Остальные участники увидят имя и роль."))
+    details.append(tr("Полный профиль виден тем же участникам, что и открытый ключ."))
     details.append(tr(LIMITS))
     return "\n".join(details)
 
@@ -157,6 +166,7 @@ def direct(window, *, guest, proceed):
 def invite(window, state, request, copy, *, local=False):
     import tkinter as tk
     from tkinter import messagebox, ttk
+    from . import controls, member_editor
 
     doc = state["invite"]
     people = state.get("neighbors", [])
@@ -179,6 +189,38 @@ def invite(window, state, request, copy, *, local=False):
     areas = entry(page, "Области через запятую")
     leader = tk.BooleanVar(page, value=False)
     automatic = tk.BooleanVar(page, value=False)
+    extra = dict(routing=["assign", "work"], status="—", skills=[], instructions="")
+
+    def values():
+        return dict(name=name.get().strip(), role="Head" if leader.get() else role.get().strip(),
+                    areas=[s.strip() for s in areas.get().split(",") if s.strip()], **extra)
+
+    def edit():
+        def accept(fields):
+            member = roster.initial(dict(fields, version=1), leader.get())
+            for widget, value in ((name, member["name"]), (role, member["role"]),
+                                  (areas, ", ".join(member["areas"]))):
+                if widget == role and leader.get():
+                    continue
+                widget.delete(0, "end")
+                widget.insert(0, value)
+            extra.update({key: member[key] for key in extra})
+            indicate()
+
+        member_editor.editor(box, state, request, None, initial=values(), invitation=accept, head=leader.get())
+
+    def indicate():
+        flags = extra["routing"]
+        summary.configure(text=" · ".join(tr(label) for flag, label in (
+            ("assign", "Выдавать задания"), ("work", "Выполнять задания")) if flag in flags)
+            or tr("Без заданий"))
+
+    settings = ttk.Frame(page)
+    settings.pack(fill="x", pady=3)
+    ttk.Button(settings, text=tr("Профиль и задания…"), command=edit).pack(side="left")
+    summary = ttk.Label(settings)
+    summary.pack(side="left", padx=8)
+    indicate()
 
     def toggle():
         if leader.get():
@@ -202,35 +244,35 @@ def invite(window, state, request, copy, *, local=False):
 
     def submit(network=None):
         try:
-            member = roster.profile(name.get().strip(), [s.strip() for s in areas.get().split(",") if s.strip()],
-                                    head=leader.get(), role=None if leader.get() else role.get().strip())
+            member = roster.profile(**values(), head=leader.get())
             duration = 30 if local else int(expires.get())
             if not 1 <= duration <= 1440:
                 raise ValueError(tr("Срок от 1 до 1440 минут"))
         except ValueError as exc:
             messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
             return
-        config = dict(name=member["name"], role=member["role"], areas=member["areas"],
-                      head=leader.get(), automatic=automatic.get(), minutes=duration)
+        config = dict(**roster.fields(member), head=leader.get(), automatic=automatic.get(), minutes=duration)
         if local:
             target = people[picker.current()]["id"]
             box.destroy()
             request("preview_local_project", neighbor=target, grant=config, revision=state["revision"],
                     profile=state["public_id"])
         else:
-            if not messagebox.askyesno(box.title(), "\n\n".join([
-                    doc["project"]["title"] + " · " + member["name"] + " · " + member["role"],
-                    tr("Области") + " · " + (", ".join(member["areas"]) or tr("все области")),
-                    tr("Срок ссылки в минутах") + " · " + str(duration),
-                    tr(roster.VISIBILITY[doc["project"]["visibility"]]),
-                    tr(AUTOMATIC if automatic.get() else MANUAL),
-                    tr("Ссылка откроет название проекта, условия вступления и открытые ключи глав из подписанной истории."),
-                    tr("Передайте ссылку только приглашённому человеку. Сверьте ID проекта отдельно."),
-                    tr(INTERNET) if network is None else tr(DIRECT) + "\n" + network["listen"]]),
-                    parent=box, default="no"):
-                return
-            box.destroy()
-            Session(window, state, request, copy, grant=config, network=network)
+            def open_session():
+                box.destroy()
+                Session(window, state, request, copy, grant=config, network=network)
+
+            issuer = state["public_id"]
+            grant = dict(project=doc["project"], member=member, head=config["head"],
+                         issuer=issuer, name=state["team"][issuer]["name"])
+            preview = "\n\n".join([
+                grant_summary(grant, heads=governance.heads(doc)),
+                tr("Срок ссылки в минутах") + " · " + str(duration),
+                tr(AUTOMATIC if config["automatic"] else MANUAL),
+                tr("Ссылка откроет название проекта, условия вступления и открытые ключи глав из подписанной истории."),
+                tr("Передайте ссылку только приглашённому человеку. Сверьте ID проекта отдельно."),
+                tr(INTERNET) if network is None else tr(DIRECT) + "\n" + network["listen"]])
+            controls.confirm(box, box.title(), preview, open_session)
 
     caption = "Проверить добавление…" if local else "Открыть приглашение через интернет…"
     buttons = ttk.Frame(page)

@@ -4,6 +4,7 @@ import getpass
 import sys
 import time
 import warnings
+from pathlib import Path
 
 from . import consent, governance, project_connection as net, project_dialogs as dialogs
 from . import project_join as join, project_roster as roster, terminal
@@ -20,6 +21,11 @@ def arguments(init, sub):
     host.add_argument("name")
     host.add_argument("--role", help="Публичное название роли")
     host.add_argument("--area", action="append", default=[])
+    host.add_argument("--routing", nargs="*", choices=("assign", "work"),
+                      help="Права в проекте. Обычно оба, без значений — наблюдатель. Локальный обмен закрыт.")
+    host.add_argument("--status", help="Публикуемый статус участника")
+    host.add_argument("--skill", action="append", help="Публикуемый навык. Можно повторять.")
+    host.add_argument("--preset", type=Path, help="Локальный JSON с ролью, статусом, навыками и указаниями")
     host.add_argument("--minutes", type=int, default=30)
     mode = host.add_mutually_exclusive_group()
     mode.add_argument("--automatic", action="store_true", help=dialogs.AUTOMATIC)
@@ -94,11 +100,32 @@ def result(outcome):
     return outcome
 
 
-async def invite(p, *, name, role, area, minutes, head, automatic, listen, internet):
+def details(role, status, skill, preset, routing):
+    from .presets import parse_preset
+
+    if preset is not None:
+        check(role is None and status is None and skill is None,
+              "Выберите пресет или укажите поля профиля по отдельности")
+        check(not preset.is_symlink() and preset.is_file() and preset.stat().st_size <= 65536,
+              "Нужен JSON до 64 КиБ")
+        with preset.open("rb") as stream:
+            data = parse_preset(stream.read(65537).decode("utf-8"))
+    else:
+        data = dict(role=role, status="—" if status is None else status, skills=[] if skill is None else skill)
+    if routing is not None:
+        flags = [flag for flag in ("assign", "work") if flag in routing]
+        check(len(flags) == len(routing), "Неверные права назначения")
+        data["routing"] = flags
+    return data
+
+
+async def invite(p, *, name, role, area, minutes, head, automatic, listen, internet,
+                 routing=None, status=None, skill=None, preset=None):
     interactive()
     options = net.network(guest=False, internet=internet, listen=listen)
     await net.preflight(p)
-    grant = join.configure(p, name, role=role, areas=area, automatic=automatic, head=head, minutes=minutes)
+    grant = join.configure(p, name, areas=area, automatic=automatic, head=head, minutes=minutes,
+                           **details(role, status, skill, preset, routing))
     preview = [
         str(p.root), dialogs.grant_summary(grant, heads=governance.heads(p.doc)), transport(options),
         "Срок ссылки в минутах · " + str(minutes), dialogs.AUTOMATIC if automatic else dialogs.MANUAL,

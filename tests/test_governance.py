@@ -703,6 +703,59 @@ class Governance(unittest.IsolatedAsyncioTestCase):
         answer.assert_not_called()
         self.assertEqual(epoch, b.grant_epoch())
 
+    async def test_cli_title_change_keeps_legacy_scope_until_explicit_relaxation(self):
+        from codex_pair import terminal
+        from codex_pair.membership import eligible
+
+        a, b, c, d = self.a, self.b, self.c, self.d
+        original = {
+            a.code: dict(name="alpha", role="owner", manager=None, areas=[]),
+            b.code: dict(name="beta", role="worker", manager=c.code, areas=["art"]),
+            c.code: dict(name="gamma", role="lead", manager=None, areas=[]),
+            d.code: dict(name="delta", role="lead", manager=None, areas=[]),
+        }
+        a.adopt(sign(a.key, original, 1), a.code)
+        parse, answer, output = self.interactive()
+        answer.return_value = "yes"
+        cmd = parse("invite", "beta", b.code, "--role", "Lead animator", "--skill", "Motion")
+        await terminal.member(a, "invite", cmd)
+        self.assertIn(c.code, output.getvalue())
+        self.assertEqual(a.team[b.code]["manager"], c.code)
+        self.assertEqual(a.team[b.code]["areas"], ["art"])
+        self.assertEqual(a.team[b.code]["routing"], ["work"])
+        self.assertEqual(a.team[b.code]["skills"], ["Motion"])
+        for actor in original:
+            for target in original:
+                for area in ("art", "code", None):
+                    self.assertEqual(eligible(original, actor, target, area),
+                                     eligible(a.team, actor, target, area))
+        loose = parse("invite", "beta", b.code, "--clear-manager", "--clear-areas", "--clear-skills")
+        answer.return_value = "no"
+        with self.assertRaises(ValueError):
+            await terminal.member(a, "invite", loose)
+        self.assertFalse(eligible(a.team, d.code, b.code, "code"))
+        answer.return_value = "yes"
+        await terminal.member(a, "invite", loose)
+        self.assertTrue(eligible(a.team, d.code, b.code, "code"))
+        self.assertEqual(a.team[b.code]["skills"], [])
+        self.assertFalse(eligible(a.team, b.code, d.code, "art"))
+
+    async def test_modern_cli_metadata_keeps_areas_and_routing(self):
+        from codex_pair import terminal
+
+        a, b, c = self.begin("managed")
+        draft = accept(a, revise(a, b.code, areas=["art"], manager=c.code, routing=["work"]))
+        final = accept(b, draft)
+        accept(a, final)
+        parse, answer, _ = self.interactive()
+        answer.return_value = "yes"
+        await terminal.member(a, "invite", parse("invite", "beta", b.code, "--status", "Busy"))
+        updated = settings.pending(a)["members"][b.code]
+        self.assertEqual(updated["status"], "Busy")
+        self.assertEqual(updated["areas"], ["art"])
+        self.assertEqual(updated["manager"], c.code)
+        self.assertEqual(updated["routing"], ["work"])
+
     async def test_cli_custom_invite_needs_signatures_and_sync_is_reviewed(self):
         from codex_pair import terminal
 

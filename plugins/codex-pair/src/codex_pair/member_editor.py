@@ -79,7 +79,7 @@ def summary(plan):
     )
 
 
-def editor(window, state, request, key, initial=None):
+def editor(window, state, request, key, initial=None, *, invitation=None, head=False):
     import tkinter as tk
     from tkinter import messagebox, ttk
     from tkinter.scrolledtext import ScrolledText
@@ -87,7 +87,8 @@ def editor(window, state, request, key, initial=None):
     from . import profile_dialogs
     from .presets import parse_preset
 
-    old = state["team"].get(key)
+    inviting = invitation is not None
+    old = None if inviting else state["team"].get(key)
     item = (
         roles.migrate(old)
         if old
@@ -104,7 +105,7 @@ def editor(window, state, request, key, initial=None):
     )
     if not old and initial:
         item.update(initial)
-    modern = governance.modern(state["invite"])
+    modern = inviting or governance.modern(state["invite"])
     project = "project" in state["invite"]
     dialog = tk.Toplevel(window)
     dialog.title(tr("Профиль участника"))
@@ -112,7 +113,16 @@ def editor(window, state, request, key, initial=None):
     dialog.grab_set()
     page = ttk.Frame(dialog, padding=14)
     page.pack(fill="both", expand=True)
-    ttk.Label(page, text=key).pack(anchor="w")
+    if inviting:
+        def cancel():
+            dialog.destroy()
+            window.grab_set()
+
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.bind("<Escape>", lambda _: cancel())
+        ttk.Label(page, text=tr("Профиль для приглашения"), font="TkHeadingFont").pack(anchor="w")
+    else:
+        ttk.Label(page, text=key).pack(anchor="w")
     ttk.Label(
         page,
         text=tr(profile_dialogs.INSTRUCTIONS) if project else tr(
@@ -134,7 +144,7 @@ def editor(window, state, request, key, initial=None):
         return field
 
     name = entry(base, "Имя", item["name"])
-    if project:
+    if project and not inviting:
         name.configure(state="readonly")
     areas = entry(base, "Области через запятую", ", ".join(item["areas"]))
     managers = {"—": None}
@@ -159,7 +169,7 @@ def editor(window, state, request, key, initial=None):
         )
 
     role = entry(profile, "Роль", item["role"])
-    if project and key in governance.heads(state["invite"]):
+    if head or (project and not inviting and key in governance.heads(state["invite"])):
         role.configure(state="readonly")
     status = entry(profile, "Статус", item["status"])
     ttk.Label(profile, text=tr("Навыки · по одному в строке")).pack(
@@ -225,6 +235,14 @@ def editor(window, state, request, key, initial=None):
             areas=[s.strip() for s in areas.get().split(",") if s.strip()],
             routing=route,
         )
+        if inviting:
+            try:
+                invitation(fields)
+            except ValueError as error:
+                messagebox.showerror(dialog.title(), tr(safe_error(error)), parent=dialog)
+                return
+            cancel()
+            return
         if project:
             profile_dialogs.request_change(request, state, dialog, "propose", target=key, member=fields)
             return
@@ -247,6 +265,8 @@ def editor(window, state, request, key, initial=None):
     actions = ttk.Frame(page)
     actions.pack(fill="x", pady=(10, 0))
     ttk.Button(actions, text=tr("Вставить JSON"), command=paste).pack(side="left")
-    ttk.Button(actions, text=tr("Проверить изменения…"), command=save).pack(
+    if inviting:
+        ttk.Button(actions, text=tr("Отмена"), command=cancel).pack(side="left", padx=6)
+    ttk.Button(actions, text=tr("В приглашение" if inviting else "Проверить изменения…"), command=save).pack(
         side="right"
     )

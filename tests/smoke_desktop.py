@@ -86,15 +86,34 @@ def exercise_projects(window, invoke):
     assert op == "open" and fields == dict(root="demo", mode="owner", name="alex", management="managed",
                                            project_title="Demo", visibility="listed")
     state = sample()
-    state["invite"]["project"] = dict(title="Demo", visibility="listed", id="a"*64)
+    state["invite"]["project"] = dict(title="Demo", visibility="listed", id="a"*64, creator="alpha")
     state["neighbors"] = [{"provider": "claude", "id": "neighbor"}]
     dialogs.invite(window, state, request, copied.append, local=True)
     dialog, fields = modal()
     fields[0].insert(0, "designer")
+    invoke(dialog, "Профиль и задания…")
+    editor, values = modal()
+    assert values[0].get() == "designer"
+    values[1].insert(0, "art")
+    invoke(editor, "Отмена")
+    assert window.grab_current() is dialog and not fields[2].get()
+    invoke(dialog, "Профиль и задания…")
+    editor, values = modal()
+    values[1].insert(0, "art")
+    next(w for w in widgets(editor) if w.winfo_class() == "TCheckbutton"
+         and w.cget("text") == "Выдавать задания").invoke()
+    preset = '{"role":"Artist","status":"Busy","skills":["Drawing"],"instructions":"Review samples"}'
+    with patch("tkinter.Misc.clipboard_get", return_value=preset), patch("tkinter.messagebox.askyesno", return_value=True):
+        invoke(editor, "Вставить JSON")
+    invoke(editor, "В приглашение")
+    assert window.grab_current() is dialog
     invoke(dialog, "Проверить добавление…")
     op, fields = captured.pop()
     assert op == "preview_local_project" and fields["neighbor"] == "neighbor"
     assert not fields["grant"]["head"] and not fields["grant"]["automatic"]
+    assert fields["grant"]["routing"] == ["work"] and fields["grant"]["areas"] == ["art"]
+    assert fields["grant"]["role"] == "Artist" and fields["grant"]["skills"] == ["Drawing"]
+    assert fields["grant"]["status"] == "Busy" and fields["grant"]["instructions"] == "Review samples"
     dialogs.invite(window, state, request, copied.append)
     dialog, fields = modal()
     fields[0].insert(0, "artist")
@@ -106,8 +125,16 @@ def exercise_projects(window, invoke):
     assert quick.instate(["disabled", "!selected"])
     head.invoke()
     quick.invoke()
-    with patch("tkinter.messagebox.askyesno", return_value=True):
-        invoke(dialog, "Открыть приглашение через интернет…")
+    invoke(dialog, "Открыть приглашение через интернет…")
+    review, _ = modal()
+    assert not captured
+    details = next(w for w in widgets(review) if w.winfo_class() == "Text")
+    assert dialogs.INTERNET in details.get("1.0", "end") and details.cget("state") == "disabled"
+    invoke(review, "Отмена")
+    assert window.grab_current() is dialog and not captured
+    invoke(dialog, "Открыть приглашение через интернет…")
+    review, _ = modal()
+    invoke(review, "Подтвердить")
     op, fields = captured.pop()
     session = fields["session"]
     assert op == "project_session" and session.grant["automatic"]
@@ -123,14 +150,23 @@ def exercise_projects(window, invoke):
     dialogs.invite(window, state, request, copied.append)
     dialog, fields = modal()
     fields[0].insert(0, "direct")
+    invoke(dialog, "Профиль и задания…")
+    editor, values = modal()
+    for button in (w for w in widgets(editor) if w.winfo_class() == "TCheckbutton"):
+        button.invoke()
+    invoke(editor, "В приглашение")
     invoke(dialog, "Напрямую по IP…")
     route_dialog, (own,) = modal()
     own.insert(0, "127.0.0.1:41230")
-    with patch("tkinter.messagebox.askyesno", return_value=True) as confirm:
-        invoke(route_dialog, "Проверить приглашение…")
-    assert dialogs.DIRECT in confirm.call_args.args[1] and dialogs.INTERNET not in confirm.call_args.args[1]
+    invoke(route_dialog, "Проверить приглашение…")
+    review, _ = modal()
+    summary = next(w for w in widgets(review) if w.winfo_class() == "Text").get("1.0", "end")
+    assert dialogs.DIRECT in summary and dialogs.INTERNET not in summary
+    assert dialogs.COMPATIBILITY in summary and "Выполнять задания · нет" in summary
+    invoke(review, "Подтвердить")
     op, fields = captured.pop()
     host = fields["session"]
+    assert host.grant["routing"] == []
     assert op == "project_session" and host.network == {"internet": False, "listen": "127.0.0.1:41230"}
     host.render("Demo", link=link)
     dialog, _ = modal()
@@ -176,11 +212,13 @@ def exercise_projects(window, invoke):
     offer = dict(project=dict(title="Demo", id="a"*64, creator="b"*64, visibility="listed"),
                  head=False, automatic=True, issuer="d"*64, name="lead",
                  history=[dict(heads=["b"*64, "d"*64])],
-                 member=dict(name="guest", role="Developer", areas=["art"]))
+                 member=dialogs.roster.profile("guest", ["art"], role="Developer", routing=["work"],
+                                               skills=["Terrain"], instructions="Read style guide"))
     session.events.put(("guest", dict(offer=offer, local="e"*64, root="demo"), choice))
     session.poll()
     text = next(w for w in widgets(session.page) if w.winfo_class() == "Text").get("1.0", "end")
-    assert all(value in text for value in ("b"*64, "d"*64, "e"*64, "Проект неравноправный"))
+    assert all(value in text for value in ("b"*64, "d"*64, "e"*64, "Проект неравноправный",
+                                           "Terrain", "Read style guide", "Выдавать задания · нет"))
     assert link not in text and "c"*48 not in text
     invoke(session.box, "Отклонить")
     assert choice.result() is False
@@ -592,9 +630,14 @@ def exercise(window):
             )
             profile = window.grab_current()
             assert profile.title() == "Профиль участника"
+            title = [w for w in widgets(profile) if w.winfo_class() == "TEntry"][2]
+            title.delete(0, "end")
+            title.insert(0, "Lead animator")
             invoke(profile,"Проверить изменения…")
             assert captured_profiles[0][0] == "preview_member"
-            assert captured_profiles[0][1]["member"]["routing"] == ["work"]
+            revised = captured_profiles[0][1]["member"]
+            assert revised["routing"] == ["work"] and revised["role"] == "Lead animator"
+            assert revised["areas"] == ["art"] and revised["manager"] == "alpha"
             profile.destroy()
             desktop.presets.editor(window, [dict(preset, version=3)], save)
             next(

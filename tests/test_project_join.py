@@ -68,6 +68,105 @@ class Fixture:
 
 
 class ProjectContacts(Fixture, unittest.IsolatedAsyncioTestCase):
+    async def test_initial_profile_respects_directory_visibility_including_reconnect(self):
+        private = dict(status="On leave", skills=["Terrain", "Particles"], instructions="Use the palette",
+                       areas=["scenery"], routing=["work"], role="Artist")
+        for mode in roster.VISIBILITY:
+            owner = await self.new("owner" + mode, mode)
+            a, b = await self.new("a" + mode), await self.new("b" + mode)
+            self.enroll(owner, a, "earlier")
+            self.enroll(owner, b, "artist", automatic=True, **private)
+            self.assertEqual(b.team[b.code], dict(name="artist", version=1, manager=None, **private))
+            self.assertEqual(b.team[b.code], owner.team[b.code])
+            wire = owner.prepare_delivery(a.code, self.queued(owner, a))
+            a.receive(owner.code, sync.decode(wire))
+            await a.verify()
+            message = wire + encode([a.doc, settings.history(a.doc)])
+            for value in (b.code, "On leave", "Terrain", "Particles", "Use the palette", "scenery"):
+                self.assertEqual(value.encode() in message, mode == roster.ALL, (mode, value))
+            self.assertEqual(b"Artist" in message, mode != roster.HEADS)
+            for peer in (owner, a, b):
+                view = tools.status(peer)
+                self.assertEqual("Use the palette" in str(view), peer is not a or mode == roster.ALL)
+                model = tools.mcp_output(peer, "status", view)
+                for item in ("Use the palette", "Artist", "On leave", "Terrain", "Particles"):
+                    self.assertNotIn(item, model)
+            self.assertFalse(owner.allowed(b.code) or b.allowed(owner.code))
+
+    async def test_initial_signed_directions_restrict_tasks_even_after_local_permission(self):
+        from codex_pair import contact_access
+
+        for i, flags in enumerate(([], ["assign"], ["work"], ["assign", "work"])):
+            a, b = await self.new(f"a{i}", "heads"), await self.new(f"b{i}")
+            self.enroll(a, b, "member", role="owner", routing=flags, areas=["art"])
+            self.assertNotIn(b.code, gov.heads(b.doc))
+            self.assertFalse(a.allowed(b.code) or b.allowed(a.code))
+            for code, flag in (("out.task", "assign"), ("in.task", "work")):
+                options = dict(key=a.code, profile=b.code, revision=b.doc["revision"], epoch=b.grant_epoch(),
+                               files=[], directions=[code])
+                if flag in flags:
+                    contact_access.preview(b, **options)
+                else:
+                    with self.assertRaises(ValueError):
+                        contact_access.preview(b, **options)
+            permit(a, b)
+            permit(b, a)
+            for me, peer, flag in ((a, b, "work"), (b, a, "assign")):
+                sync.record(me, peer.code, me.doc, "current")
+                person = peer.team[peer.code]["name"]
+                with self.assertRaises(ValueError):
+                    me.send("task", "wrong area", to=person, area="other")
+                if flag in flags:
+                    self.assertTrue(me.send("task", "check scene", to=person, area="art"))
+                else:
+                    with self.assertRaises(ValueError):
+                        me.send("task", "not permitted", to=person, area="art")
+
+    async def test_admission_rejects_noncanonical_profiles_even_with_both_signatures(self):
+        a, b = await self.new("one", "heads"), await self.new("two")
+        grant = join.configure(a, "analyst", routing=[], status="Review", skills=["Scenes"])
+        secret = join.issue(a, grant, secrets.token_hex(32), confirmed=True)
+        offer = join.pending(a, secret)["offer"]
+        for diff in (dict(version=True), dict(version=2), dict(manager=a.code),
+                     dict(routing=["assign", "work", "across"]), dict(routing=["work", "assign"]),
+                     dict(routing=["work", "work"]), dict(routing=None), dict(routing=["tool"]),
+                     dict(skills=["UI", "ui"]), dict(skills=[a.code]), dict(status=" Review"),
+                     dict(role="Head"), dict(instructions="~/example/document"),
+                     dict(instructions=a.key.to_bytes().hex()), dict(instructions="S" * 8001),
+                     dict(areas=["bad/", "paths"]), dict(extra=True)):
+            with self.subTest(field=next(iter(diff))):
+                member = {**offer["member"], **diff}
+                altered = {k: v for k, v in offer.items() if k != "signature"} | dict(member=member)
+                altered["signature"] = roster.sign(a.key, b"offer:", altered)
+                receipt = roster.consent(b.key, offer["project"], member, False, gov.digest(altered))
+                with self.assertRaises(ValueError):
+                    join.preview(b, altered)
+                with self.assertRaises(ValueError):
+                    roster.verify_consent(b.code, offer["project"], member, False, receipt)
+        self.assertNotIn(b.code, a.team)
+        self.assertFalse(b.doc)
+
+    async def test_local_initial_directions_bound_to_review_and_both_signatures(self):
+        from codex_pair import project_dialogs
+
+        a = await self.new("one", "listed")
+        b = await self.new("two", root=a.root)
+        grant = join.configure(a, "writer", routing=[], instructions="Background material")
+        plan = join.local_plan(a, b, grant)
+        self.assertIn("Background material", project_dialogs.local_summary(plan))
+        revised = join.configure(a, "writer", routing=["assign"], instructions="Background material")
+        with self.assertRaises(ValueError):
+            join.local_join(a, b, revised, confirmed=plan)
+        self.assertFalse(b.doc)
+        join.local_join(a, b, grant, confirmed=plan)
+        self.assertEqual(a.team[b.code]["routing"], [])
+        self.assertFalse(a.allowed(b.code) or b.allowed(a.code))
+        altered = copy.deepcopy(a.doc)
+        altered["members"][b.code]["routing"] = ["assign"]
+        with self.assertRaises(ValueError):
+            roster.verify_consent(b.code, altered["project"], altered["members"][b.code], False,
+                                  altered["admissions"][b.code])
+
     async def test_sync_preview_matches_the_recipients_view_in_each_mode(self):
         from codex_pair import directory, screens
 

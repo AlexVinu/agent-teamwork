@@ -19,12 +19,13 @@ def validate(member, head, *, key=None):
     from .project_roster import label
 
     check(isinstance(member, dict) and set(member) == roles.BASIC | roles.DETAILS
-          and isinstance(member["name"], str) and LABEL.fullmatch(member["name"])
-          and member["manager"] is None and isinstance(member["areas"], list)
+          and member["manager"] is None, INVALID)
+    check(isinstance(member["name"], str) and LABEL.fullmatch(member["name"])
+          and isinstance(member["areas"], list)
           and len(member["areas"]) <= 32
           and all(isinstance(a, str) and LABEL.fullmatch(a) for a in member["areas"])
-          and len(set(member["areas"])) == len(member["areas"])
-          and (label(member["role"]) == "Head") == head, INVALID)
+          and len(set(member["areas"])) == len(member["areas"]), "Проверьте имя и области работы")
+    check((label(member["role"]) == "Head") == head, "Роль главы назначается отдельно")
     roles.verify(member, False, key=key)
     for text in [member["role"], member["status"], *member["skills"], member["instructions"]]:
         clean = unicodedata.normalize("NFKC", text)

@@ -307,10 +307,16 @@ def member_fields(p, args):
     routing = [name for name in ("assign", "work") if name in flags]
     if not modern and p.code == args["key"] and "assign" in routing:
         routing.append("across")
+    # Editing one description must not widen the assignment scope of an existing profile.
+    manager = previous.get("manager")
+    if args["manager"] is not None:
+        manager = p.resolve(args["manager"])
+    elif args.get("clear_manager"):
+        manager = None
     return {
         "name": args["name"],
-        "areas": args["area"],
-        "manager": p.resolve(args["manager"]) if args["manager"] else None,
+        "areas": previous.get("areas", []) if args["area"] is None else args["area"],
+        "manager": manager,
         "role": title,
         "status": args["status"] or previous.get("status", "—"),
         "skills": previous.get("skills", [])

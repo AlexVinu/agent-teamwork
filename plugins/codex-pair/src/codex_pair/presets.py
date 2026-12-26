@@ -9,12 +9,18 @@ from .store import Project, check
 
 
 def parse_preset(raw):
+    def unpack(pairs):
+        fields = dict(pairs)
+        if len(pairs) != len(fields):
+            raise ValueError
+        return fields
+
     check(
         isinstance(raw, str) and len(raw.encode("utf-8")) <= 65536,
         tr("Нужен JSON до 64 КиБ"),
     )
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=unpack)
     except (ValueError, RecursionError) as exc:
         raise ValueError(tr("Неверный JSON пресета")) from exc
     check(

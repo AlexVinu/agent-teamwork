@@ -92,6 +92,38 @@ class Terminal(Fixture, unittest.IsolatedAsyncioTestCase):
               self.assertRaisesRegex(ValueError, "Скрытый ввод")):
             cli.read_link()
 
+    async def test_independent_task_flags_and_preset_files_never_invite_without_review(self):
+        opts = self.parse("project-invite", "worker", "--skill", "Tests", "--skill", "Unity",
+                          "--status", "Review", "--routing", "work", "assign", "--internet")
+        self.assertEqual(cli.details(None, opts["status"], opts["skill"], None, opts["routing"]),
+                         dict(role=None, status="Review", skills=["Tests", "Unity"], routing=["assign", "work"]))
+        observer = self.parse("project-invite", "watcher", "--routing", "--listen", DIRECT)
+        self.assertEqual(observer["routing"], [])
+        preset = self.home / "sample.json"
+        good = '{"role":"Editor","status":"Busy","skills":["Scenes"],"instructions":"Human notes"}'
+        preset.write_text(good)
+        grant = join.configure(self.a, "reader", **cli.details(None, None, None, preset, []))
+        self.assertEqual(grant["member"]["instructions"], "Human notes")
+        self.assertNotIn(str(preset), str(grant))
+        with (patch.object(cli, "interactive"), patch.object(net, "host") as host,
+              patch.object(cli.terminal, "approve", side_effect=ValueError("Отменено")) as review):
+            with self.assertRaisesRegex(ValueError, "Отменено"):
+                await cli.invite(self.a, name="reader", role=None, area=[], minutes=1, head=False,
+                                 automatic=True, listen=DIRECT, internet=False, preset=preset, routing=[])
+            text = review.call_args.args[2]
+            self.assertIn("Human notes", text)
+            self.assertIn("Editor", text)
+            self.assertIn(dialogs.COMPATIBILITY, text)
+            self.assertNotIn(str(preset), text)
+            host.assert_not_called()
+        for bad in (dict(role="Override"), dict(skill=["extra"]), dict(routing=["assign", "assign"])):
+            with self.assertRaises(ValueError):
+                cli.details(**(dict(role=None, status=None, skill=None, preset=preset, routing=None) | bad))
+        for raw in (good.replace('{"role"', '{"role":"Hidden","role"'), "x"*65537, "{}", "[]"):
+            preset.write_text(raw)
+            with self.assertRaises(ValueError):
+                cli.details(None, None, None, preset, None)
+
     async def test_reject_before_network_and_before_writing_an_empty_profile(self):
         p = self.empty()
         opts = dict(listen=DIRECT, route=ROUTE, internet=False)
@@ -108,7 +140,7 @@ class Terminal(Fixture, unittest.IsolatedAsyncioTestCase):
             endpoint.assert_not_called()
             self.assertFalse(p.config.exists())
 
-    async def invite(self, automatic, *, guest=None, decision=True, decline_guest=False):
+    async def invite(self, automatic, *, guest=None, decision=True, decline_guest=False, **fields):
         a, b = self.a, guest or self.b
         ports = addresses([a, self.b])
         published = asyncio.get_running_loop().create_future()
@@ -132,7 +164,7 @@ class Terminal(Fixture, unittest.IsolatedAsyncioTestCase):
               contextlib.redirect_stdout(io.StringIO()) as output):
             host = asyncio.create_task(cli.invite(
                 a, name="artist", role="Art director", area=["art"], minutes=2, head=False,
-                automatic=automatic, listen=ports[a.code], internet=False))
+                automatic=automatic, listen=ports[a.code], internet=False, **fields))
             try:
                 done, _ = await asyncio.wait([published, host], timeout=10, return_when=asyncio.FIRST_COMPLETED)
                 if host in done:
@@ -153,6 +185,13 @@ class Terminal(Fixture, unittest.IsolatedAsyncioTestCase):
                     self.assertIn(a.code, preview)
                     self.assertNotIn(self.other.code, preview)
                     self.assertIn(code, preview)
+                    if fields:
+                        self.assertIn(dialogs.COMPATIBILITY, preview)
+                        self.assertIn("Textures", preview)
+                        self.assertIn("Busy", preview)
+                        self.assertIn("Выдавать задания · нет", preview)
+                    else:
+                        self.assertNotIn(dialogs.COMPATIBILITY, preview)
                 self.assertNotIn(link, str(prompts) + output.getvalue())
                 self.assertNotIn(net.parse(link)[-1], str(prompts) + output.getvalue())
             finally:
@@ -168,6 +207,15 @@ class Terminal(Fixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(a.team[b.code]["areas"], ["art"])
         self.assertFalse(a.allowed(b.code) or b.allowed(a.code))
         self.assertIsNone(a.get(join.PENDING))
+
+    async def test_custom_routing_and_skills_match_both_consent_screens_over_direct_ip(self):
+        await self.invite(False, routing=["work"], status="Busy", skill=["Textures"])
+        self.assertEqual(self.b.team[self.b.code], self.a.team[self.b.code])
+        self.assertEqual(self.b.team[self.b.code]["routing"], ["work"])
+        self.assertEqual(self.b.team[self.b.code]["skills"], ["Textures"])
+        self.assertFalse(self.b.allowed(self.a.code))
+        self.assertNotIn("Textures", tools.mcp_output(self.b, "status", tools.status(self.b)))
+        self.assertIsNone(self.a.get(join.PENDING))
 
     async def test_first_connection_can_create_new_profile_and_use_preauthorized_link(self):
         p = self.empty()
