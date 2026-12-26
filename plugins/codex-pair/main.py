@@ -41,6 +41,10 @@ def parse():
     update.add_argument("package", type=Path)
     update.add_argument("--catalog", action="store_true", help="Выбрать обновление из локальной папки TUF")
     update.add_argument("--apply", action="store_true")
+    update.add_argument("--refresh-codex", action="store_true",
+                        help="Отдельно подтвердить обновление локальной копии Codex после установки")
+    refresh = sub.add_parser("refresh-codex", help="Проверить настройки и обновить копию плагина в Codex")
+    refresh.add_argument("--apply", action="store_true", help="Запросить подтверждение обновления копии")
     sub.add_parser("stop-auto", help="Остановить автоответы профиля и оставить связь включённой")
     sub.add_parser("stop-all", help="Остановить все панели и связь этой установки")
     sub.add_parser("update-window",help="Выбрать подписанный пакет в отдельном окне")
@@ -289,10 +293,19 @@ async def main():
         return
     if args["op"] == "update-window":
         from codex_pair.update import window
-        return window()
+        return await window()
+    if args["op"] == "refresh-codex":
+        from codex_pair import codex_refresh
+        return await codex_refresh.run(args["apply"])
     if args["op"] == "update":
+        from codex_pair import codex_refresh
         from codex_pair.update import run
-        return run(args["package"], args["apply"], catalog=args["catalog"])
+        if run(args["package"], args["apply"], catalog=args["catalog"]):
+            if args["refresh_codex"]:
+                await codex_refresh.run(True)
+            elif (maintenance.PLUGIN / ".mcp.json").is_file():
+                print("Копию Codex можно обновить отдельно · pair refresh-codex --apply")
+        return
     if args["op"] == "desktop-mcp":
         from codex_pair.desktop_chat import serve
 

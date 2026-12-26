@@ -307,11 +307,11 @@ class Update(UpdateFixture, unittest.TestCase):
             patch("tkinter.messagebox.showerror") as error,
             patch("tkinter.messagebox.showinfo") as success,
         ):
-            update.window()
+            asyncio.run(update.window())
             self.assertEqual(json.loads(self.manifest.read_bytes())["version"], OLD)
             self.assertFalse((self.base / "maintenance/stop").exists())
             success.assert_not_called()
-            update.window()
+            asyncio.run(update.window())
             error.assert_not_called()
             success.assert_called_once()
             self.assertEqual(json.loads(self.manifest.read_bytes())["version"], __version__)

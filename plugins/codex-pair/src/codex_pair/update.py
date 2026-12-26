@@ -20,6 +20,10 @@ from .native import install_transaction
 from .privacy import safe_error
 
 LIMIT = 8 * 1024 * 1024
+APP_PATH = re.compile(
+    r"main\.py|\.codex-plugin/plugin\.json|src/codex_pair/[a-z_]+\.py|"
+    r"ui/teamwork\.svg|skills/[a-z-]+/SKILL\.md|LICENSE|THIRD_PARTY_NOTICES\.md"
+)
 
 
 def version(value):
@@ -107,6 +111,12 @@ def verify(package, key, current):
         {
             "main.py",
             "src/codex_pair/update.py",
+            "src/codex_pair/codex_refresh.py",
+            "src/codex_pair/project_join.py",
+            "src/codex_pair/project_connection.py",
+            "src/codex_pair/project_dialogs.py",
+            "src/codex_pair/project_roster.py",
+            "src/codex_pair/project_resolution.py",
             "src/codex_pair/catalog.py",
             "src/codex_pair/tools.py",
             "src/codex_pair/mcp_server.py",
@@ -162,14 +172,7 @@ def verify(package, key, current):
 
 def stage(folder, files):
     for name, content in files.items():
-        check(
-            re.fullmatch(
-                r"main\.py|\.codex-plugin/plugin\.json|src/codex_pair/[a-z_]+\.py|"
-                r"ui/teamwork\.svg|skills/[a-z-]+/SKILL\.md|LICENSE|THIRD_PARTY_NOTICES\.md",
-                name,
-            ),
-            "Недопустимый путь в пакете",
-        )
+        check(APP_PATH.fullmatch(name), "Недопустимый путь в пакете")
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8", newline="") as stream:
@@ -438,13 +441,14 @@ def run(package, apply, *, catalog=False):
             and input("Остановить связь и обновить? [yes/N] ").strip() == "yes"
         )
 
-    installer(catalog)(maintenance.BASE, package, __version__, confirm)
+    return installer(catalog)(maintenance.BASE, package, __version__, confirm)
 
 
-def window():
+async def window():
     """Run separately from the panel so shutdown can close it after approval."""
     import tkinter as tk
     from tkinter import filedialog, messagebox
+    from . import codex_refresh
 
     root = tk.Tk()
     root.withdraw()
@@ -488,9 +492,18 @@ def window():
         if chosen and installer(catalog)(
             maintenance.BASE, Path(chosen), __version__, confirm, preview=preview
         ):
+            # The signed replacement has committed. Refreshing a client's own
+            # cache is separately approved and can be retried after a restart.
+            note = ""
+            if (maintenance.PLUGIN / ".mcp.json").is_file():
+                try:
+                    note = await codex_refresh.refresh(maintenance.BASE, lambda text: messagebox.askyesno(
+                        "Копия Codex", text, default="no", parent=root))
+                except Exception:
+                    note = codex_refresh.FAILED
             messagebox.showinfo(
                 "Готово",
-                "Плагин обновлён. Перезапустите клиенты и панель.",
+                "Плагин обновлён. Перезапустите клиенты и панель.\n" + note,
                 parent=root,
             )
     except Exception as exc:  # noqa: BLE001 - separate graphical command

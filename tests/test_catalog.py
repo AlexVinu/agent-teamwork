@@ -1,5 +1,6 @@
 """Local TUF mirrors and the application update approval boundary."""
 
+import asyncio
 import json
 import unittest
 from unittest.mock import patch
@@ -203,9 +204,9 @@ class Catalog(UpdateFixture, unittest.TestCase):
             patch("tkinter.messagebox.askyesno", return_value=False) as confirm,
             patch("tkinter.messagebox.showerror") as error,
         ):
-            update.window()
+            asyncio.run(update.window())
             folder.assert_not_called()
-            update.window()
+            asyncio.run(update.window())
             error.assert_not_called()
             confirm.assert_called_once()
             self.assertEqual(json.loads(self.manifest.read_bytes())["version"], OLD)

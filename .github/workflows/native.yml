@@ -194,6 +194,7 @@ jobs:
           "$runtime" -IB -X utf8 tests/check_clients.py codex
           "$runtime" -IB -X utf8 tests/headless_clients.py codex
           "$runtime" -IB -X utf8 tests/device_cli.py
+          "$runtime" -IB -X utf8 tests/installed_projects.py --codex
       - name: Register Claude Code and verify its plugin inventory
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.claude_test && steps.node.outcome == 'success' && matrix.os == 'ubuntu-24.04' }}
         run: |
