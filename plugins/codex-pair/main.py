@@ -369,7 +369,8 @@ async def execute(args):
         await codex_profile.manage(maintenance.BASE, login=login, agent=agent)
         print("Отдельный вход подтверждён" if login else "Сессия автоответов завершена")
         return
-    if op in OPERATIONS:
+    # Interactive plan has its own parser and confirmation. MCP accepts named drafts only.
+    if op in OPERATIONS and op != "plan":
         args = arguments(op, {k: v for k, v in args.items() if v is not None})
     if op in ("project-invite", "project-join"):
         project_terminal.interactive()

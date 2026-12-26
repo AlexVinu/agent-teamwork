@@ -8,11 +8,12 @@ import time
 import unicodedata
 from contextlib import contextmanager
 
-from . import maintenance
+from . import jobs, maintenance
 from .files import check
 from .language import tr
 from .membership import encode
 from .native import check_database
+from .privacy import secret_check
 from .tools import action, arguments
 
 WRITES = frozenset({"send", "delegate", "edit", "answer", "distribute"})
@@ -149,33 +150,34 @@ def pending(p, *, prune=True):
 
 def receipts(p, *, prune=True):
     """Only request identifiers and outcomes. Never include a proposal's contents."""
+    if prune:
+        expire(p)
+    with p.transaction(write=False):
+        return _receipts(p)
+
+
+def _receipts(p):
     events = p.db.execute(
         "SELECT event,item FROM audit WHERE event IN ('approved','dismissed') ORDER BY seq DESC LIMIT 20"
     ).fetchall()
-    return {
-        "pending": pending(p, prune=prune),
-        "recent": [
-            {
-                "id": key,
-                "status": event,
-                "items": [
-                    item
-                    for (item,) in p.db.execute(
-                        "SELECT item FROM provenance WHERE request=? ORDER BY rowid",
-                        (key,),
-                    )
-                ],
-            }
-            for event, key in events
-        ],
-    }
+    recent = []
+    for event, key in events:
+        rows = p.db.execute(
+            "SELECT p.item,b.batch FROM provenance p LEFT JOIN batches b ON b.task=p.item "
+            "WHERE p.request=? ORDER BY p.rowid", (key,)
+        ).fetchall()
+        receipt = {"id": key, "status": event, "items": [item for item, _ in rows]}
+        if rows and rows[0][1]:
+            receipt["batch"] = rows[0][1]
+        recent.append(receipt)
+    return {"pending": pending(p, prune=False), "recent": recent}
 
 
 def fingerprint(plan):
     return hashlib.sha256(encode(plan)).hexdigest()
 
 
-async def _dispatch(p, op, args, origins, *, preview):
+async def _dispatch(p, op, args, origins, *, preview, draft=None):
     """Use normal authorization and routing. No preview queue entry can be delivered."""
     check(p.db.in_transaction and op in WRITES, "Неизвестный запрос")
     maintenance.ready()
@@ -183,7 +185,12 @@ async def _dispatch(p, op, args, origins, *, preview):
     if preview:
         p.db.execute("SAVEPOINT proposal")
     try:
-        result = await action(p, op, args)
+        if draft is None:
+            result = await action(p, op, args)
+        else:
+            check(op == "distribute" and len(args["jobs"]) == len(draft["order"]) <= draft["max_tasks"],
+                  "Проверьте план и число заданий")
+            result = p.distribute(args["jobs"], max_per_agent=draft["max_per_agent"])
         rows = [result] if isinstance(result, dict) else result
         entries = []
         for row in rows:
@@ -218,6 +225,8 @@ async def _dispatch(p, op, args, origins, *, preview):
                 "SELECT max(seq) FROM audit WHERE event IN ('policy','quarantine','resume','roster')"
             ).fetchone()[0],
         }
+        if draft is not None:
+            plan["draft"] = draft
         check(
             len(encode(plan)) <= 512 * 1024,
             "Разделите запрос на несколько небольших поручений",
@@ -277,23 +286,54 @@ async def group(p, jobs, confirmed=None):
     return await dispatch(p, "distribute", {"jobs": jobs}, confirmed)
 
 
-async def submit(p, op, args, *, force_review=False):
+async def model_plan(p, draft, max_tasks, max_per_agent=None, request_review=False):
+    """Preview real routing. A review request can only enter the local human approval queue."""
+    order, group = jobs.proposed(draft, max_tasks, max_per_agent)
+    for name in order:
+        secret_check(name, key=p.key)
+    check(type(request_review) is bool, "Проверьте режим предпросмотра")
+    meta = dict(order=list(order), max_tasks=max_tasks, max_per_agent=max_per_agent)
+    args = {"jobs": group}
+    if request_review:
+        return await submit(p, "distribute", args, force_review=True, draft=meta)
+    with _decision(p):
+        plan, _ = await _dispatch(p, "distribute", args, {}, preview=True, draft=meta)
+        # A model can see the routes, never the projected files or private project path.
+        parts = []
+        for name, row in zip(order, plan["deliveries"], strict=True):
+            part = {"id": name, "to": row["recipient"], "attachment": "file" in row["payload"],
+                    "after": [order[i - 1] for i in row.get("after", [])]}
+            if "review_of" in row:
+                part["review_of"] = order[row["review_of"] - 1]
+            parts.append(part)
+        return dict(status="preview", parts=parts, max_tasks=max_tasks, max_per_agent=max_per_agent,
+                    provider_quota="unknown")
+
+
+async def submit(p, op, args, *, force_review=False, draft=None):
     """The MCP caller may request a decision. It cannot grant consent."""
     check(isinstance(op, str) and op in WRITES, "Неизвестный запрос")
     args = arguments(op, args)
     with p.transaction():
         cross_project = other_project(p)
-        if not force_review and not requires_review(
+        if draft is None and not force_review and not requires_review(
             p, op, args, cross_project=cross_project
         ):
             return await action(p, op, args)
         origins = p.get(EXPOSURE, {"items": [], "overflow": False})
         if cross_project:
             origins["other_project"] = True
-        plan, _ = await _dispatch(p, op, args, origins, preview=True)
+        plan, _ = await _dispatch(p, op, args, origins, preview=True, draft=draft)
+        if draft is not None:
+            # A change in live load while the human reads must not retarget any part.
+            args = {"jobs": [dict(job, to=row["recipient"])
+                             for job, row in zip(args["jobs"], plan["deliveries"], strict=True)]}
         requests = pending(p)
         now = int(time.time())
-        data = encode({"args": args, "origins": origins, "digest": fingerprint(plan)})
+        record = {"args": args, "origins": origins, "digest": fingerprint(plan)}
+        if draft is not None:
+            record["draft"] = draft
+        data = encode(record)
         old = p.db.execute(
             "SELECT id FROM approvals WHERE op=? AND data=?", (op, data)
         ).fetchone()
@@ -323,7 +363,7 @@ async def decide(p, key, confirmed=None):
         check(row, "Запрос недоступен или срок истёк")
         op, data = row[0], json.loads(row[1])
         plan, result = await _dispatch(
-            p, op, data["args"], data["origins"], preview=confirmed is None
+            p, op, data["args"], data["origins"], preview=confirmed is None, draft=data.get("draft")
         )
         check(
             fingerprint(plan) == data["digest"],
@@ -361,6 +401,11 @@ def summary(plan):
     )
     if plan.get("origins", {}).get("other_project"):
         title += "\n" + tr("Этот аккаунт также читал данные из другого проекта.")
+    if draft := plan.get("draft"):
+        title += "\n" + tr("Заданий в плане") + f" · {len(draft['order'])}/{draft['max_tasks']}"
+        if draft["max_per_agent"] is not None:
+            title += "\n" + tr("Лимит на исполнителя") + " · " + str(draft["max_per_agent"])
+        title += "\n" + tr("Квоты и стоимость вызовов модели неизвестны. Лимиты плана учитывают только задания.")
     return title + "\n\n" + display(plan)
 
 

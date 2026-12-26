@@ -9,7 +9,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from unittest.mock import patch
 
-from codex_pair import account, git_review, governance as gov, project_join as join
+from codex_pair import account, consent, git_review, governance as gov, project_join as join
 from codex_pair import project_roster as roster, settings, synchronization as sync, tools
 from codex_pair.membership import encode, validate
 from codex_pair.privacy import secret_check
@@ -68,6 +68,44 @@ class Fixture:
 
 
 class ProjectContacts(Fixture, unittest.IsolatedAsyncioTestCase):
+    async def test_model_plan_two_private_specialists_receive_only_their_approved_part(self):
+        a = await self.new("owner", "heads")
+        b, c = await self.new("artist"), await self.new("inspector")
+        self.enroll(a, b, "artist", areas=["art"], routing=["work"], automatic=True)
+        self.enroll(a, c, "inspector", areas=["qa"], routing=["work"])
+        permit(a, b, c)
+        permit(b, a)
+        permit(c, a)
+        owner, worker, reviewer = await self.links(a, b, c)
+        for user in (b, c):
+            await owner.deliver(user.code, self.queued(a, user))
+        draft = [dict(id="verify", text="Independent check", criteria="Report contrast",
+                      area="qa", review_of="palette"),
+                 dict(id="palette", text="Select colors", criteria="Three swatches", area="art")]
+        args = dict(draft=draft, max_tasks=2, max_per_agent=1)
+        preview = await tools.action(a, "plan", args)
+        self.assertEqual([r["to"] for r in preview["parts"]], ["artist", "inspector"])
+        with self.assertRaises(ValueError):
+            await tools.action(a, "plan", dict(args, draft=[dict(draft[1], to="inspector")]))
+        held = await tools.action(a, "plan", dict(args, request_review=True))
+        self.assertFalse(a.progress())
+        key = held["request"]
+        first, check = await consent.decide(a, key, await consent.decide(a, key))
+        self.assertIsNone(a.prepare_delivery(c.code, check["id"]))
+        await owner.deliver(b.code, first["id"])
+        self.assertIn("Three swatches", b.read(first["id"])["text"])
+        self.assertNotIn(c.code, str(b.doc))
+        answer, = b.send("answer", "Confidential colors", parent=first["id"])
+        await worker.deliver(a.code, answer["id"])
+        await owner.deliver(c.code, check["id"])
+        packet = c.read(check["id"])
+        self.assertIn("Report contrast", packet["text"])
+        for value in (b.code, "artist", "Confidential colors", "Three swatches", first["id"]):
+            self.assertNotIn(value, str([packet, c.doc, c.history()]))
+        reply, = c.send("answer", "Contrast checked", parent=check["id"])
+        await reviewer.deliver(a.code, reply["id"])
+        self.assertEqual([part["status"] for part in a.progress(first["batch"])], ["answered", "answered"])
+
     async def test_initial_profile_respects_directory_visibility_including_reconnect(self):
         private = dict(status="On leave", skills=["Terrain", "Particles"], instructions="Use the palette",
                        areas=["scenery"], routing=["work"], role="Artist")

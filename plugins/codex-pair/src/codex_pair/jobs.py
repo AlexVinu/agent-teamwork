@@ -39,14 +39,23 @@ class Job(Assignment, total=False):
     ]
 
 
-class Draft(Assignment, total=False):
+class NamedPart(Assignment, total=False):
     id: Required[Name]
-    after: Annotated[list[Name], Field(max_length=49)]
+    after: Annotated[list[Name], Field(max_length=49, json_schema_extra={"uniqueItems": True})]
     review_of: Name
+
+
+class Draft(NamedPart, total=False):
     criteria: Text
 
 
+class ProposedPart(NamedPart, total=False):
+    criteria: Required[Text]
+
+
 Jobs = Annotated[list[Job], Field(strict=True, min_length=1, max_length=50)]
+Proposal = Annotated[list[ProposedPart], Field(strict=True, min_length=1, max_length=50)]
+TaskLimit = Annotated[int, Field(strict=True, ge=1, le=50)]
 _JOB = TypeAdapter(Job)
 _GROUP = TypeAdapter(Jobs)
 _DRAFT = TypeAdapter(Annotated[list[Draft], Field(strict=True, min_length=1, max_length=50)])
@@ -116,6 +125,17 @@ def ordered(draft):
             job["review_of"] = positions[job["review_of"]]
         group.append(job)
     return names, validate(group)
+
+
+def proposed(draft, max_tasks, max_per_agent=None):
+    """Local plan limits count assignments, including independent reviews."""
+    check(type(max_tasks) is int and 1 <= max_tasks <= 50 and isinstance(draft, list)
+          and len(draft) <= max_tasks, "Превышен лимит заданий плана")
+    check(max_per_agent is None or type(max_per_agent) is int and 1 <= max_per_agent <= 50,
+          "Проверьте лимит заданий на исполнителя")
+    order, group = ordered(draft)
+    check(all("criteria" in part for part in draft), "Нужны критерии готовности для каждой части")
+    return order, group
 
 
 def loads(raw):

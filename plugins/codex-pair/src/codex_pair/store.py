@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import time
 import unicodedata
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -1153,32 +1154,50 @@ class Project:
         with self.transaction():
             return self.enqueue(*args, **kw)
 
-    def distribute(self, jobs):
+    def distribute(self, jobs, *, max_per_agent=None):
         jobs = validate_jobs(jobs)
         with self.transaction():
             result = []
             reviews = {}
+            # Keep capacity for explicit recipients even when their tasks come last.
+            assigned = Counter(job["to"] for job in jobs if "to" in job)
+            reviewers = {}
+            for job in jobs:
+                if "review_of" in job and "to" in job:
+                    reviewers.setdefault(job["review_of"], set()).add(self.resolve(job["to"]))
+            if max_per_agent is not None:
+                check(type(max_per_agent) is int and 1 <= max_per_agent <= 50
+                      and all(n <= max_per_agent for n in assigned.values()),
+                      "Превышен лимит заданий на исполнителя")
             for job in jobs:
                 args = job
                 after = args.pop("after", [])
+                automatic = "to" not in args
+                excluded = reviewers.get(len(result) + 1, set())
                 if "review_of" in args:
                     n = args.pop("review_of")
                     author = result[n - 1]
                     author_key = self.resolve(author["to"])
-                    if not args.get("to"):
-                        pool = set(self.team) - {author_key}
-                        grants = self.policy.get("file_peers", {}).get(args.get("file"))
-                        if grants is not None:
-                            pool.intersection_update(grants)
-                        args["to"] = self.team[self.choose(args.get("area"), pool, file=args.get("file"))]["name"]
-                    check(self.resolve(args["to"]) != author_key,
+                    excluded.add(author_key)
+                    check(automatic or self.resolve(args["to"]) != author_key,
                           "Проверяющий должен отличаться от исполнителя")
                     # An automatic fallback must never turn review into self-review.
                     self.db.execute("UPDATE fallback SET active=0 WHERE task=?", (author["id"],))
                     if n not in after:
                         after = [*after, n]
                     reviews[str(len(result))] = n
+                if automatic and max_per_agent is not None:
+                    excluded.update(key for key, member in self.team.items()
+                                    if assigned[member["name"]] >= max_per_agent)
+                if automatic and excluded:
+                    if args.get("source"):
+                        excluded.update(self.delegation_trail(args["source"]))
+                    key = self.choose(args.get("area"), set(self.team) - excluded, file=args.get("file"))
+                    args["to"] = self.team[key]["name"]
                 part, = self.enqueue("task", **args)
+                if automatic and max_per_agent is not None:
+                    assigned[part["to"]] += 1
+                    self.db.execute("UPDATE fallback SET active=0 WHERE task=?", (part["id"],))
                 if str(len(result)) in reviews:
                     part["review_of"] = reviews[str(len(result))]
                 if after:

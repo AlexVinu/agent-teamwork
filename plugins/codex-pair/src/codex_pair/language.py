@@ -2,6 +2,15 @@
 
 LANGUAGE = "ru"
 ENGLISH = {
+    "Заданий в плане": "Tasks in this plan",
+    "Лимит на исполнителя": "Limit per assignee",
+    "Квоты и стоимость вызовов модели неизвестны. Лимиты плана учитывают только задания.": "Model quotas and costs are unknown. Plan limits count tasks only.",
+    "Превышен лимит заданий плана": "The number of tasks exceeds the plan limit",
+    "Проверьте лимит заданий на исполнителя": "Check the per-assignee task limit",
+    "Превышен лимит заданий на исполнителя": "Too many tasks for one assignee",
+    "Нужны критерии готовности для каждой части": "Each part needs acceptance criteria",
+    "Проверьте план и число заданий": "Check the plan and task count",
+    "Проверьте режим предпросмотра": "Check the preview mode",
     "Не удалось подтвердить исключение из проекта": "Could not verify removal from this project",
     "Вы исключены из проекта. Обмен остановлен.": "You were removed from the project. Sharing has stopped.",
     "Подписанное исключение · версия ": "Signed removal · revision ",

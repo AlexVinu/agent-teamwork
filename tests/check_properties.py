@@ -20,7 +20,7 @@ sys.path[:0] = [str(ROOT / "plugins/codex-pair/src"), str(ROOT / "tests"), str(d
 os.environ["HYPOTHESIS_NO_PLUGINS"] = "1"
 
 from hypothesis import example, given, settings, strategies as st
-from codex_pair import account, jobs, reassignment, vault
+from codex_pair import account, consent, jobs, reassignment, vault
 from codex_pair.store import Project
 from fake_vault import MemoryVault
 from test_team import identity, member
@@ -70,6 +70,51 @@ async def open_profile(folder, name, *, create=False):
     else:
         await project.verify()
     return project
+
+
+async def check_plan_limits(folder, requested, cap):
+    p = await open_profile(folder, "owner", create=True)
+    try:
+        for name in ("red", "blue"):
+            peer = await open_profile(folder, name, create=True)
+            try:
+                p.edit(peer.code, member(name))
+            finally:
+                peer.db.close()
+        draft = [dict(id=f"p{i}", text=f"Job {i}", criteria="Done", **({"to": who} if who else {}))
+                 for i, who in enumerate(requested)]
+        possible = len(draft) <= 2 * cap and all(requested.count(k) <= cap for k in ("red", "blue"))
+        args = dict(draft=draft, max_tasks=len(draft), max_per_agent=cap)
+        try:
+            view = await consent.model_plan(p, **args)
+        except ValueError:
+            assert not possible
+            assert not p.progress() and not consent.pending(p)
+            return
+        assert possible and not p.progress() and not consent.pending(p)
+        routed = [part["to"] for part in view["parts"]]
+        assert all(who in (None, actual) for who, actual in zip(requested, routed, strict=True))
+        assert set(routed) <= {"red", "blue"} and max(routed.count(k) for k in routed) <= cap
+        key = (await consent.model_plan(p, **args, request_review=True))["request"]
+        assert not p.progress()
+        p.db.close()
+        p = await open_profile(folder, "owner")
+        queued = await consent.decide(p, key, await consent.decide(p, key))
+        assert [row["to"] for row in queued] == routed
+        assert not consent.pending(p) and len(p.progress()) == 1
+    finally:
+        p.db.close()
+
+
+@settings(database=None, derandomize=True, max_examples=100, deadline=None)
+@given(st.lists(st.sampled_from([None, "red", "blue"]), min_size=1, max_size=9), st.integers(1, 4))
+def plan_limits(requested, cap):
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        patch.object(vault, "backend", return_value=MemoryVault()),
+        patch.object(account, "identity", identity),
+    ):
+        asyncio.run(check_plan_limits(Path(tmp), requested, cap))
 
 
 async def exercise(folder, steps):
@@ -230,6 +275,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.environ.update(HOME=tmp, USERPROFILE=tmp, HYPOTHESIS_STORAGE_DIRECTORY=tmp)
     with chdir(tmp):
         plans()
+        plan_limits()
         replay()
         replacement()
-print("Passed offline ordering, cycle, retry, restart, reassignment, revocation and cancellation checks.")
+print("Passed offline ordering, limits, cycle, retry, restart, reassignment, revocation and cancellation checks.")

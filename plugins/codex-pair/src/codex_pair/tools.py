@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, ValidationError, create_model
 
 from . import changes, jobs, review
-from .jobs import File, Job as Job, Jobs, Name, Source, Text
+from .jobs import File, Job as Job, Jobs, Name, Proposal, Source, TaskLimit, Text
 from .privacy import safe_error as mcp_error  # noqa: F401 - shared public error boundary
 from .store import check, secret_check
 
@@ -78,6 +78,13 @@ class Actions:
         """Assign parts atomically. Use after for earlier 1-based parts and review_of for independent review. Replies are not forwarded."""
         return self.p.distribute(jobs)
 
+    async def plan(self, draft: Proposal, max_tasks: TaskLimit, max_per_agent: TaskLimit | None = None,
+                   request_review: Annotated[bool, Field(strict=True)] = False):
+        """Check a named draft in any order. Each part needs id, text and criteria. Use after or review_of with IDs. Limits count tasks, not provider quota. Preview only by default. request_review=true asks a human to approve all deliveries. Never sends directly."""
+        from . import consent
+
+        return await consent.model_plan(self.p, draft, max_tasks, max_per_agent, request_review)
+
     async def progress(self, batch: Source | None = None):
         """List recent task groups or check tasks and answer IDs by batch."""
         return self.p.progress(batch)
@@ -129,6 +136,7 @@ OPERATIONS = (
     "send",
     "delegate",
     "distribute",
+    "plan",
     "progress",
     "collect",
     "review",
@@ -166,6 +174,8 @@ def arguments(op, args):
     if op == "distribute":
         for index, job in enumerate(clean["jobs"], 1):
             jobs.references(job, index)
+    if op == "plan":
+        jobs.proposed(clean["draft"], clean["max_tasks"], clean.get("max_per_agent"))
     if op == "delegate":
         check(not (clean.get("file") and clean.get("source")),
               "Повторное делегирование только текстом")

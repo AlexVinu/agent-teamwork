@@ -82,6 +82,92 @@ class Transactions(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(other.db.close)
             self.p.edit(other.code, member(name))
 
+    async def test_model_preview_reserves_later_assignments_and_leaves_no_database_rows(self):
+        p = self.p
+        preferred = p.team[p.choose(None)]["name"]
+        draft = [dict(id="open", text="First", criteria="Ready"),
+                 dict(id="fixed", text="Second", to=preferred, criteria="Done")]
+        before = list(p.db.iterdump())
+        with patch.object(p, "prepare_delivery", side_effect=AssertionError("unexpected delivery")):
+            result = await tools.action(p, "plan", dict(draft=draft, max_tasks=2, max_per_agent=1))
+        self.assertNotEqual(result["parts"][0]["to"], preferred)
+        self.assertEqual(result["parts"][1]["to"], preferred)
+        self.assertEqual(result["provider_quota"], "unknown")
+        self.assertEqual(list(p.db.iterdump()), before)
+        self.assertNotIn("to", draft[0])
+
+    async def test_model_automatic_author_cannot_take_a_named_reviewers_place(self):
+        p = self.p
+        reviewer = p.team[p.choose(None)]["name"]
+        draft = [dict(id="verify", text="Review", to=reviewer, review_of="work", criteria="Report"),
+                 dict(id="work", text="Implement", criteria="Checked")]
+        result = await tools.action(p, "plan", dict(draft=draft, max_tasks=2))
+        self.assertNotEqual(result["parts"][0]["to"], reviewer)
+        self.assertEqual(result["parts"][1]["to"], reviewer)
+        self.assertEqual(result["parts"][1]["after"], ["work"])
+        self.assertFalse(p.progress())
+
+    async def test_model_rejects_bad_limits_cycles_missing_criteria_and_self_review_atomically(self):
+        p = self.p
+        first = dict(id="impl", text="Write", criteria="Works", to="beta")
+        second = dict(id="test", text="Verify", criteria="Passes", to="gamma", review_of="impl")
+        for change in (
+            dict(max_tasks=1), dict(max_tasks=0), dict(max_tasks=51), dict(max_tasks="2"),
+            dict(max_per_agent=0), dict(max_per_agent=True), dict(max_per_agent=1, draft=[
+                first, dict(id="other", text="More", criteria="Done", to="beta")]),
+            dict(draft=[first, dict(second, to="beta")]), dict(draft=[dict(first, after=["test"]), second]),
+            dict(draft=[first, dict(second, criteria=" ")]), dict(draft=[dict(id="x", text="Write")]),
+            dict(draft=[dict(first, id="sk-" + "z" * 25)]), dict(draft=[dict(first, criteria="sk-" + "a" * 30)]),
+            dict(confirmed=True), dict(request_review=1)):
+            with self.subTest(keys=tuple(change)), self.assertRaises(ValueError):
+                await tools.action(p, "plan", dict(draft=[first, second], max_tasks=2, request_review=True) | change)
+        self.assertFalse(consent.pending(p))
+        self.assertFalse(p.progress())
+
+    async def test_model_review_freezes_routing_across_load_changes_and_prevents_replay(self):
+        p = self.p
+        draft = [dict(id="build", text="Try", criteria="Report")]
+        args = dict(draft=draft, max_tasks=1, request_review=True)
+        held = await tools.action(p, "plan", args)
+        self.assertEqual(await tools.action(p, "plan", args), held)
+        key = held["request"]
+        view = await consent.decide(p, key)
+        name = view["deliveries"][0]["recipient"]
+        p.send("task", "Other work", to=name)
+        self.assertNotEqual(p.team[p.choose(None)]["name"], name)
+        self.assertEqual(await consent.decide(p, key), view)
+        with self.assertRaises(ValueError):
+            await consent.decide(p, key, dict(view, draft=dict(view["draft"], max_tasks=5)))
+        self.assertFalse(p.progress())
+        approved, = await consent.decide(p, key, view)
+        self.assertEqual(approved["to"], name)
+        with self.assertRaises(ValueError):
+            await consent.decide(p, key, view)
+        self.assertEqual(len(p.progress()), 1)
+
+    async def test_late_file_or_access_change_requires_a_fresh_plan(self):
+        p = self.p
+        file = p.root / "note.txt"
+        file.write_text("first")
+        p.configure(["task", "answer"], [], [], shares=[(file.name, "beta")])
+        draft = [dict(id="pre", text="Prepare", criteria="Ready"),
+                 dict(id="use", text="Study", criteria="Report", file=file.name)]
+        args = dict(draft=draft, max_tasks=2, request_review=True)
+        key = (await tools.action(p, "plan", args))["request"]
+        view = await consent.decide(p, key)
+        self.assertEqual(view["deliveries"][1]["recipient"], "beta")
+        file.write_text("second")
+        with self.assertRaises(ValueError):
+            await consent.decide(p, key, view)
+        file.write_text("first")
+        p.configure(["task", "answer"], [], [])
+        with self.assertRaises(ValueError):
+            await consent.decide(p, key, view)
+        with self.assertRaises(ValueError):
+            await tools.action(p, "plan", args)
+        self.assertFalse(p.progress())
+        self.assertFalse(p.policy_state()["outbox"])
+
     async def test_invalid_last_job_cannot_read_the_first_attachment_or_create_requests(self):
         first = {"text": "write", "to": "beta", "file": "note.txt"}
         p = self.p

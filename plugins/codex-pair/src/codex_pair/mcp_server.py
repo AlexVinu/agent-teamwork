@@ -70,9 +70,12 @@ def create_server(root, provider="codex", expected=None):
                     project = Project(root, agent=agent)
                     await project.verify()
                     maintenance.ready()
-                    if op in consent.WRITES:
+                    if op in consent.WRITES or op == "plan":
                         with project.transaction():
-                            result = await consent.submit(project, op, kwargs)
+                            if op == "plan":
+                                result = await action(project, op, kwargs)
+                            else:
+                                result = await consent.submit(project, op, kwargs)
                             return mcp_output(project, op, result)
                     if op == "status":
                         consent.expire(project)

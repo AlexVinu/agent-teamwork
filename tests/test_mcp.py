@@ -26,6 +26,7 @@ PUBLIC = {
     "pair_send",
     "pair_delegate",
     "pair_distribute",
+    "pair_plan",
     "pair_progress",
     "pair_collect",
     "pair_review",
@@ -65,6 +66,10 @@ class MCP(unittest.IsolatedAsyncioTestCase):
             item = tools["pair_distribute"]["properties"]["jobs"]["items"]
             self.assertFalse(item["additionalProperties"])
             self.assertTrue(item["properties"]["after"]["uniqueItems"])
+            proposed = tools["pair_plan"]["properties"]
+            self.assertEqual(set(proposed["draft"]["items"]["required"]), {"text", "id", "criteria"})
+            self.assertEqual(proposed["max_tasks"]["maximum"], 50)
+            self.assertFalse(proposed["request_review"]["default"])
             for name, args in (
                 ("pair_status", {}),
                 ("pair_status", {"project": marker}),
@@ -103,6 +108,14 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     ("pair_distribute", {"jobs": [{"text": "x"}, {"text": "y", "after": [1, 1]}]}),
                     ("pair_distribute", {"jobs": [{"text": "x"}, {"text": "y", "review_of": True}]}),
                     ("pair_distribute", {"jobs": [{"text": "x"}, {"text": "y", "after": ["1"]}]}),
+                    ("pair_plan", dict(draft=[dict(id="a", text="x")], max_tasks=1)),
+                    ("pair_plan", dict(draft=[dict(id="a", text="x", criteria="y")], max_tasks=True)),
+                    ("pair_plan", dict(draft=[dict(id="a", text="x", criteria="y")], max_tasks=1,
+                                       request_review="true")),
+                    ("pair_plan", dict(draft=[dict(id="a", text="x", criteria="y", after=["a"])], max_tasks=1)),
+                    ("pair_plan", dict(draft=[dict(id="a", text="x", criteria="y")], max_tasks=1, approved=True)),
+                    ("pair_plan", dict(draft=[dict(id="a", text="x", criteria="y"),
+                                              dict(id="b", text="x", criteria="z")], max_tasks=1)),
                 ):
                     reply = await client.call_tool(name, args, raise_on_error=False)
                     self.assertTrue(reply.is_error, (name, args))
@@ -145,6 +158,58 @@ class MCP(unittest.IsolatedAsyncioTestCase):
             blocked = await client.call_tool("pair_status", {}, raise_on_error=False)
             self.assertTrue(blocked.is_error)
             self.assertNotIn(project.code, str(blocked.content))
+
+    async def test_named_plan_keeps_files_local_until_a_human_approves_the_exact_group(self):
+        self.enterContext(patch.object(agents, "login", AsyncMock(return_value="test")))
+        agent = await Agent.connect("codex", self.root / "private")
+        self.enterContext(patch.object(Agent, "connect", AsyncMock(return_value=agent)))
+        p = Project(self.root, agent=agent)
+        await p.create("owner")
+        self.addCleanup(p.db.close)
+        for name in ("artist", "tester"):
+            p.edit(iroh.SecretKey.generate().public().to_bytes().hex(),
+                   dict(name=name, role="worker", areas=[], manager=p.code))
+        (self.root / "art.txt").write_text("private palette")
+        p.configure(["task", "answer"], [], [], shares=[("art.txt", "artist")])
+        draft = [dict(id="qa", text="Check", criteria="Report findings", review_of="art"),
+                 dict(id="art", text="Palette", criteria="Three swatches", file="art.txt")]
+        args = dict(draft=draft, max_tasks=2, max_per_agent=1)
+
+        async def call(client, name, data):
+            result = await client.call_tool(name, data)
+            raw = result.content[0].text
+            for value in ("private palette", "Three swatches", str(self.root), p.code, p.resolve("artist")):
+                self.assertNotIn(value, raw)
+            return json.loads(raw)
+
+        async with Client(create_server(self.root)) as client:
+            preview = await call(client, "pair_plan", args)
+            self.assertEqual(preview["status"], "preview")
+            self.assertEqual(preview["parts"], [
+                dict(id="art", to="artist", attachment=True, after=[]),
+                dict(id="qa", to="tester", attachment=False, after=["art"], review_of="art")])
+            self.assertFalse(consent.pending(p))
+            self.assertFalse(p.progress())
+            held = await call(client, "pair_plan", dict(args, request_review=True))
+            self.assertEqual(held["status"], "needs_confirmation")
+            self.assertFalse(p.progress())
+        key = held["request"]
+        view = await consent.decide(p, key)
+        self.assertIn("private palette", str(view))
+        self.assertIn("Three swatches", str(view))
+        self.assertEqual(view["draft"]["order"], ["art", "qa"])
+        self.assertEqual(view["draft"]["max_per_agent"], 1)
+        self.assertIn("Заданий в плане · 2/2", consent.summary(view))
+        self.assertIn("Лимит на исполнителя · 1", consent.summary(view))
+        first, second = await consent.decide(p, key, view)
+        self.assertEqual((first["to"], second["to"], second["review_of"]), ("artist", "tester", 1))
+        self.assertEqual(second["status"], "waiting")
+        async with Client(create_server(self.root)) as client:
+            reply = await client.call_tool("pair_status", {})
+            approved = json.loads(reply.content[0].text)["requests"]["recent"][0]
+            self.assertEqual(approved["id"], key)
+            self.assertEqual(approved["items"][0], first["batch"])
+            self.assertEqual(approved["batch"], first["batch"])
 
     async def test_cross_peer_delivery_requires_a_person_after_restarting_mcp(self):
         self.enterContext(patch.object(agents, "login", AsyncMock(return_value="test")))
