@@ -124,6 +124,11 @@ async def git_task(p, op, args):
             question = "Использовать поиск и ретрансляторы iroh через интернет? " + question
         await approve(p, question, patch_view(plan) if "diff" in plan else plan)
         result = await git_review.transfer(p, op, args, confirmed=plan)
+    elif op == "git-pr-status":
+        from . import git_pull
+        plan = git_pull.request(p, args["id"], status=True)
+        await approve(p, "Запросить состояние этого PR и его проверок на GitHub?", plan)
+        result = git_pull.status(p, plan)
     elif op == "git-accept-pr":
         from . import git_pull
         plan = git_pull.request(p, args["id"])

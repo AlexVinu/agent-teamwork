@@ -77,7 +77,8 @@ def cards(p, *, panel=False):
         if panel:
             card.update(files=task["files"], directory=task.get("directory"), live=live,
                         suite=task.get("tests", {}).get("suite", []), branch=task["branch"],
-                        source=task["source"], requested=bool(task.get("peer_review")))
+                        source=task["source"], requested=bool(task.get("peer_review")),
+                        pull=task.get("publication", {}).get("url"))
         if task["state"] in ACTIVE:
             current.append(card)
         elif len(history) < 100:

@@ -1,6 +1,6 @@
 """The native panel calls the same owner checks and Git operations as the CLI."""
 
-from . import git_checks, git_exchange, git_merge, git_tasks as tasks
+from . import git_checks, git_exchange, git_hub, git_merge, git_pull, git_tasks as tasks
 from .files import check
 
 FIELDS = {
@@ -11,6 +11,10 @@ FIELDS = {
     "merge": {"id"},
     "revert": {"id"},
     "cancel": {"id"},
+    "pr-publish": {"id"},
+    "pr-status": {"id"},
+    "pr-inspect": {"id"},
+    "pr-accept": {"id"},
 }
 INVALID = "Проверьте параметры действия Git"
 
@@ -34,7 +38,7 @@ def merge(p, key, confirmed):
 
 
 def perform(p, action, args, *, confirmed=None):
-    """A closed list of local operations. Never execute arbitrary commands supplied by the UI."""
+    """Network actions require a separately confirmed, locally reconstructed plan."""
     tasks.owner(p)
     check(isinstance(action, str) and action in FIELDS and isinstance(args, dict)
           and args.keys() == FIELDS[action], INVALID)
@@ -44,7 +48,25 @@ def perform(p, action, args, *, confirmed=None):
               and confirmed.keys() == {"action", "plan"} and confirmed["action"] == action
               and isinstance(confirmed["plan"], dict) and confirmed["plan"], INVALID)
         plan = confirmed["plan"]
-    if action == "start":
+    if action == "pr-publish":
+        result = git_hub.publication(p, args["id"], confirmed=plan)
+        if plan is not None:
+            return {"id": args["id"], "pull": result, "commit": plan["commit"]}
+    elif action in ("pr-status", "pr-inspect"):
+        result = git_pull.request(p, args["id"], status=action == "pr-status")
+        if plan is not None:
+            check(plan == result, git_pull.STALE)
+            if action == "pr-status":
+                return git_pull.status(p, plan)
+            view = git_pull.inspect(p, plan)
+            return {"id": args["id"], "confirmation": {
+                "action": "pr-accept", "plan": {"query": plan, "view": view},
+            }}
+    elif action == "pr-accept":
+        check(plan and plan.keys() == {"query", "view"} and isinstance(plan["view"], dict)
+              and plan["query"] == git_pull.request(p, args["id"]), git_pull.STALE)
+        result = git_pull.inspect(p, plan["query"], confirmed=plan["view"])
+    elif action == "start":
         check(args["destination"] is None or isinstance(args["destination"], str), INVALID)
         result = tasks.start(p, **args, confirmed=plan)
     elif action in ("finish", "review"):

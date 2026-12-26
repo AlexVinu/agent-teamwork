@@ -91,9 +91,14 @@ def heads(root, plan):
     return refs.get(head)
 
 
-def pull(root, plan, *, details=False):
+def pull(root, plan, *, details=False, status=False):
+    fields = FIELDS
+    if details:
+        fields += ",mergeCommit"
+    if status:
+        fields += ",reviewDecision,mergeStateStatus,statusCheckRollup"
     value = gh(root, "list", "--repo", "github.com/" + plan["repository"], "--head", plan["branch"],
-               "--state", "all", "--limit", "2", "--json", FIELDS + (",mergeCommit" if details else ""))
+               "--state", "all", "--limit", "2", "--json", fields)
     try:
         rows = json.loads(value)
     except ValueError:
@@ -109,7 +114,7 @@ def pull(root, plan, *, details=False):
           "Существующий PR относится к другой правке")
     url = f'https://github.com/{plan["repository"]}/pull/{row["number"]}'
     check(isinstance(row.get("url"), str) and row["url"].casefold() == url.casefold(), "Чужой адрес PR")
-    return dict(row, url=url) if details else url
+    return dict(row, url=url) if details or status else url
 
 
 def push(root, plan):

@@ -737,7 +737,7 @@ def reference(window, state, request):
             anchor="w", pady=2
         )
     ttk.Label(
-        panel, text=tr("Публикация требует отдельного подтверждения в терминале.")
+        panel, text=tr("Сеть и публикация требуют отдельного подтверждения.")
     ).pack(anchor="w", pady=8)
     ttk.Label(panel, text=tr("Репозиторий GitHub для PR · владелец/репозиторий")).pack(
         anchor="w"

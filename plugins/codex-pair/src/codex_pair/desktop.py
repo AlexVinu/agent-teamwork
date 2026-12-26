@@ -387,7 +387,14 @@ def launch():
                 if tables["edits"].exists(done["id"]):
                     tables["edits"].selection_set(done["id"])
                     tables["edits"].see(done["id"])
-                git_dialogs.outcome(window, fields["action"], done)
+                if fields["action"] == "pr-inspect":
+                    next_step = done["confirmation"]
+                    git_dialogs.preview(window, next_step, lambda: request(
+                        "apply_git", action=next_step["action"], args={"id": done["id"]},
+                        revision=state["revision"], confirmed=next_step,
+                    ))
+                else:
+                    git_dialogs.outcome(window, fields["action"], done)
                 return
             if op == "assemble":
                 bundle = state["result"]

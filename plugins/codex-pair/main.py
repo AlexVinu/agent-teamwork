@@ -118,6 +118,8 @@ def parse():
     checkout.add_argument("destination", type=Path)
     sub.add_parser("rollback").add_argument("id")
     sub.add_parser("git-fetch", help="Сверить целевую ветку GitHub без изменения проекта")
+    status_pr = sub.add_parser("git-pr-status", help="Проверить состояние PR, ревью и результаты CI")
+    status_pr.add_argument("id")
     accepted_pr = sub.add_parser("git-accept-pr", help="Проверить уже слитый PR и результат в GitHub")
     accepted_pr.add_argument("id")
     accepted_pr.add_argument("--apply", action="store_true", help="Подтвердить локальное принятие")

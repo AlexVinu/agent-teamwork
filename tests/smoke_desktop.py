@@ -128,6 +128,19 @@ def exercise_git(window, invoke):
     op, fields = captured.pop()
     assert op == "preview_git" and fields["action"] == "test"
     assert fields["args"]["tests"] == ["test_main.py"]
+    state["git"].update(mode="pr", repo="demo/repo")
+    for label, action, publication in [
+        ("Черновик PR…", "pr-publish", None),
+        ("Статус PR…", "pr-status", "published"),
+        ("Сверить слияние PR…", "pr-inspect", "published"),
+    ]:
+        desktop.git_dialogs.manage(window, state, request, dict(task, publication=publication))
+        dialog = window.grab_current()
+        dialog.update_idletasks()
+        assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
+        invoke(dialog, label)
+        op, fields = captured.pop()
+        assert op == "preview_git" and fields["action"] == action and fields["args"] == {"id": task["id"]}
     conflict = dict(action="merge", plan={"clean": False, "conflicts": {"main.py": "demo"}})
     desktop.git_dialogs.preview(window, conflict, lambda: captured.append(False))
     dialog = window.grab_current()

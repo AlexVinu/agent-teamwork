@@ -11,7 +11,7 @@ STALE = "Изменились задача Git, целевая ветка или
 WINDOW = 16
 
 
-def request(p, key):
+def request(p, key, *, status=False):
     """Owner-visible GitHub queries. No network I/O or checkout."""
     with p.transaction():
         tasks.owner(p)
@@ -25,9 +25,48 @@ def request(p, key):
         tasks.approved_result(p, task)
         check(info["repository"] == plan["repository"] and info["target"] == plan["target"]
               and info["commit"] == task["result"] and task["source"] == plan["target"], STALE)
-        check(merge.clean_target(p, task["source"]) == plan["base"], STALE)
+        if not status:
+            check(merge.clean_target(p, task["source"]) == plan["base"], STALE)
         return dict(plan, id=key, branch=task["branch"], commit=task["result"],
-                    parent=task["base"], attempt=info["attempt"], pull=info.get("url"))
+                    parent=task["base"], attempt=info["attempt"], pull=info.get("url"),
+                    operation="pr-status" if status else "accept-pr")
+
+
+def check_counts(rows):
+    """Only totals leave this function. Ignore links, names, descriptions and job output."""
+    counts = dict(passed=0, failed=0, pending=0, skipped=0, unknown=0)
+    if rows is None:
+        return None
+    check(isinstance(rows, list) and all(isinstance(item, dict) for item in rows), STALE)
+    for row in rows:
+        state = row.get("state") or row.get("conclusion") or row.get("status")
+        if state == "SUCCESS":
+            counts["passed"] += 1
+        elif state in ("ACTION_REQUIRED", "CANCELLED", "ERROR", "FAILURE", "STARTUP_FAILURE", "STALE", "TIMED_OUT"):
+            counts["failed"] += 1
+        elif state in ("EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"):
+            counts["pending"] += 1
+        elif state in ("NEUTRAL", "SKIPPED"):
+            counts["skipped"] += 1
+        else:
+            counts["unknown"] += 1
+    return counts
+
+
+def status(p, plan):
+    """An explicit read of one known proposal, with neither fetch nor local updates."""
+    check(plan == request(p, plan["id"], status=True), STALE)
+    with tempfile.TemporaryDirectory() as work:
+        row = hub.pull(Path(work), plan, status=True)
+    check(plan == request(p, plan["id"], status=True), STALE)
+    check(row and plan["pull"] in (None, row["url"]), "Не найден ожидаемый PR")
+    review, state = row.get("reviewDecision"), row.get("mergeStateStatus")
+    result = {key: plan[key] for key in ("id", "repository", "branch", "target", "commit")}
+    return dict(result, pull=row["url"], state=row["state"], draft=row["isDraft"],
+                review=review if review in ("APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED") else None,
+                merge_status=state if state in ("BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT",
+                                                "HAS_HOOKS", "UNSTABLE") else "UNKNOWN",
+                checks=check_counts(row.get("statusCheckRollup")))
 
 
 def remote(p, plan):

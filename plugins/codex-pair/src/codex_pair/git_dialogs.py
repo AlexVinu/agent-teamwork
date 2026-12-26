@@ -19,6 +19,10 @@ TITLES = {
     "merge": "Принять изменения в целевую ветку",
     "revert": "Подготовить отмену в новой ветке",
     "cancel": "Снять резерв задачи",
+    "pr-publish": "Опубликовать ветку и создать черновик PR",
+    "pr-status": "Проверить ревью и CI на GitHub",
+    "pr-inspect": "Сверить слитый PR с локальной задачей",
+    "pr-accept": "Принять проверенный коммит GitHub",
 }
 
 
@@ -190,8 +194,6 @@ def guidance(task, cfg):
             if task["scope"] in ("history", "worktree"):
                 result = [line + " --full-history" for line in result]
             result.append(tr("На обеих сторонах явно выберите сеть и подтвердите передачу."))
-    if phase == "review" and cfg["mode"] == "pr":
-        result.extend(["publish " + key, "git-accept-pr " + key + " --apply"])
     return [tr("Отдельно в терминале"), *result] if result else []
 
 
@@ -212,6 +214,8 @@ def manage(window, state, request, task, *, compare=False):
     lines = [state["project"], key, task["source"] + " · " + task["base"], task["branch"]]
     if task["directory"]:
         lines.append(task["directory"])
+    if task.get("pull"):
+        lines.append(task["pull"])
     lines += ["", *task["files"], ""]
     lines += [field + " · " + task[field] for field in ("result", "accepted", "review", "tests",
               "publication", "shared") if task.get(field)]
@@ -255,10 +259,29 @@ def manage(window, state, request, task, *, compare=False):
     if phase in ("working", "opening", "pending", "review"):
         add("cancel", tr("Снять резерв…"))
     ttk.Button(buttons, text=tr("Закрыть"), command=dialog.destroy).pack(side="right")
+    if phase == "review" and state["git"]["mode"] == "pr" and task["live"]:
+        buttons = ttk.Frame(panel)
+        buttons.pack(fill="x", pady=(8, 0))
+        ttk.Label(buttons, text="GitHub").pack(side="left", padx=3)
+        if task.get("publication") != "published":
+            add("pr-publish", tr("Черновик PR…"))
+        if task.get("publication") in ("published", "pr_error"):
+            add("pr-status", tr("Статус PR…"))
+            add("pr-inspect", tr("Сверить слияние PR…"))
 
 
 def summary(action, plan):
     notes = []
+    if action == "pr-publish":
+        notes.append(tr("GitHub получит ветку, коммит и текст PR. Они будут доступны читателям репозитория."))
+    if action == "pr-status":
+        notes.append(tr("Запросить только состояние PR и проверок. Файлы останутся без изменений."))
+    if action == "pr-inspect":
+        notes.append(tr("Проверить PR и историю GitHub. Локальное слияние потребует второго подтверждения."))
+    if action == "pr-accept":
+        notes.append(tr("Повторно сверить GitHub и обновить локальную ветку до показанного коммита."))
+        notes.append(consent.display(plan["query"]))
+        plan = plan["view"]
     if "github" in plan:
         notes.append(tr("Сначала ветка будет сверена с GitHub через git fetch."))
     if action == "start":
@@ -300,10 +323,32 @@ def preview(window, result, accept):
     controls.confirm(window, tr(TITLES[action]), summary(action, plan), None if readonly else accept)
 
 
+def pr_status(result):
+    states = {"OPEN": "PR открыт", "CLOSED": "PR закрыт", "MERGED": "PR слит"}
+    reviews = {"APPROVED": "Изменения одобрены", "CHANGES_REQUESTED": "Запрошены изменения",
+               "REVIEW_REQUIRED": "Нужно ревью"}
+    state = "Черновик PR" if result["draft"] and result["state"] == "OPEN" else states[result["state"]]
+    lines = [tr(state), result["pull"], result["branch"] + " → " + result["target"], result["commit"], "",
+             tr(reviews.get(result["review"], "Нет решения ревью")), "GitHub · " + result["merge_status"]]
+    counts = result["checks"]
+    if counts and sum(counts.values()):
+        lines += ["", tr("Проверки, о которых сообщил GitHub")]
+        for key, label in (("passed", "Успешные"), ("failed", "Неуспешные"), ("pending", "Незавершённые"),
+                           ("skipped", "Пропущенные"), ("unknown", "Без статуса")):
+            if counts[key]:
+                lines.append(tr(label) + " · " + str(counts[key]))
+    else:
+        lines.append(tr("Нет данных о проверках"))
+    return consent.escaped("\n".join(lines))
+
+
 def outcome(window, action, result):
     from tkinter import messagebox
 
     if action == "test" and result["status"] != "passed":
         messagebox.showwarning(tr("Тесты не пройдены"), consent.display(result), parent=window)
+        return
+    if action == "pr-status":
+        controls.confirm(window, tr("Статус PR"), pr_status(result), None)
         return
     controls.confirm(window, tr("Действие Git завершено"), consent.display(result), None)
