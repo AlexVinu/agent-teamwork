@@ -141,6 +141,17 @@ def exercise_git(window, invoke):
         invoke(dialog, label)
         op, fields = captured.pop()
         assert op == "preview_git" and fields["action"] == action and fields["args"] == {"id": task["id"]}
+    state["git"]["mode"] = "branch"
+    for label, action, publication in [
+        ("Отправить ветку…", "branch-publish", None),
+        ("Сверить ветку…", "branch-inspect", "published"),
+    ]:
+        desktop.git_dialogs.manage(window, state, request, dict(task, publication=publication))
+        dialog = window.grab_current()
+        assert all("PR" not in w.cget("text") for w in widgets(dialog) if w.winfo_class() == "TButton")
+        invoke(dialog, label)
+        op, fields = captured.pop()
+        assert op == "preview_git" and fields["action"] == action
     conflict = dict(action="merge", plan={"clean": False, "conflicts": {"main.py": "demo"}})
     desktop.git_dialogs.preview(window, conflict, lambda: captured.append(False))
     dialog = window.grab_current()

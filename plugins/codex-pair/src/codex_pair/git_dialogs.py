@@ -23,6 +23,9 @@ TITLES = {
     "pr-status": "Проверить ревью и CI на GitHub",
     "pr-inspect": "Сверить слитый PR с локальной задачей",
     "pr-accept": "Принять проверенный коммит GitHub",
+    "branch-publish": "Отправить ветку на GitHub",
+    "branch-inspect": "Сверить целевую ветку GitHub",
+    "branch-accept": "Принять проверенный коммит GitHub",
 }
 
 
@@ -32,7 +35,7 @@ def availability(state):
         return tr("Git не найден. Доступны сообщения и обычные задания.")
     parts = ["Git"]
     if not runtime.get("gh"):
-        parts.append(tr("для PR установите gh"))
+        parts.append(tr("для автоматического создания PR нужен gh"))
     if not runtime.get("test_isolation"):
         parts.append(tr("запуск тестов недоступен"))
     return " · ".join(parts)
@@ -216,6 +219,8 @@ def manage(window, state, request, task, *, compare=False):
         lines.append(task["directory"])
     if task.get("pull"):
         lines.append(task["pull"])
+    if task.get("compare"):
+        lines.append(task["compare"])
     lines += ["", *task["files"], ""]
     lines += [field + " · " + task[field] for field in ("result", "accepted", "review", "tests",
               "publication", "shared") if task.get(field)]
@@ -259,26 +264,37 @@ def manage(window, state, request, task, *, compare=False):
     if phase in ("working", "opening", "pending", "review"):
         add("cancel", tr("Снять резерв…"))
     ttk.Button(buttons, text=tr("Закрыть"), command=dialog.destroy).pack(side="right")
-    if phase == "review" and state["git"]["mode"] == "pr" and task["live"]:
+    mode = state["git"]["mode"]
+    if phase == "review" and mode in ("pr", "branch") and task["live"]:
         buttons = ttk.Frame(panel)
         buttons.pack(fill="x", pady=(8, 0))
         ttk.Label(buttons, text="GitHub").pack(side="left", padx=3)
-        if task.get("publication") != "published":
-            add("pr-publish", tr("Черновик PR…"))
-        if task.get("publication") in ("published", "pr_error"):
-            add("pr-status", tr("Статус PR…"))
-            add("pr-inspect", tr("Сверить слияние PR…"))
+        if mode == "branch":
+            if task.get("publication") == "published":
+                add("branch-inspect", tr("Сверить ветку…"))
+            else:
+                add("branch-publish", tr("Отправить ветку…"))
+        else:
+            if task.get("publication") != "published":
+                add("pr-publish", tr("Черновик PR…"))
+            if task.get("publication") in ("published", "pr_error"):
+                add("pr-status", tr("Статус PR…"))
+                add("pr-inspect", tr("Сверить слияние PR…"))
 
 
 def summary(action, plan):
     notes = []
+    if action == "branch-publish":
+        notes.append(tr("GitHub получит ветку и коммит. Ссылка позволит создать PR в браузере вручную."))
+    if action in ("branch-inspect", "branch-accept"):
+        notes.append(tr("Git проверит вершину целевой ветки, родителей и файлы. Статус PR и ревью неизвестен."))
     if action == "pr-publish":
         notes.append(tr("GitHub получит ветку, коммит и текст PR. Они будут доступны читателям репозитория."))
     if action == "pr-status":
         notes.append(tr("Запросить только состояние PR и проверок. Файлы останутся без изменений."))
     if action == "pr-inspect":
         notes.append(tr("Проверить PR и историю GitHub. Локальное слияние потребует второго подтверждения."))
-    if action == "pr-accept":
+    if action in ("pr-accept", "branch-accept"):
         notes.append(tr("Повторно сверить GitHub и обновить локальную ветку до показанного коммита."))
         notes.append(consent.display(plan["query"]))
         plan = plan["view"]
@@ -350,5 +366,9 @@ def outcome(window, action, result):
         return
     if action == "pr-status":
         controls.confirm(window, tr("Статус PR"), pr_status(result), None)
+        return
+    if action == "branch-publish":
+        text = tr("Для создания PR откройте ссылку в браузере.") + "\n\n" + result["compare"]
+        controls.confirm(window, tr("Ветка отправлена"), consent.escaped(text + "\n\n" + result["commit"]), None)
         return
     controls.confirm(window, tr("Действие Git завершено"), consent.display(result), None)

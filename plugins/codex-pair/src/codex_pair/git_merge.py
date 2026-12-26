@@ -120,7 +120,7 @@ def verify_receipt(root, task):
     tip, target = accepted["commit"], accepted["target"]
     parents = data.git(root, "rev-list", "--parents", "-1", tip).decode().split()
     expected = [target, task["result"]]
-    if accepted.get("pull") and accepted.get("parents") == [target]:
+    if (accepted.get("pull") or accepted.get("branch_verified")) and accepted.get("parents") == [target]:
         expected = [target]
     check(parents == [tip, *expected] and accepted["result"] == task["result"]
           and data.oid(data.git(root, "rev-parse", tip + "^{tree}")) == accepted["tree"],

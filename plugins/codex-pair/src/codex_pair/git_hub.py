@@ -21,15 +21,22 @@ def reference(p):
     tasks.owner(p)
     p.ensure_active()
     cfg = p.get("git", {})
-    check(cfg.get("mode") == "pr", "Сначала настройте режим PR")
+    check(cfg.get("mode") in changes.GITHUB_MODES, "Сначала настройте режим GitHub")
     data.check_repository(p.root)
-    repo = changes.remote(p)
+    extra = {}
+    if cfg["mode"] == "branch":
+        repo = changes.remote(p, branch=True)
+        check(data.native_helper(p.root) == cfg.get("helper"), STALE)
+        extra["helper"] = cfg["helper"]
+    else:
+        repo = changes.remote(p)
     check(len(cfg["base"]) == 40, "Для GitHub нужен репозиторий SHA-1")
     check(repo == cfg["repo"] and changes.current(p) == {k: cfg[k] for k in ("base", "branch")}, STALE)
     return {
         "repository": repo, "url": "https://github.com/" + repo + ".git",
         "target": cfg["branch"], "base": cfg["base"], "project": str(p.root),
         "profile": p.code, "revision": p.doc["revision"], "epoch": p.grant_epoch(),
+        **extra,
     }
 
 
@@ -58,7 +65,7 @@ def fetch(root, plan, *, depth=1):
     data.git(root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
              "--no-auto-maintenance", "--depth=" + str(depth), "--filter=tree:0",
              "--", plan["url"], ref + ":" + target,
-             github=True)
+             github=plan.get("helper", True))
     return data.oid(data.git(root, "rev-parse", "--verify", target + "^{commit}"))
 
 
@@ -79,7 +86,8 @@ def heads(root, plan):
     target = "refs/heads/" + plan["target"]
     head = "refs/heads/" + plan["branch"]
     check(target != head, "Ветка задачи совпадает с целевой")
-    raw = data.git(root, "ls-remote", "--refs", "--heads", "--", plan["url"], target, head, github=True)
+    raw = data.git(root, "ls-remote", "--refs", "--heads", "--", plan["url"], target, head,
+                   github=plan.get("helper", True))
     refs = {}
     for line in raw.splitlines():
         sha, name = line.split(b"\t")
@@ -92,6 +100,7 @@ def heads(root, plan):
 
 
 def pull(root, plan, *, details=False, status=False):
+    check("helper" not in plan, "Проверка PR требует режима GitHub CLI")
     fields = FIELDS
     if details:
         fields += ",mergeCommit"
@@ -122,7 +131,7 @@ def push(root, plan):
     # An empty expected value is create-only. A ref that appeared after inspection is protected.
     data.git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "--porcelain",
              "--force-with-lease=" + ref + ":", "--", plan["url"],
-             plan["commit"] + ":" + ref, github=True)
+             plan["commit"] + ":" + ref, github=plan.get("helper", True))
 
 
 def draft(root, plan):
@@ -146,7 +155,7 @@ def publish(p, plan, guard):
         git_merge.isolated(p.root, root)
         guard()
         current = heads(root, plan)
-        found = pull(root, plan)
+        found = None if "helper" in plan else pull(root, plan)
         if found:
             return found
         if not current:
@@ -154,6 +163,8 @@ def publish(p, plan, guard):
             push(root, plan)
         guard()
         check(heads(root, plan) == plan["commit"], "Не подтверждена публикация ветки")
+        if "helper" in plan:
+            return plan["compare"]
         found = pull(root, plan)
         if found:
             return found
@@ -201,6 +212,12 @@ def proposal(p, key, *, single):
     data.validate_patch(diff, p.key)
     metadata = data.git(p.root, "cat-file", "commit", commit).decode()
     secret_check(metadata, key=p.key)
+    if "helper" in plan:
+        check(not single, "В режиме веток нужна проверенная задача Git")
+        check(branch in ("teamwork/" + key, "teamwork/revert-" + key), STALE)
+        plan["compare"] = f'https://github.com/{plan["repository"]}/compare/{plan["target"]}...{branch}'
+        return dict(plan, id=key, commit=commit, parent=parent, branch=branch, diff=diff.decode(),
+                    metadata=metadata, state=state, attempt=info.get("attempt", 0))
     title = "Teamwork " + ("revert-" if branch == "teamwork/revert-" + key else "") + key
     return dict(plan, id=key, commit=commit, parent=parent, branch=branch, diff=diff.decode(),
                 metadata=metadata, state=state, attempt=info.get("attempt", 0),
@@ -212,7 +229,7 @@ def store(p, plan, *, single, url=None):
     info = {"state": "published" if url else "pr_error", "attempt": plan["attempt"] + 1,
             "commit": plan["commit"], "repository": plan["repository"], "target": plan["target"]}
     if url:
-        info["url"] = url
+        info["compare" if "helper" in plan else "url"] = url
     if single or tasks.record(p, key)["scope"] == "edit":
         p.save("edit_pr/" + key, info)
         p.db.execute("UPDATE edits SET state=?,detail=coalesce(?,detail) WHERE id=?",

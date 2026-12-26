@@ -11,6 +11,7 @@ from . import (
     __version__,
     activity,
     appearance,
+    changes,
     codex_profile,
     consent,
     desktop_export,
@@ -387,7 +388,7 @@ def launch():
                 if tables["edits"].exists(done["id"]):
                     tables["edits"].selection_set(done["id"])
                     tables["edits"].see(done["id"])
-                if fields["action"] == "pr-inspect":
+                if fields["action"] in ("pr-inspect", "branch-inspect"):
                     next_step = done["confirmation"]
                     git_dialogs.preview(window, next_step, lambda: request(
                         "apply_git", action=next_step["action"], args={"id": done["id"]},
@@ -554,7 +555,7 @@ def launch():
         for control in owner_actions:
             enable(control, view.owner)
         cfg = (state or {}).get("git", {})
-        enable(queue_edit, view.owner and cfg.get("mode") in ("commit", "pr")
+        enable(queue_edit, view.owner and cfg.get("mode") in changes.TASK_MODES
                and cfg.get("delivery") != "local")
         for control in project_actions:
             enable(control, bool(state))

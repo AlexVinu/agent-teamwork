@@ -117,7 +117,8 @@ def outbound(p, plan, task):
         raw = git_archive.make(files, tip)
     plan["header"] = dict(intent(p, plan), tip=tip, size=len(raw), sha256=data.digest(raw))
     accepted = latest["accepted"]
-    if plan["full"] and accepted.get("pull") and accepted["parents"] == [accepted["target"]]:
+    if (plan["full"] and (accepted.get("pull") or accepted.get("branch_verified"))
+            and accepted["parents"] == [accepted["target"]]):
         plan["header"]["squash_parent"] = accepted["target"]
     return raw
 

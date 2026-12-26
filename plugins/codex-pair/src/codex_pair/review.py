@@ -5,7 +5,7 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from .changes import current, edit_result, git, snapshot
+from .changes import TASK_MODES, current, edit_result, git, snapshot
 from .files import MSG_ID, check
 from .governance import own_resources
 from .privacy import secret_check
@@ -24,7 +24,7 @@ def verified(p, key, cfg):
     check(row, "Нет активной проверяемой правки")
     path, base, sha = row
     check(
-        cfg.get("mode") in ("commit", "pr") and cfg.get("base") == base,
+        cfg.get("mode") in TASK_MODES and cfg.get("base") == base,
         "Сменился эталон",
     )
     original, content = edit_result(p, key, path)
@@ -232,7 +232,7 @@ def rollback_plan(p, key, branch=None):
         cfg = p.get("git", {})
         head = current(p)
         check(
-            cfg.get("mode") in ("commit", "pr") and cfg["branch"] == head["branch"],
+            cfg.get("mode") in TASK_MODES and cfg["branch"] == head["branch"],
             "Нужна ветка владельца с включённым Git",
         )
         row = p.db.execute(

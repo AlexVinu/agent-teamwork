@@ -31,7 +31,11 @@ def current(p):
     return {"base": git_data.oid(raw), "branch": branch}
 
 
-def remote(p):
+GITHUB_MODES = ("pr", "branch")
+TASK_MODES = ("commit", *GITHUB_MODES)
+
+
+def remote(p, *, branch=False):
     def destination(*flags):
         urls = (
             git(p, "remote", "get-url", *flags, "--all", "origin").decode().splitlines()
@@ -53,7 +57,8 @@ def remote(p):
         == b"false",
         "Отправка зеркала запрещена",
     )
-    check(shutil.which("gh"), "Нужен авторизованный gh")
+    if not branch:
+        check(shutil.which("gh"), "Нужен авторизованный gh")
     return repo
 
 
@@ -76,7 +81,7 @@ def reference_plan(p, mode, files, repo=None, *, delivery=None):
     from . import git_tasks
 
     check(own_resources(p.doc,p.code), "Только владелец")
-    check(mode in ("off", "commit", "pr"), "Режим Git")
+    check(mode == "off" or mode in TASK_MODES, "Режим Git")
     if delivery is None:
         delivery = p.get("git", {}).get("delivery", "manual") if mode != "off" else "manual"
     check_delivery(p, delivery)
@@ -85,8 +90,10 @@ def reference_plan(p, mode, files, repo=None, *, delivery=None):
         if delivery != "manual":
             cfg["delivery"] = delivery
         cfg.update(current(p))
-        if mode == "pr":
-            cfg["repo"] = remote(p)
+        if mode in GITHUB_MODES:
+            cfg["repo"] = remote(p, branch=True) if mode == "branch" else remote(p)
+            if mode == "branch":
+                cfg["helper"] = git_data.native_helper(p.root)
             check(
                 cfg["repo"] == repo,
                 "Укажите точное имя владельца и репозитория GitHub из origin",
@@ -183,7 +190,7 @@ def assign(p, file, text, to=None, area=None, *, also=None, create_script=False)
                                 create_script=create_script)
     with p.transaction():
         cfg = p.get("git", {})
-        check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")
+        check(cfg.get("mode") in TASK_MODES, "Сначала включите Git в панели")
         require_exchange(p)
         check(file in cfg["files"], "Нет разрешения на изменение файла")
         check(own_resources(p.doc,p.code), "Только владелец")
@@ -254,7 +261,7 @@ def commit(p, key, path, base):
     check(p.get("edit_epoch/" + key) == p.grant_epoch(),
           "Согласуйте задание заново после изменения прав")
     cfg = p.get("git", {})
-    check(cfg.get("base") == base and cfg["mode"] in ("commit", "pr"), "Эталон изменён")
+    check(cfg.get("base") == base and cfg["mode"] in TASK_MODES, "Эталон изменён")
     original, content = edit_result(p, key, path)
     before, mode = snapshot(p, cfg, path)
     check(before == original, "Изменился исходник")

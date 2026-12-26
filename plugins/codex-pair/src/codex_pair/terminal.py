@@ -129,10 +129,13 @@ async def git_task(p, op, args):
         plan = git_pull.request(p, args["id"], status=True)
         await approve(p, "Запросить состояние этого PR и его проверок на GitHub?", plan)
         result = git_pull.status(p, plan)
-    elif op == "git-accept-pr":
+    elif op in ("git-accept-pr", "git-accept-branch"):
         from . import git_pull
-        plan = git_pull.request(p, args["id"])
-        await approve(p, "Проверить этот PR и коммиты целевой ветки через GitHub?", plan)
+        branch = op == "git-accept-branch"
+        plan = git_pull.request(p, args["id"], branch=branch)
+        prompt = ("Сверить вершину целевой ветки GitHub с задачей без проверки статуса PR?"
+                  if branch else "Проверить этот PR и коммиты целевой ветки через GitHub?")
+        await approve(p, prompt, plan)
         view = git_pull.inspect(p, plan)
         if not args["apply"]:
             print(consent.escaped(patch_view(view)))

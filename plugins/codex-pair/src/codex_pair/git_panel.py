@@ -15,6 +15,9 @@ FIELDS = {
     "pr-status": {"id"},
     "pr-inspect": {"id"},
     "pr-accept": {"id"},
+    "branch-publish": {"id"},
+    "branch-inspect": {"id"},
+    "branch-accept": {"id"},
 }
 INVALID = "Проверьте параметры действия Git"
 
@@ -48,23 +51,28 @@ def perform(p, action, args, *, confirmed=None):
               and confirmed.keys() == {"action", "plan"} and confirmed["action"] == action
               and isinstance(confirmed["plan"], dict) and confirmed["plan"], INVALID)
         plan = confirmed["plan"]
-    if action == "pr-publish":
+    route = action.split("-")[0]
+    if route in ("pr", "branch"):
+        check(p.get("git", {}).get("mode") == route, git_hub.STALE)
+    if action in ("pr-publish", "branch-publish"):
         result = git_hub.publication(p, args["id"], confirmed=plan)
         if plan is not None:
+            if route == "branch":
+                return {"id": args["id"], "compare": result, "commit": plan["commit"], "branch": plan["branch"]}
             return {"id": args["id"], "pull": result, "commit": plan["commit"]}
-    elif action in ("pr-status", "pr-inspect"):
-        result = git_pull.request(p, args["id"], status=action == "pr-status")
+    elif action in ("pr-status", "pr-inspect", "branch-inspect"):
+        result = git_pull.request(p, args["id"], status=action == "pr-status", branch=route == "branch")
         if plan is not None:
             check(plan == result, git_pull.STALE)
             if action == "pr-status":
                 return git_pull.status(p, plan)
             view = git_pull.inspect(p, plan)
             return {"id": args["id"], "confirmation": {
-                "action": "pr-accept", "plan": {"query": plan, "view": view},
+                "action": route + "-accept", "plan": {"query": plan, "view": view},
             }}
-    elif action == "pr-accept":
+    elif action in ("pr-accept", "branch-accept"):
         check(plan and plan.keys() == {"query", "view"} and isinstance(plan["view"], dict)
-              and plan["query"] == git_pull.request(p, args["id"]), git_pull.STALE)
+              and plan["query"] == git_pull.request(p, args["id"], branch=route == "branch"), git_pull.STALE)
         result = git_pull.inspect(p, plan["query"], confirmed=plan["view"])
     elif action == "start":
         check(args["destination"] is None or isinstance(args["destination"], str), INVALID)

@@ -212,7 +212,7 @@ class Edits(unittest.IsolatedAsyncioTestCase):
         for name in ("Library", "Temp", "Logs"):
             (folder/name).mkdir()
             (folder/name/"cache").write_bytes(b"binary\0")
-        (folder/CODE).write_text(UPDATED[CODE])
+        (folder/CODE).write_bytes(UPDATED[CODE].replace("\n", "\r\n").encode())
         other = folder/"other.bak"
         other.write_bytes(b"ignore")
         with self.assertRaisesRegex(ValueError, "пределами"):
@@ -221,6 +221,9 @@ class Edits(unittest.IsolatedAsyncioTestCase):
         view = tasks.finish(a,key)
         self.assertEqual(list(view["changes"]), [CODE])
         self.assertNotIn("cache", view["diff"])
+        (folder/CODE).write_bytes(UPDATED[CODE].replace("\n", "  \r\n").encode())
+        with self.assertRaises(ValueError):
+            tasks.finish(a, key)
 
     async def test_path_aliases_and_nested_or_controlled_paths(self):
         for names in ([CODE, CODE.upper()], ["Assets/.git/hidden"], ["Assets/A\u202eB.cs"],

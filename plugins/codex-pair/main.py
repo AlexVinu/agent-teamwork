@@ -110,7 +110,8 @@ def parse():
     run.add_argument("--grant-epoch", type=int, help=argparse.SUPPRESS)
     run.add_argument("--gemini-text", action="store_true", help="Разрешить Gemini CLI передавать в Google прямые текстовые задания, дату, ОС и путь к временной папке")
     cfg = sub.add_parser("reference")
-    cfg.add_argument("mode", choices=["commit", "pr", "off"])
+    cfg.add_argument("mode", choices=["commit", "branch", "pr", "off"],
+                     help="commit для локальной работы, branch для GitHub через Git, pr для черновика через gh")
     cfg.add_argument("--repo", metavar="OWNER/REPO")
     cfg.add_argument("--file", action="append", default=[])
     checkout = sub.add_parser("worktree")
@@ -123,6 +124,9 @@ def parse():
     accepted_pr = sub.add_parser("git-accept-pr", help="Проверить уже слитый PR и результат в GitHub")
     accepted_pr.add_argument("id")
     accepted_pr.add_argument("--apply", action="store_true", help="Подтвердить локальное принятие")
+    accepted_branch = sub.add_parser("git-accept-branch", help="Сверить результат с вершиной ветки GitHub без gh")
+    accepted_branch.add_argument("id")
+    accepted_branch.add_argument("--apply", action="store_true", help="Подтвердить локальное принятие")
     start = sub.add_parser("git-start", help="Подготовить задачу Git без отправки")
     for parser in (cfg, start):
         parser.add_argument("--delivery", choices=("manual", "local", "iroh"),
@@ -407,9 +411,10 @@ async def execute(args):
             check(sys.stdin.isatty() and sys.stdout.isatty(), "Нужен интерактивный терминал")
             preview = publish(p, args["id"])
             print(consent.escaped(terminal.patch_view(preview)))
-            check(input(
-                "Сверить GitHub и при отсутствии ветки или PR отправить ветку и создать черновик? Введите SHA коммита: "
-            ).strip() == preview["commit"], "Публикация отменена")
+            prompt = ("Отправить ветку в GitHub через Git без создания PR? Введите SHA коммита "
+                      if "helper" in preview else
+                      "Сверить GitHub, отправить ветку и создать черновик PR при необходимости? Введите SHA коммита ")
+            check(input(prompt).strip() == preview["commit"], "Публикация отменена")
             await p.verify()
             print(publish(p, args["id"], preview))
         elif op == "reassign":

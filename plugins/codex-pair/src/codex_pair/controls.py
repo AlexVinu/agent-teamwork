@@ -731,6 +731,7 @@ def reference(window, state, request):
     for value, label in (
         ("off", tr("Выключить Git")),
         ("commit", tr("Локальный коммит в отдельной ветке")),
+        ("branch", tr("Ветка GitHub через Git · PR вручную в браузере")),
         ("pr", tr("Коммит с возможностью публикации черновика PR")),
     ):
         ttk.Radiobutton(panel, text=label, variable=mode, value=value).pack(
@@ -739,7 +740,7 @@ def reference(window, state, request):
     ttk.Label(
         panel, text=tr("Сеть и публикация требуют отдельного подтверждения.")
     ).pack(anchor="w", pady=8)
-    ttk.Label(panel, text=tr("Репозиторий GitHub для PR · владелец/репозиторий")).pack(
+    ttk.Label(panel, text=tr("Репозиторий GitHub · владелец/репозиторий")).pack(
         anchor="w"
     )
     repo = ttk.Entry(panel, width=48)

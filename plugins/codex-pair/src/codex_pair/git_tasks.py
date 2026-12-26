@@ -78,7 +78,8 @@ def cards(p, *, panel=False):
             card.update(files=task["files"], directory=task.get("directory"), live=live,
                         suite=task.get("tests", {}).get("suite", []), branch=task["branch"],
                         source=task["source"], requested=bool(task.get("peer_review")),
-                        pull=task.get("publication", {}).get("url"))
+                        pull=task.get("publication", {}).get("url"),
+                        compare=task.get("publication", {}).get("compare"))
         if task["state"] in ACTIVE:
             current.append(card)
         elif len(history) < 100:
@@ -140,7 +141,7 @@ def rights(p, peer, names, area=None):
           and permissions.allowed(p.policy, peer, "in", "answer"),
           "Нужны права на задание и ответ")
     cfg = p.get("git", {})
-    check(cfg.get("mode") in ("commit", "pr"), "Сначала настройте эталон Git")
+    check(cfg.get("mode") in changes.TASK_MODES, "Сначала настройте эталон Git")
     check(all(name in cfg["files"] and p.file_allowed(peer, name) for name in names),
           "Нет разрешения на все файлы для этого исполнителя")
     return cfg
@@ -164,7 +165,7 @@ def owner_revert(p, task):
     if task.get("new_script"):
         permitted = set(git_unity.paths(task["new_script"]))
         check(task["changes"].keys() == permitted, STALE)
-    check(cfg.get("mode") in ("commit", "pr") and cfg.get("branch") == task["source"]
+    check(cfg.get("mode") in changes.TASK_MODES and cfg.get("branch") == task["source"]
           and task["changes"].keys() <= permitted, STALE)
     return cfg
 
@@ -275,7 +276,7 @@ def _start(p, to, destination, files, text, full_history, parallel, key, deliver
         git_exchange.recipient(p, dict(plan, roster=synchronization.digest(p.doc)))
     original = originals(p, cfg, names)
     plan["original"] = fingerprints(original)
-    if cfg["mode"] == "pr":
+    if cfg["mode"] in changes.GITHUB_MODES:
         from . import git_hub
         plan["github"] = git_hub.reference(p)
     return plan, original
@@ -383,7 +384,7 @@ def prepare(p, task, patch):
                 patch_sha256=data.digest(patch), changes=fingerprints(result), diff=patch.decode())
     if via_peer and task["received"].get("tip"):
         plan["received_commit"] = task["received"]["tip"]
-    if p.get("git")["mode"] == "pr":
+    if p.get("git")["mode"] in changes.GITHUB_MODES:
         from . import git_hub
         plan["github"] = git_hub.reference(p)
     return plan, result

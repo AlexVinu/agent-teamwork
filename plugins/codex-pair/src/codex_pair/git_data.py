@@ -9,6 +9,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -42,7 +43,24 @@ def github_env():
                 GH_NO_EXTENSION_UPDATE_NOTIFIER="1", GH_PAGER="cat", GH_NO_TTY="1")
 
 
-def github_transport(args):
+NATIVE_HELPERS = ("osxkeychain", "manager", "libsecret")
+
+
+def native_helper(root):
+    """Choose only a known Git credential helper. Never run a project-defined helper or askpass."""
+    directory = Path(os.fsdecode(git(root, "--exec-path").strip()))
+    check(directory.is_absolute(), "Не найдены системные команды Git")
+    names = ("osxkeychain",) if sys.platform == "darwin" else (
+        ("manager",) if os.name == "nt" else ("libsecret", "manager")
+    )
+    for name in names:
+        executable = "git-credential-" + name
+        if shutil.which(executable, path=str(directory)) or shutil.which(executable):
+            return name
+    raise ValueError("Для отправки ветки через Git нужен системный помощник входа в GitHub")
+
+
+def github_transport(args, backend=True):
     """Only explicit GitHub commands in disposable repositories may contact the service."""
     check(args[0] in ("fetch", "ls-remote", "push") and args.count("--") == 1, "Команда GitHub")
     destination = args.index("--") + 1
@@ -51,10 +69,14 @@ def github_transport(args):
                            args[destination])
           and all("://" not in arg for i, arg in enumerate(args) if i != destination),
           "Проверьте адрес GitHub")
-    helper = shutil.which("gh")
-    check(helper, "Нужен авторизованный GitHub CLI")
-    # Git appends get/store/erase itself. No project values enter this helper command.
-    command = "!" + shlex.quote(Path(helper).absolute().as_posix()) + " auth git-credential"
+    if backend is True:
+        helper = shutil.which("gh")
+        check(helper, "Нужен авторизованный GitHub CLI")
+        # Git appends get/store/erase itself. No project values enter this helper command.
+        command = "!" + shlex.quote(Path(helper).absolute().as_posix()) + " auth git-credential"
+    else:
+        check(backend in NATIVE_HELPERS, "Проверьте системный помощник входа в GitHub")
+        command = backend
     return [
         "-c", "credential.helper=", "-c", "credential.helper=" + command,
         "-c", "http.followRedirects=false", "-c", "fetch.fsckObjects=true",
@@ -87,11 +109,12 @@ def run(root, *args, data=b"", index=None, date=None, codes=(0,), limit=MAX_WIRE
     transport = []
     if github:
         check(not local_fetch, "Нельзя совмещать локальную передачу и GitHub")
-        transport = github_transport(args)
-        env.update(github_env(), GIT_ALLOW_PROTOCOL="https")
+        transport = github_transport(args, github)
+        env.update(github_env(), GIT_ALLOW_PROTOCOL="https", GCM_INTERACTIVE="never")
     command = [
         executable, "--no-pager", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
         "-c", "core.attributesFile=" + os.devnull, "-c", "core.autocrlf=false", "-c", "core.quotePath=false",
+        "-c", "core.whitespace=cr-at-eol",
         "-c", "submodule.recurse=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
         "-c", "commit.gpgSign=false", "-c", "protocol.allow=never", *transport, *args,
     ]
