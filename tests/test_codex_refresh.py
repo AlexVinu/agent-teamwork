@@ -6,7 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 from codex_pair import __version__, codex_refresh as refresh, maintenance
@@ -58,6 +58,14 @@ class Refresh(unittest.IsolatedAsyncioTestCase):
         destination = self.cache / plan.target
         shutil.copytree(self.folder, destination, dirs_exist_ok=True)
         return dict(pluginId=refresh.SELECTOR, version=plan.target, installedPath=str(destination))
+
+    def test_exact_windows_verbatim_drive_only(self):
+        base = PureWindowsPath(r"C:\Home\market")
+        for value in (str(base), base.as_posix(), r"\\?\C:\Home\market"):
+            self.assertTrue(refresh.same_local(value, base))
+        for value in (None, r"\\?\C:\Other\market", r"\\.\C:\Home\market", r"\\?\UNC\Home\market",
+                      r"\\?\C:\Home\..\Home\market", r"\\?\C:\Home\market."):
+            self.assertFalse(refresh.same_local(value, base))
 
     async def test_confirmation_refresh_and_idempotent_verification(self):
         original = self.config.read_bytes()

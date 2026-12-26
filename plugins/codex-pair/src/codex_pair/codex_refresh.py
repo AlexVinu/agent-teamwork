@@ -7,7 +7,7 @@ import os
 import tempfile
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from . import account, cli_process, maintenance, update
 from .discovery import find_client
@@ -63,6 +63,17 @@ def plugin_files(folder):
     return result
 
 
+def same_local(source, expected):
+    """Rust may serialize a canonical Windows drive path with the verbatim prefix."""
+    if not isinstance(source, str):
+        return False
+    if isinstance(expected, PureWindowsPath) and source.startswith("\\\\?\\"):
+        # Only the exact local drive spelling is interchangeable. Do not resolve
+        # alternate names, UNC hosts, volume IDs, links or device namespaces.
+        return len(expected.drive) == 2 and expected.is_absolute() and source[4:] == str(expected)
+    return type(expected)(source) == expected
+
+
 def registered(home, market):
     check(home.is_absolute(), UNSAFE)
     path = home / "config.toml"
@@ -76,7 +87,7 @@ def registered(home, market):
         if config.get("plugins", {}).get(SELECTOR, {}).get("enabled") is not True:
             return None
         entry = config["marketplaces"][MARKET]
-        check(entry["source_type"] == "local" and Path(entry["source"]) == market, UNSAFE)
+        check(entry["source_type"] == "local" and same_local(entry["source"], market), UNSAFE)
     except (AttributeError, KeyError, TypeError, UnicodeError, tomllib.TOMLDecodeError):
         raise ValueError(UNSAFE) from None
     return hashlib.sha256(raw).digest()
@@ -130,8 +141,8 @@ async def inventory(info):
     market = info.base / "market"
     source, repo = item["source"], item["marketplaceSource"]
     check(item["installed"] is True and item["enabled"] is True
-          and source["source"] == "local" and Path(source["path"]) == market / "plugins" / PLUGIN
-          and repo["sourceType"] == "local" and Path(repo["source"]) == market, UNSAFE)
+          and source["source"] == "local" and same_local(source["path"], market / "plugins" / PLUGIN)
+          and repo["sourceType"] == "local" and same_local(repo["source"], market), UNSAFE)
     current = item["version"]
     check(update.version(current) <= update.version(info.target), UNSAFE)
     return current
@@ -155,7 +166,7 @@ async def apply(info):
             check(plan(info.base) == info, CHANGED)
             result = await cli(info, "add", SELECTOR)
             check(result["pluginId"] == SELECTOR and result["version"] == info.target
-                  and Path(result["installedPath"]) == path, FAILED)
+                  and same_local(result["installedPath"], path), FAILED)
             check(await inventory(info) == info.target and plugin_files(path) == info.files
                   and plan(info.base) == info, FAILED)
             return True

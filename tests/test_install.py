@@ -197,6 +197,7 @@ class Install(unittest.TestCase):
                 "LICENSE",
                 "THIRD_PARTY_NOTICES.md",
                 "requirements.txt",
+                "python-runtime.cdx.json",
                 "runtime/executable",
             ]
             for name in [

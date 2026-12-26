@@ -124,6 +124,7 @@ EXPECTED = {
     "docs/queue.md",
     PLUGIN + "src/codex_pair/discovery.py",
     ".github/workflows/native.yml",
+    "tests/test_workflow.py",
     "Install.cmd",
     "Teamwork.cmd",
     "pair.cmd",

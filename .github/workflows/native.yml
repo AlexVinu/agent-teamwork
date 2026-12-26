@@ -45,14 +45,18 @@ jobs:
       PYTHONUTF8: '1'
       TEAMWORK_CI_KEYRING_TEST: '1'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+          fetch-depth: 2
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
       - name: Validate release files
         run: python scripts/check_public.py
+      - name: Compare reviewed Python package inventories
+        if: github.event_name == 'push' && matrix.os == 'ubuntu-24.04'
+        run: python scripts/license_audit.py --compare-parent
       - name: Bootstrap private Python on Unix
         if: runner.os != 'Windows'
         run: TEAMWORK_PRIVATE_PYTHON=1 ./pair install runtime
@@ -178,7 +182,7 @@ jobs:
           runtime, = (Path.home() / ".local/share/codex-teamwork").glob("cpython-3.13.18-*")
           subprocess.run([sys.executable, "-IB", "scripts/package.py", runtime, ".work/packages", "--verify-lifecycle"], check=True)
           PYTHON
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         id: node
         with:
           node-version: '24'
@@ -271,7 +275,7 @@ jobs:
                   with target.open("rb") as stream:
                       print(hashlib.file_digest(stream, "sha256").hexdigest(), target.name, sep="  ", file=sums)
           PYTHON
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: Agent-Teamwork-${{ matrix.os }}
@@ -302,10 +306,10 @@ jobs:
       OTHER: ${{ matrix.peer }}
       SCENARIO: ${{ inputs.project_test && 'project' || inputs.git_handoff && 'git' || 'queue' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
       - name: Prepare disposable runtime and public exchange
@@ -367,7 +371,7 @@ jobs:
           assert json.dumps(data).encode("ascii") == raw
           PYTHON
       - name: Exchange only the public identity or signed synthetic roster
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-identity-${{ matrix.role }}
           path: ${{ runner.temp }}/public/${{ matrix.role }}.json

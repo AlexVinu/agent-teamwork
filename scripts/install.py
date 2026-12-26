@@ -288,6 +288,7 @@ def install(selected, progress=print, *, create_shortcut=False, registered=None,
         target = audit["TARGETS"][(system, arch)]
         audit["check_exclusions"](root / "runtime", target)
         audit["check_runtime_notices"](root / "runtime", target, lock)
+        audit["verify_inventory"](root, audit["site_dir"](root / "runtime", target), target, lock)
     paths = {name: find_client(name) for name in selected}
     for name, cli in paths.items():
         if not cli:

@@ -170,9 +170,10 @@ def build(runtime, output, *, lifecycle=False):
         wrappers = site_dir / folder
         if wrappers.is_dir() and not wrappers.is_symlink():
             shutil.rmtree(wrappers)
-    LEGAL["check_packages"](site_dir, target_id, lock)
     LEGAL["check_exclusions"](embedded, target_id)
     LEGAL["check_runtime_notices"](embedded, target_id, lock)
+    bom = LEGAL["verify_inventory"](output, site_dir, target_id, lock, create=True)
+    print(target_id, "verified Python distributions in CycloneDX inventory", len(bom["components"]))
     if platform.system() == "Darwin":
         macos_libraries(embedded, site_dir)
     verify_paths(embedded, site_dir, upstream, home)
@@ -203,6 +204,7 @@ def stage_guest(built, target):
         Path("LICENSE"),
         Path("THIRD_PARTY_NOTICES.md"),
         Path("requirements.txt"),
+        Path(LEGAL["SBOM"]),
         Path("scripts/Guest.command"),
         plugin / "main.py",
     ]

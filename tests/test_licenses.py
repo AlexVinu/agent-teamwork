@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import os
 import re
 import runpy
@@ -48,6 +49,87 @@ class Licenses(unittest.TestCase):
             AUDIT["pinned"](self.lock, name)
         self.assertIn("fuse-3.15.0.tar.xz", PACKAGE["SOURCES"])
         self.assertIn("type2-runtime-20251108.tar.gz", PACKAGE["SOURCES"])
+
+    def test_python_inventory_on_each_target_includes_only_reviewed_packages(self):
+        for target in sorted(set(AUDIT["TARGETS"].values())):
+            with self.subTest(target=target):
+                bom = AUDIT["projection"](target, self.lock, self.notes)
+                self.assertEqual((bom["bomFormat"], bom["specVersion"]), ("CycloneDX", "1.6"))
+                packages = {p["name"]: p for p in bom["components"]}
+                self.assertEqual(len(packages), 72 if "-apple-" in target else 74)
+                self.assertEqual(packages["pip"]["licenses"], [{"expression": "MIT"}])
+                self.assertEqual("pywin32" in packages, "-windows-" in target)
+                self.assertEqual("jeepney" in packages, "-linux-" in target)
+                self.assertFalse({"hypothesis", "maturin", "setuptools"} & packages.keys())
+                for name, part in packages.items():
+                    self.assertEqual(part["purl"], f"pkg:pypi/{name}@{part['version']}")
+                if "pywin32" in packages:
+                    self.assertIn("THIRD_PARTY_NOTICES", packages["pywin32"]["licenses"][0]["license"]["name"])
+
+    def test_unknown_terms_transitive_restrictions_and_license_changes(self):
+        target = "aarch64-apple-darwin"
+        def doc(version="1", choice="MIT"):
+            return AUDIT["inventory"](target, {"nested": version}, {("nested", version): choice})
+
+        old = doc()
+        for choice in ("NOASSERTION", "LicenseRef-NonCommercial", "Unknown", "", AUDIT["WINDOWS_TERMS"]):
+            with self.subTest(choice=choice), self.assertRaises(ValueError):
+                doc("2", choice)
+        compare = AUDIT["changes"]
+        self.assertFalse(any(compare(old, doc()).values()))
+        for new in (doc("2"), doc(choice="ISC")):
+            self.assertEqual(compare(old, new)["changed"], ["nested"])
+        other = AUDIT["inventory"](target, {"new": "2"}, {("new", "2"): "MIT"})
+        self.assertEqual(compare(old, other), {"added": ["new"], "removed": ["nested"], "changed": []})
+
+    def test_rebuilt_inventory_detects_tampering_and_missing_or_ambiguous_metadata(self):
+        target = "aarch64-apple-darwin"
+        lock = "nested==1\n"
+        row = "| [nested 1](https://pypi.org/project/nested/1/) | Apache-2.0 |\n"
+        notes = self.folder / AUDIT["NOTICES"]
+        notes.write_text(row)
+        site = AUDIT["site_dir"](self.folder, target)
+        site.mkdir(parents=True)
+
+        def install(name, version, choice):
+            directory = site / f"{name}-{version}.dist-info"
+            directory.mkdir()
+            (directory / "LICENSE").write_text(choice)
+            path = directory / "METADATA"
+            path.write_bytes(f"Name: {name}\nVersion: {version}\nLicense-Expression: {choice}\n".encode())
+            return path
+
+        install("pip", "26.3.1", "MIT")
+        metadata = install("nested", "1", "Apache-2.0")
+        def verify(**kwargs):
+            return AUDIT["verify_inventory"](self.folder, site, target, lock, **kwargs)
+
+        bom = self.folder / AUDIT["SBOM"]
+        with self.assertRaises(ValueError):
+            verify()
+        result = verify(create=True)
+        self.assertEqual(result, AUDIT["projection"](target, lock, row))
+        original = bom.read_bytes()
+        self.assertEqual(json.loads(original), result)
+        self.assertNotIn(str(site), str(result))
+        bom.write_bytes(original.replace(b"Apache-2.0", b"UNREVIEWED"))
+        with self.assertRaises(ValueError):
+            verify()
+        bom.write_bytes(original)
+        clean = metadata.read_bytes()
+        for data in (clean + b"Name: nested\n", clean + b"License: Non-commercial\n",
+                     clean.replace(b"Apache-2.0", b"NOASSERTION"), clean.replace(b"Version: 1", b"Version: 2"),
+                     b"", clean.replace(b"Apache-2.0", b"LicenseRef-NonCommercial")):
+            metadata.write_bytes(data)
+            with self.assertRaises(ValueError):
+                verify()
+        metadata.write_bytes(clean)
+        for changed in ("", row + row, row.replace("Apache-2.0", "LicenseRef-NonCommercial")):
+            notes.write_text(changed)
+            with self.assertRaises(ValueError):
+                verify()
+        notes.write_text(row)
+        self.assertEqual(verify(), result)
 
     def test_notice_only_changes_inside_transitive_package_fail_closed(self):
         path = self.folder / "transitive" / "_vendor" / "NOTICE.md"
