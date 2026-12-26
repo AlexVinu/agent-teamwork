@@ -12,6 +12,19 @@ class AppearanceTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(language.select, "ru")
 
+    def test_initial_panel_fits_screen_and_window_manager(self):
+        window = Mock()
+        for screen, limit, expected in (
+            ((1920, 1080), (1920, 1020), (1120, 665)),
+            ((1024, 768), (1040, 640), (1024, 640)),
+            ((1280, 800), (1000, 710), (1000, 665)),
+            ((800, 600), (800, 500), (800, 500)),
+        ):
+            with self.subTest(screen=screen, limit=limit):
+                window.maxsize.return_value = limit
+                window.winfo_screenwidth.return_value, window.winfo_screenheight.return_value = screen
+                self.assertEqual(appearance.panel_size(window), expected)
+
     def test_preferences_do_not_enable_background_capabilities(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "prefs"

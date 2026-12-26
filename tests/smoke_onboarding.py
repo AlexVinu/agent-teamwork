@@ -136,7 +136,9 @@ class Trial:
         self.window = window
         self.nav = window.navigation
         self.shell = self.nav.shell
-        window.geometry("1120x665" if self.owner != self.decline else "800x500")
+        # Each role runs once at the real startup size and once at the minimum.
+        if self.owner == self.decline:
+            window.geometry("800x500")
         errors = []
         steps = self.steps()
         timeout = time.monotonic() + 120

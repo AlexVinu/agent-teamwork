@@ -8,6 +8,19 @@ from pathlib import Path
 from . import language
 from .language import tr
 
+PANEL_MIN = (800, 500)
+PANEL_DEFAULT = (1120, 665)
+
+
+def panel_size(window):
+    """Fit the initial client area to both the screen and the window manager."""
+    width, height = window.maxsize()
+    return (
+        max(PANEL_MIN[0], min(PANEL_DEFAULT[0], width, window.winfo_screenwidth())),
+        max(PANEL_MIN[1], min(PANEL_DEFAULT[1], height, window.winfo_screenheight())),
+    )
+
+
 PALETTES = {
     "light": (
         "#f5f7fb",

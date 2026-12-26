@@ -84,6 +84,17 @@ jobs:
             --no-deps --only-binary=:all: --target "$RUNNER_TEMP/property-tools" -r tests/requirements-properties.txt
           "$HOME/.local/share/codex-teamwork/venv/bin/python" -IB tests/check_properties.py \
             --dependencies "$RUNNER_TEMP/property-tools"
+      - name: Exercise setup and panel windows without user accounts
+        shell: bash
+        run: |
+          base="$HOME/.local/share/codex-teamwork/venv"
+          for test in tests/smoke_desktop.py tests/smoke_onboarding.py; do
+            case "$RUNNER_OS" in
+              Linux) xvfb-run -a "$base/bin/python" -IB -X utf8 "$test" ;;
+              Windows) "$base/Scripts/python.exe" -IB -X utf8 "$test" ;;
+              macOS) "$base/bin/python" -IB -X utf8 "$test" ;;
+            esac
+          done
       - name: Exercise Windows launcher and tests
         if: runner.os == 'Windows'
         shell: pwsh
@@ -144,17 +155,6 @@ jobs:
           "$RUNTIME" -I -c 'import secrets,sys; sys.stdout.write(secrets.token_urlsafe())' | gnome-keyring-daemon --unlock --components=secrets > /dev/null
           PYTHONPATH=plugins/codex-pair/src "$RUNTIME" -B -m unittest discover -s tests
           SH
-      - name: Exercise setup and panel windows without user accounts
-        shell: bash
-        run: |
-          base="$HOME/.local/share/codex-teamwork/venv"
-          for test in tests/smoke_desktop.py tests/smoke_onboarding.py; do
-            case "$RUNNER_OS" in
-              Linux) xvfb-run -a "$base/bin/python" -IB -X utf8 "$test" ;;
-              Windows) "$base/Scripts/python.exe" -IB -X utf8 "$test" ;;
-              macOS) "$base/bin/python" -IB -X utf8 "$test" ;;
-            esac
-          done
       - name: Recover a missing dependency in the disposable installation
         shell: bash
         run: |

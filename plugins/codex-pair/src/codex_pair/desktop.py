@@ -53,8 +53,8 @@ def launch():
     language.select("ru")
     window = tk.Tk()
     window.title("Agent Teamwork")
-    window.geometry("1120x665")
-    window.minsize(800, 500)
+    window.minsize(*appearance.PANEL_MIN)
+    window.geometry("%dx%d" % appearance.panel_size(window))
     nav = pages.Navigator(window)
     workspace = Workspace(desktop=True)
     folders = []

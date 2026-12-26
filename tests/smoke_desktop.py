@@ -11,7 +11,7 @@ from unittest.mock import patch
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "scripts"), str(root / "plugins/codex-pair/src")]
 import graphical
-from codex_pair import desktop, ui_pages
+from codex_pair import appearance, desktop, ui_pages
 
 original = tk.Tk.mainloop
 
@@ -578,6 +578,7 @@ def exercise_refresh(window, buttons):
 def exercise_layout(window, menu, table):
     """Measure mapped controls, including each notebook tab, after real Tk layout."""
     shell = window.navigation.shell
+    panel = window.navigation.main
     tabs = next(w for w in widgets(shell.panes["settings"]) if w.winfo_class() == "TNotebook")
     tracked = {"Чаты…", "Скрыть", "Остановить все связи", "Права", "Копировать JSON"}
 
@@ -585,26 +586,30 @@ def exercise_layout(window, menu, table):
         window.update_idletasks()
         return [w for w in widgets(window) if w.winfo_ismapped() and w.winfo_class() in ("TButton", "TMenubutton")]
 
-    def measure():
+    def measure(size, lang, theme):
         visible = buttons()
         for control in visible:
-            w, x = control.winfo_width(), control.winfo_rootx() - window.winfo_rootx()
-            h, y = control.winfo_height(), control.winfo_rooty() - window.winfo_rooty()
+            w, x = control.winfo_width(), control.winfo_rootx() - panel.winfo_rootx()
+            h, y = control.winfo_height(), control.winfo_rooty() - panel.winfo_rooty()
             assert w >= control.winfo_reqwidth() and h >= control.winfo_reqheight() and x >= 0 and y >= 0 and (
-                x + w <= window.winfo_width() and y + h <= window.winfo_height()
+                x + w <= panel.winfo_width() and y + h <= panel.winfo_height()
             ), (size, lang, theme, shell.selected, control.cget("text"), x, y, w, h,
                 control.winfo_reqwidth(), control.winfo_reqheight())
         return visible
 
-    for size in ("800x500", "1120x665"):
-        window.geometry(size)
+    def check_layout(expected, *, native=True):
+        size = "%dx%d" % expected
         window.update()
-        assert (window.winfo_width(), window.winfo_height()) == tuple(map(int, size.split("x")))
+        if native:
+            actual = window.winfo_width(), window.winfo_height()
+            assert actual == expected, (expected, actual, window.maxsize())
+        actual = panel.winfo_width(), panel.winfo_height()
+        assert actual == expected, (expected, actual)
         for lang, theme in (("Русский", 3), ("Русский", 4), ("English", 3), ("English", 4)):
             menu.invoke(lang)
             menu.invoke(theme)
             shell.home()
-            assert len(measure()) == 5
+            assert len(measure(size, lang, theme)) == 5
             shell.show()
             found = {}
             for key, nav in shell.navbuttons.items():
@@ -613,18 +618,35 @@ def exercise_layout(window, menu, table):
                 if key == "settings":
                     for tab in tabs.tabs():
                         tabs.select(tab)
-                        for item in measure():
+                        for item in measure(size, lang, theme):
                             if item.cget("text") in tracked:
                                 found[item.cget("text")] = (item.winfo_width(), item.winfo_reqwidth())
                     tabs.select(0)
                 else:
-                    measure()
+                    measure(size, lang, theme)
                     if key == "team":
                         space = table.winfo_height()
                         assert space >= 128, (size, lang, theme, space)
             if lang == "Русский":
                 assert set(found) == tracked, found
-            print("Panel", size, lang, ("light", "dark")[theme - 3], "roster", space, found, flush=True)
+            print("Panel" if native else "Frame", size, lang, ("light", "dark")[theme - 3],
+                  "roster", space, found, flush=True)
+
+    available = appearance.panel_size(window)
+    compact = min(1024, available[0]), min(640, available[1])
+    for dimensions in dict.fromkeys(((800, 500), compact, available)):
+        window.geometry("%dx%d" % dimensions)
+        check_layout(dimensions)
+    if available != (1120, 665):
+        # A small desktop can cap a top-level window. Also lay out the entire
+        # application frame at the reference size without changing the display.
+        panel.pack_forget()
+        try:
+            panel.place(x=0, y=0, width=1120, height=665)
+            check_layout((1120, 665), native=False)
+        finally:
+            panel.place_forget()
+            panel.pack(fill="both", expand=True)
     menu.invoke("Русский")
     menu.invoke("Светлая тема")
     shell.select("team")
