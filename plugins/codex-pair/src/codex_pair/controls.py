@@ -162,7 +162,8 @@ def confirm(window, title, text, accept):
 
     dialog = pages.Page(window)
     dialog.title(title)
-    viewer = ScrolledText(dialog, width=82, height=22, wrap="word")
+    # Fill the page while keeping both decisions on-screen even with a large fixed font.
+    viewer = ScrolledText(dialog, width=48, height=12, wrap="word")
     viewer.insert("1.0", text)
     viewer.configure(state="disabled")
     viewer.pack(expand=True, fill="both", padx=12, pady=10)

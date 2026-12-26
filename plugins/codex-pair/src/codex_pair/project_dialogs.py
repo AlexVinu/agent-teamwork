@@ -28,7 +28,7 @@ def dialog(window, title):
 
     box = pages.Page(window)
     box.title(tr(title))
-    page = ttk.Frame(box, padding=18)
+    page = ttk.Frame(box, padding=(18, 9))
     page.pack(fill="both", expand=True)
     return box, page
 
@@ -37,8 +37,8 @@ def line(page, text, *, strong=False):
     from tkinter import ttk
 
     opts = {"font": "TkHeadingFont"} if strong else {}
-    widget = ttk.Label(page, text=text, wraplength=510, justify="left", **opts)
-    widget.pack(fill="x", pady=4)
+    widget = ttk.Label(page, text=text, wraplength=670, justify="left", **opts)
+    widget.pack(fill="x", pady=2)
     return widget
 
 
@@ -52,6 +52,23 @@ def entry(page, title, initial=""):
     return widget
 
 
+def field_pair(page, left, right):
+    from tkinter import ttk
+
+    fields = ttk.Frame(page)
+    fields.pack(fill="x")
+    fields.columnconfigure((0, 1), weight=1, uniform="names")
+
+    def field(column, label, initial):
+        ttk.Label(fields, text=tr(label), style="Strong.TLabel", wraplength=334).grid(row=0, column=column, sticky="sw")
+        value = ttk.Entry(fields, width=20)
+        value.insert(0, initial)
+        value.grid(row=1, column=column, sticky="ew", padx=(0, 12), pady=4)
+        return value
+
+    return field(0, *left), field(1, *right)
+
+
 def create(window, path, request):
     from . import ui_pages as pages
     import tkinter as tk
@@ -59,19 +76,8 @@ def create(window, path, request):
 
     box, page = dialog(window, "Создать проект")
     ttk.Label(page, text=str(path), style="Muted.TLabel", wraplength=680).pack(anchor="w", pady=(0, 10))
-    fields = ttk.Frame(page)
-    fields.pack(fill="x", pady=(0, 4))
-    fields.columnconfigure((0, 1), weight=1, uniform="names")
-
-    def field(column, label, initial):
-        ttk.Label(fields, text=tr(label), style="Strong.TLabel").grid(row=0, column=column, sticky="w")
-        value = ttk.Entry(fields, width=22)
-        value.insert(0, initial)
-        value.grid(row=1, column=column, sticky="ew", padx=(0, 14), pady=5)
-        return value
-
-    title = field(0, "Название проекта", tr("Мой проект"))
-    name = field(1, "Ваше имя в проекте · a–z, 0–9, _ и -", "lead")
+    title, name = field_pair(page, ("Название проекта", tr("Мой проект")),
+                            ("Ваше имя в проекте · a–z, 0–9, _ и -", "lead"))
     ttk.Label(page, text=tr("Оба названия увидят участники. Папка останется на вашем устройстве."),
               style="Muted.TLabel", wraplength=680).pack(anchor="w", pady=(0, 6))
     line(page, tr("Контакты участников"), strong=True)
@@ -216,14 +222,13 @@ def quick_invite(window, state, request, copy):
         config = dict(**roster.fields(member), head=False, automatic=False, minutes=30)
         Session(window, state, request, copy, grant=config)
 
-    from . import controls
-    buttons = ttk.Frame(page)
-    buttons.pack(fill="x", pady=(8, 0))
-    ttk.Button(buttons, text=tr("Имя, роль и другие варианты…"), command=advanced).pack(side="left")
-    ttk.Button(buttons, text=tr("Все условия"), command=lambda: controls.confirm(
+    from . import controls, ui_shell
+    buttons = ui_shell.flow(page)
+    ui_shell.button(buttons, tr("Создать ссылку через интернет"), start, primary=True)
+    ui_shell.button(buttons, tr("Имя, роль и другие варианты…"), advanced)
+    ui_shell.button(buttons, tr("Все условия"), lambda: controls.confirm(
         box, tr("Условия вступления"), grant_summary(grant, heads=governance.heads(doc)), None
-    )).pack(side="left", padx=8)
-    ttk.Button(buttons, text=tr("Создать ссылку через интернет"), style="Primary.TButton", command=start).pack(side="right")
+    ))
 
 
 def invite(window, state, request, copy, *, local=False):
@@ -248,8 +253,7 @@ def invite(window, state, request, copy, *, local=False):
                               values=[item["provider"] + " · " + item["id"][:16] for item in people])
         picker.pack(fill="x", pady=4)
         picker.current(0)
-    name = entry(page, "Имя участника · a–z, 0–9, _ и -")
-    role = entry(page, "Роль", "Member")
+    name, role = field_pair(page, ("Имя участника · a–z, 0–9, _ и -", ""), ("Роль", "Member"))
     areas = entry(page, "Области через запятую")
     leader = tk.BooleanVar(page, value=False)
     automatic = tk.BooleanVar(page, value=False)
@@ -349,7 +353,7 @@ def invite(window, state, request, copy, *, local=False):
 
 
 def connect(window, state, request, copy):
-    from . import ui_pages as pages
+    from . import ui_pages as pages, ui_shell
     import tkinter as tk
     from tkinter import ttk
 
@@ -380,13 +384,11 @@ def connect(window, state, request, copy):
         box.destroy()
         Session(window, state, request, copy, link=link, expected_id=expected_id, network=network)
 
-    bar = ttk.Frame(page)
-    bar.pack(fill="x", pady=(10, 0))
-    ttk.Button(bar, text=tr("Напрямую по IP…"),
-               command=lambda: direct(box, guest=True, proceed=submit)).pack(side="left")
-    ttk.Button(bar, text=tr("Проверить ссылку из буфера"), style="Primary.TButton",
-               command=lambda: submit(clipboard=True)).pack(side="right", padx=(8, 0))
-    ttk.Button(bar, text=tr("Проверить через интернет…"), command=submit).pack(side="right")
+    bar = ui_shell.flow(page)
+    bar.pack_configure(pady=(10, 0))
+    ui_shell.button(bar, tr("Проверить ссылку из буфера"), lambda: submit(clipboard=True), primary=True)
+    ui_shell.button(bar, tr("Проверить через интернет…"), submit)
+    ui_shell.button(bar, tr("Напрямую по IP…"), lambda: direct(box, guest=True, proceed=submit))
     ttk.Separator(page).pack(fill="x", pady=12)
     line(page, tr("На этом компьютере"), strong=True)
     line(page, tr("Оставьте профиль открытым. У главы выберите «С этого компьютера» и укажите этот профиль."))

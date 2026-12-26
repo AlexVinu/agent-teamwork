@@ -58,11 +58,11 @@ def dialog(window, state, request, mode, *, start=False):
         return
     box = pages.Page(window)
     box.title(tr("Только Blender") if start else tr("Права для Blender"))
-    page = ttk.Frame(box, padding=16)
+    page = ttk.Frame(box, padding=(16, 10))
     page.pack(fill="both", expand=True)
 
     def label(text):
-        ttk.Label(page, text=text, wraplength=540, justify="left").pack(anchor="w", pady=4)
+        ttk.Label(page, text=text, wraplength=670, justify="left").pack(anchor="w", pady=3)
 
     label(state["project"])
     label(tr("Исполнитель") if mode == "assign" else tr("Доверенный глава"))
@@ -71,13 +71,16 @@ def dialog(window, state, request, mode, *, start=False):
     peer.pack(fill="x")
     identity = tk.StringVar(page, value=people[peer.get()])
     peer.bind("<<ComboboxSelected>>", lambda _: identity.set(people[peer.get()]))
-    ttk.Label(page, textvariable=identity).pack(anchor="w", pady=(4, 8))
+    ttk.Label(page, textvariable=identity, wraplength=700).pack(anchor="w", pady=(4, 8))
     daily = state["policy"].get("daily")
     if mode == "build":
-        label(tr("Лимит на запуск") if start else tr("Всего попыток за 24 часа"))
+        row = ttk.Frame(page)
+        row.pack(fill="x")
+        caption = "Лимит на запуск" if start else "Всего попыток за 24 часа"
+        ttk.Label(row, text=tr(caption)).pack(side="left", padx=(0, 10))
         count = tk.StringVar(page, value="1" if start else str(daily or 1))
-        limit = ttk.Spinbox(page, from_=1, to=100 if start else 10000, textvariable=count, width=8)
-        limit.pack(anchor="w")
+        limit = ttk.Spinbox(row, from_=1, to=100 if start else 10000, textvariable=count, width=8)
+        limit.pack(side="left")
         if not start and daily is not None:
             limit.configure(state="disabled")
             label(tr("Изменить действующий суточный лимит можно в окне «Права»."))

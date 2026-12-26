@@ -171,6 +171,9 @@ class Shell:
         self.providers = tk.Menu(self.profile, tearoff=False)
         self.profile.configure(menu=self.providers)
         self.connection = ttk.Button(self.header, textvariable=connection, command=network, style="Quiet.TButton")
+        for item in (self.header, self.profile, self.connection, self.projects):
+            item.bind("<Configure>", self.schedule_header, add="+")
+        self.pending_header = None
         ttk.Separator(nav.main).pack(fill="x")
         self.status = ttk.Label(nav.main, textvariable=notice, style="Muted.TLabel", padding=(18, 7))
         self.status.pack(side="bottom", fill="x")
@@ -240,22 +243,58 @@ class Shell:
         self.panes["team"].pack(fill="both", expand=True)
         self.workspace.bind("<Configure>", self.resize)
 
+    def schedule_header(self, _event=None):
+        if self.pending_header is None:
+            self.pending_header = self.window.after_idle(self.fit_header)
+
+    def fit_header(self):
+        self.pending_header = None
+        if not self.in_project:
+            return
+        # Measure the actual platform font and menu arrows. The logo remains
+        # beside the project selector when the full wordmark does not fit.
+        required = 2 * 18
+        for widget in self.header.pack_slaves():
+            if widget is self.brand:
+                continue
+            gap = widget.pack_info()["padx"]
+            pad = gap if isinstance(gap, tuple) else str(gap).split()
+            required += widget.winfo_reqwidth() + int(pad[0]) + int(pad[-1])
+        remaining = self.header.winfo_width() - required
+        # A project name can be shortened. Never shorten the connection state.
+        current = int(self.projects.cget("width"))
+        cell = max(1, font.nametofont("TkDefaultFont", root=self.window).measure("0"))
+        target = 14 if self.header.winfo_width() < 920 else 19
+        width = min(target, max(6, current + remaining // cell))
+        if width != current:
+            self.projects.configure(width=width)
+            self.project_title()
+            remaining -= (width - current) * cell
+        if remaining < self.brand.winfo_reqwidth() + 14:
+            self.brand.pack_forget()
+        elif not self.brand.winfo_manager():
+            self.brand.pack(side="left", padx=(0, 14), before=self.projects)
+
     def resize(self, event):
         if event.widget is self.landing:
-            x = max(30, (event.width - 900) // 2)
+            x = max(16, (event.width - 900) // 2)
             small = event.height < 500
             self.content.grid_configure(padx=x, pady=(14 if small else 44, 8 if small else 28))
             for card in self.cards:
-                card.configure(padding=(15, 11) if small else (22, 21))
+                card.configure(padding=(8, 11) if small else (22, 21))
         elif event.widget is self.workspace:
             small = event.height < 500 or event.width < 920
             self.brand.configure(text="Teamwork" if small else "Agent Teamwork")
-            self.projects.configure(width=14 if small else 19)
-            self.project_title(small)
+            self.schedule_header()
             self.sidebar.configure(padding=(6, 8) if small else (10, 12))
             for btn in self.navbuttons.values():
                 btn.configure(width=12 if small else 14, padding=(8, 6) if small else (12, 9))
             self.body.configure(padding=(12, 9, 12, 4) if small else (20, 16, 20, 4))
+            # The selected section is also named and highlighted in the sidebar.
+            if event.height < 20 * font.nametofont("TkDefaultFont", root=self.window).metrics("linespace"):
+                self.section.pack_forget()
+            elif not self.section.winfo_manager():
+                self.section.pack(fill="x", pady=(0, 10), before=self.panes[self.selected])
 
     def apply(self, theme, model, chats):
         styles(self.window, theme)
@@ -283,6 +322,7 @@ class Shell:
                 if isinstance(child, Flow):
                     child.schedule()
         self.highlight()
+        self.schedule_header()
 
     def highlight(self):
         for key, label in SECTIONS:
@@ -309,6 +349,8 @@ class Shell:
     def home(self):
         self.in_project = False
         self.brand.configure(text="Agent Teamwork")
+        if not self.brand.winfo_manager():
+            self.brand.pack(side="left", padx=(0, 14))
         self.workspace.pack_forget()
         self.projects.pack_forget()
         self.connection.pack_forget()
@@ -320,13 +362,15 @@ class Shell:
         self.connection.pack(side="left", padx=8, fill="x", expand=True)
         self.workspace.pack(fill="both", expand=True)
         self.in_project = True
+        self.brand.configure(text="Teamwork" if self.header.winfo_width() < 920 else "Agent Teamwork")
+        self.schedule_header()
         self.select(key)
 
-    def project_title(self, small):
+    def project_title(self):
         if self.state:
             project = self.state.get("invite", {}).get("project") or {}
             name = project.get("title") or Path(self.state["project"]).name
-            limit = 14 if small else 19
+            limit = int(self.projects.cget("width"))
             self.projects.configure(text=name if len(name) <= limit else name[:limit - 1] + "…")
 
     def refresh(self, state, folders, connected):
@@ -356,6 +400,7 @@ class Shell:
             for path in self.folders:
                 self.project_menu.add_command(label=path, command=lambda p=path: self.recent(p))
         if state:
-            self.project_title(self.workspace.winfo_width() < 920)
+            self.project_title()
+            self.schedule_header()
         else:
             self.home()

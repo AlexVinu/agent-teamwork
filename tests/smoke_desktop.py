@@ -2,6 +2,8 @@
 
 import sys
 import tempfile
+import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from unittest.mock import patch
@@ -490,6 +492,45 @@ def exercise_git(window, invoke):
     assert not captured
 
 
+def exercise_refresh(window, buttons):
+    """A pending status read must not consume a click or replace a newer snapshot."""
+    shell = window.navigation.shell
+    requested, release = threading.Event(), threading.Event()
+    calls = []
+
+    async def delayed(workspace, request):
+        calls.append(request["op"])
+        if request["op"] == "status":
+            requested.set()
+            assert release.wait(5)
+            return dict(sample(), revision=2)
+        assert request["op"] == "start" and request["network"] == "local" and not request["count"]
+        return dict(sample(), revision=3)
+
+    shell.state["policy_state"] = {"epoch": 1}
+    shell.select("settings")
+    window.update_idletasks()
+    with patch.object(desktop.Workspace, "call", delayed), patch.object(shell, "refresh", wraps=shell.refresh) as render:
+        try:
+            buttons["Обновить"].invoke()
+            assert requested.wait(5)
+            buttons["Обновить"].invoke()
+            buttons["Права"].invoke()
+            page = ui_pages.current(window)
+            assert page and page.title() == "Права проекта"
+            page.destroy()
+            buttons["Локально"].invoke()
+        finally:
+            release.set()
+        deadline = time.monotonic() + 5
+        while shell.state["revision"] != 3 and time.monotonic() < deadline:
+            window.update()
+            time.sleep(.01)
+        assert shell.state["revision"] == 3 and calls == ["status", "start"], calls
+        assert all(call.args[0]["revision"] != 2 for call in render.call_args_list)
+    shell.select("team")
+
+
 def exercise_layout(window, menu, table):
     """Measure mapped controls, including each notebook tab, after real Tk layout."""
     shell = window.navigation.shell
@@ -576,6 +617,7 @@ def exercise(window):
             if not table.exists("beta"):
                 window.after(50, step)
                 return
+            exercise_refresh(window, buttons)
             search = next(w for w in widgets(window) if w.winfo_class() == "TEntry")
             search.insert(0, "ART")
             assert table.get_children() == ("beta",)

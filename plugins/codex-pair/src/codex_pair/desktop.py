@@ -64,6 +64,7 @@ def launch():
     agent = None
     state = None
     busy = False
+    status_read = None
 
     def manage_codex():
         nonlocal busy
@@ -165,7 +166,7 @@ def launch():
         finish()
 
     def request(op, *, exit_panel=False, parent=None, chat_draft=None, **fields):
-        nonlocal busy
+        nonlocal busy, status_read
         if busy and op in ("stop_all", "stop", "stop_auto"):
             notice.set(tr("Остановка после текущей операции…"))
             target = (agent, (state or {}).get("project"))
@@ -178,20 +179,36 @@ def launch():
             return
         if busy or (not state and op not in ("open", "connect", "stop_all")):
             return
-        busy = True
-        if op != "status":
+        # A read uses the same serial executor as a user action but must never
+        # disable controls. Coalesce reads and discard a superseded result.
+        if op == "status":
+            if status_read is not None:
+                return
+            snapshot, page = state, nav.current
+        else:
+            status_read = None
+            busy = True
             notice.set(tr("Подождите…"))
         data = dict(op=op, agent=agent, **fields)
         if state:
             data.setdefault("root", state["project"])
         future = executor.submit(asyncio.run, workspace.call(data))
+        if op == "status":
+            status_read = future
 
         def finish():
-            nonlocal agent, state, busy, pending_choice
+            nonlocal agent, state, busy, pending_choice, status_read
+            if op == "status" and status_read is not future:
+                return
             if not future.done():
                 window.after(50, finish)
                 return
-            busy = False
+            if op == "status":
+                status_read = None
+                if busy or state is not snapshot or nav.current is not page:
+                    return
+            else:
+                busy = False
             previous = state
             if op == "project_session":
                 fields["session"].close()
@@ -1620,7 +1637,7 @@ def launch():
     filters.pack(fill="x", pady=(0, 8))
     search = tk.StringVar()
     ttk.Label(filters, text=tr("Поиск по команде")).pack(side="left")
-    ttk.Entry(filters, textvariable=search, width=18).pack(side="left", fill="x", expand=True, padx=8)
+    ttk.Entry(filters, textvariable=search, width=1).pack(side="left", fill="x", expand=True, padx=8)
     button(filters, tr("Сбросить"), lambda: search.set(""))
     button(filters, tr("Обновить"), lambda: request("status"))
     columns = (
