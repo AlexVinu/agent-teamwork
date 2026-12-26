@@ -54,7 +54,7 @@ class Privacy(unittest.IsolatedAsyncioTestCase):
                     "GIT_CONFIG_COUNT": "2",
                 },
             ),
-            patch("subprocess.run") as run,
+            patch("codex_pair.git_process.run") as run,
         ):
             run.return_value.returncode = 0
             changes.git(self.p, "status")

@@ -195,6 +195,8 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/git_merge.py",
     PLUGIN + "src/codex_pair/git_tasks.py",
     PLUGIN + "src/codex_pair/git_data.py",
+    PLUGIN + "src/codex_pair/git_process.py",
+    "tests/test_git_process.py",
     PLUGIN + "src/codex_pair/changes.py",
     PLUGIN + "src/codex_pair/review.py",
     PLUGIN + "src/codex_pair/agents.py",

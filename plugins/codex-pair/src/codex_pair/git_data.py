@@ -14,6 +14,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from . import git_process
 from .account import child_env
 from .files import MAX_FILE, MAX_WIRE, check, posix_file, read_file, safe_name, windows_file
 from .privacy import secret_check
@@ -119,8 +120,7 @@ def run(root, *args, data=b"", index=None, date=None, codes=(0,), limit=MAX_WIRE
     ]
     with tempfile.TemporaryFile() as buffer:
         try:
-            proc = subprocess.run(command, input=data, stdout=buffer, stderr=subprocess.DEVNULL,
-                                  cwd=root, env=env, timeout=60, check=False)
+            proc = git_process.run(command, input=data, stdout=buffer, cwd=root, env=env)
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("Не удалось выполнить Git") from exc
         check(proc.returncode in codes, "Ошибка Git · " + args[0])

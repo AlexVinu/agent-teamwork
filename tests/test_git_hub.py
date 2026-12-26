@@ -238,7 +238,7 @@ class Github(GithubFixture, unittest.IsolatedAsyncioTestCase):
     async def test_https_is_explicit_only_and_no_caller_credentials_are_copied(self):
         with (patch.dict(os.environ, {"GH_TOKEN": "fixture", "GITHUB_TOKEN": "fixture",
                                       "SSH_AUTH_SOCK": "fixture", "GIT_CONFIG_COUNT": "2"}),
-              patch.object(data.subprocess, "run") as call,
+              patch.object(data.git_process, "run") as call,
               patch.object(data.shutil, "which", side_effect=lambda name: "/Program files/" + name)):
             call.return_value.returncode = 0
             call.return_value.stdout = b"[]"

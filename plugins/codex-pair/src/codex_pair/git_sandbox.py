@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import git_process
 from .files import check
 from .git_data import paths
 
@@ -161,9 +162,7 @@ def execute(engine, files, tests, guard):
         args = command(engine, folder, canary, tests)
         env = dict(PATH="/usr/bin:/bin", HOME=str(folder), TMPDIR=str(folder), LANG="C")
         guard()
-        with subprocess.Popen(args, cwd=folder, env=env, stdin=subprocess.DEVNULL,
-                              stdout=output, stderr=subprocess.DEVNULL,
-                              close_fds=True, start_new_session=True) as proc:
+        with git_process.process(args, cwd=folder, env=env, stdout=output) as proc:
             end = time.monotonic() + SECONDS
             try:
                 while proc.poll() is None:

@@ -375,9 +375,9 @@ def pr_status(result):
 
 
 def outcome(window, action, result):
-    from tkinter import messagebox
-
     if action == "test" and result["status"] != "passed":
+        from tkinter import messagebox
+
         messagebox.showwarning(tr("Тесты не пройдены"), consent.display(result), parent=window)
         return
     if action == "pr-status":

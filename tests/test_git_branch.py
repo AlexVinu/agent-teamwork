@@ -181,7 +181,7 @@ class NativeTransport(unittest.TestCase):
     def test_native_credential_helper_is_fixed_and_no_token_reaches_git(self):
         with (patch.dict(os.environ, {"GH_TOKEN": "fixture", "GITHUB_TOKEN": "fixture",
                                       "GIT_ASKPASS": "fixture", "GIT_SSH_COMMAND": "fixture"}),
-              patch.object(data.subprocess, "run") as call, patch.object(data.shutil, "which", return_value="git")):
+              patch.object(data.git_process, "run") as call, patch.object(data.shutil, "which", return_value="git")):
             call.return_value.returncode = 0
             for value in ("!anything", "store", "/tmp/helper", "osxkeychain get", "gh"):
                 with self.assertRaises(ValueError):

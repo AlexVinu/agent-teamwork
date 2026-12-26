@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import changes, git_data as data, git_merge, git_tasks as tasks
+from . import changes, git_data as data, git_merge, git_process, git_tasks as tasks
 from .account import child_env
 from .files import check
 from .privacy import secret_check
@@ -49,13 +49,15 @@ def gh(root, *args):
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_TERMINAL_PROMPT="0", GH_PAGER="cat")
     try:
-        proc = subprocess.run([executable, "pr", *args], cwd=root, env=env, timeout=60,
-                              stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        with tempfile.TemporaryFile() as output:
+            proc = git_process.run([executable, "pr", *args], cwd=root, env=env, stdout=output)
+            output.seek(0)
+            payload = output.read(data.MAX_WIRE + 1)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Не удалось проверить GitHub CLI") from exc
-    check(not proc.returncode and len(proc.stdout) <= data.MAX_WIRE,
+    check(not proc.returncode and len(payload) <= data.MAX_WIRE,
           "Проверьте вход в gh и состояние ветки или PR. Повтор требует нового подтверждения")
-    return proc.stdout
+    return payload
 
 
 def fetch(root, plan, *, depth=1):

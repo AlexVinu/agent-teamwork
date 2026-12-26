@@ -138,6 +138,7 @@ def verify(package, key, current):
             "src/codex_pair/git_full.py",
             "src/codex_pair/git_sync.py",
             "src/codex_pair/git_hub.py",
+            "src/codex_pair/git_process.py",
             "src/codex_pair/git_pull.py",
             "src/codex_pair/git_review.py",
             "src/codex_pair/git_checks.py",
