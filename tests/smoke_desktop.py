@@ -120,6 +120,43 @@ def exercise_projects(window, invoke):
     invoke(dialog, "Отозвать ссылку")
     assert session.stopped.is_set()
     session.close()
+    dialogs.invite(window, state, request, copied.append)
+    dialog, fields = modal()
+    fields[0].insert(0, "direct")
+    invoke(dialog, "Напрямую по IP…")
+    route_dialog, (own,) = modal()
+    own.insert(0, "127.0.0.1:41230")
+    with patch("tkinter.messagebox.askyesno", return_value=True) as confirm:
+        invoke(route_dialog, "Проверить приглашение…")
+    assert dialogs.DIRECT in confirm.call_args.args[1] and dialogs.INTERNET not in confirm.call_args.args[1]
+    op, fields = captured.pop()
+    host = fields["session"]
+    assert op == "project_session" and host.network == {"internet": False, "listen": "127.0.0.1:41230"}
+    host.render("Demo", link=link)
+    dialog, _ = modal()
+    invoke(dialog, "Копировать адрес")
+    assert copied.pop() == "127.0.0.1:41230"
+    host.close()
+    dialogs.connect(window, dict(state, revision=None), request, copied.append)
+    dialog, (field, project_id) = modal()
+    field.insert(0, link)
+    project_id.insert(0, "a" * 64)
+    invoke(dialog, "Напрямую по IP…")
+    route_dialog, (own, remote) = modal()
+    own.insert(0, "127.0.0.1:41231")
+    remote.insert(0, "127.0.0.1:41231")
+    with patch("tkinter.messagebox.showerror") as invalid:
+        invoke(route_dialog, "Запросить условия")
+        invalid.assert_called_once()
+        assert not captured
+    remote.delete(0, "end")
+    remote.insert(0, "127.0.0.1:41230")
+    invoke(route_dialog, "Запросить условия")
+    op, fields = captured.pop()
+    direct = fields["session"]
+    assert op == "project_session" and direct.expected_id == "a" * 64
+    assert direct.network == dict(internet=False, listen="127.0.0.1:41231", remote="127.0.0.1:41230")
+    direct.close()
     dialogs.connect(window, dict(state, revision=None), request, copied.append)
     dialog, (field, project_id) = modal()
     field.insert(0, link)

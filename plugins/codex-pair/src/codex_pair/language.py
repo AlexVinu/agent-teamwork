@@ -28,7 +28,8 @@ ENGLISH = {
     "Глава проверяет каждую заявку": "A lead reviews each request",
     "Главы видят всех участников. Видимость закрепляется при создании проекта.": "Leads see all members. Visibility is fixed when you create the project.",
     "Для приглашения в прежнюю команду закройте окно и выберите «QR / ссылка».": "For an older team invitation, close this window and select QR / link.",
-    "Для этой операции iroh получит сетевые адреса и идентификаторы соединения.": "This operation shares network addresses and connection identifiers with iroh.",
+    "При подключении через интернет iroh получит сетевые адреса и идентификаторы соединения.":
+        "Connecting over the internet shares network addresses and connection identifiers with iroh.",
     "Добавить": "Add",
     "Добавить главу с доступом ко всем контактам": "Add a lead with access to all contacts",
     "Заявка отправлена. Ожидается решение главы.": "Request sent. Waiting for the lead’s decision.",
@@ -609,6 +610,26 @@ ENGLISH = {
     "Переназначить задание": "Reassign task",
     "Отменить задание": "Cancel task",
     "Бывший участник": "Former member",
+    "Прямое соединение по IP без публичных ретрансляторов. Адрес устройства будет виден другой стороне.":
+        "Direct IP connection without public relays. The other party can see your device address.",
+    "Напрямую по IP": "Connect by IP",
+    "Назад": "Back",
+    "Напрямую по IP…": "Connect by IP…",
+    "Укажите свой IP и свободный порт от 1024 до 65535. Пример для одного компьютера — 127.0.0.1:45000.":
+        "Enter your IP and an available port from 1024 to 65535. Same-computer example — 127.0.0.1:45000.",
+    "Мой IP и порт": "My IP and port",
+    "IP и порт главы": "Lead IP and port",
+    "Условия будут запрошены с временным ключом. Вступление подтверждается отдельно.":
+        "A temporary key will be used to see terms. Joining requires separate confirmation.",
+    "Передайте участнику ссылку и свой адрес. Сверьте ID проекта по другому каналу.":
+        "Share your link and address with the participant. Verify the project ID over another channel.",
+    "Запросить условия": "Review terms",
+    "Проверить приглашение…": "Review invitation…",
+    "Копировать адрес": "Copy address",
+    "Укажите разные адреса в формате IP:порт. Порт от 1024 до 65535.":
+        "Use different IP:port addresses. Ports must be between 1024 and 65535.",
+    "Для прямого подключения укажите IP и порт каждой стороны.":
+        "Provide the IP and port for both sides of a direct connection.",
     "Отменить задание…": "Cancel task…",
     "Отмена остановит отправку и приём ответа. Зависимые шаги в списке будут заблокированы.":
         "Cancellation will stop delivery and reject replies. The listed dependent tasks will be blocked.",

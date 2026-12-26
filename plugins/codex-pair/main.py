@@ -16,6 +16,7 @@ from codex_pair import (
     consent,
     jobs,
     maintenance,
+    project_terminal,
     reassignment,
     terminal,
     transfer,
@@ -31,6 +32,8 @@ from codex_pair.tools import OPERATIONS, action, arguments
 
 def parse():
     cli = argparse.ArgumentParser(description="Agent Teamwork")
+    if "project-join" in sys.argv and any("teamwork://project/" in arg for arg in sys.argv[1:]):
+        cli.error("Не передавайте ссылку аргументом. Вставьте её в скрытое поле после запуска.")
     cli.add_argument("--version", action="version", version="Agent Teamwork " + __version__)
     cli.add_argument("--provider", choices=PROVIDERS, default="codex")
     cli.add_argument("--local-settings", type=json.loads, help="JSON параметров локальной модели")
@@ -62,6 +65,7 @@ def parse():
     init = sub.add_parser("init")
     init.add_argument("--owner", "--name", metavar="NAME")
     init.add_argument("--management", choices=("managed","equal"))
+    project_terminal.arguments(init, sub)
     team_settings.arguments(sub)
     add = sub.add_parser("invite")
     add.add_argument("name")
@@ -359,15 +363,21 @@ async def execute(args):
         return
     if op in OPERATIONS:
         args = arguments(op, {k: v for k, v in args.items() if v is not None})
+    if op in ("project-invite", "project-join"):
+        project_terminal.interactive()
     agent = await Agent.connect(provider, settings=settings)
     check(not expected or expected == agent.id, "Сменился аккаунт")
     p = Project(root, agent=agent)
     try:
         if op == "init":
             check(not args.get("management") or args["owner"], "Укажите имя участника")
+            if args.get("title") is not None or args.get("visibility") is not None:
+                return await project_terminal.create(p, **args)
             await p.create(args["owner"],model=args.get("management"))
             print(p.code)
             return
+        if op == "project-join":
+            return await project_terminal.enter(p, **args)
         if op == "cancel-move":
             await p.verify(allow_moved=True)
             stamp = p.get("moved")
@@ -394,6 +404,10 @@ async def execute(args):
             print(p.code)
             return
         await p.verify()
+        if op == "project-invite":
+            return await project_terminal.invite(p, **args)
+        if op == "project-id":
+            return project_terminal.identifier(p)
         if op == "revoke":
             return await terminal.archive(p)
         if op == "settings":

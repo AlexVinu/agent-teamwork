@@ -114,6 +114,7 @@ def verify(package, key, current):
             "src/codex_pair/codex_refresh.py",
             "src/codex_pair/project_join.py",
             "src/codex_pair/project_connection.py",
+            "src/codex_pair/project_terminal.py",
             "src/codex_pair/project_dialogs.py",
             "src/codex_pair/project_roster.py",
             "src/codex_pair/project_resolution.py",

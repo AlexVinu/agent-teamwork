@@ -23,6 +23,24 @@ DECLINED = b'{"state":"declined"}'
 WAIT = b'{"state":"waiting"}'
 
 
+def network(*, guest, internet, listen=None, remote=None):
+    """Validate the chosen transport before allocating an endpoint or requesting a link."""
+    if internet is True:
+        check(listen is None and remote is None, "Выберите один режим подключения")
+        return {"internet": True}
+    check(internet is False and isinstance(listen, str) and bool(listen)
+          and (isinstance(remote, str) and bool(remote) if guest else remote is None),
+          "Для прямого подключения укажите IP и порт каждой стороны.")
+    try:
+        options = dict(internet=False, listen=address(listen))
+        if guest:
+            options["remote"] = address(remote)
+            check(options["remote"] != options["listen"], INVALID)
+        return options
+    except (ValueError, TypeError):
+        raise ValueError("Укажите разные адреса в формате IP:порт. Порт от 1024 до 65535.") from None
+
+
 def parse(value, *, expected_id=None):
     check(isinstance(value, str) and len(value) <= 256, INVALID)
     match = re.fullmatch(re.escape(PREFIX) + r"([a-f0-9]{64})/([a-f0-9]{64})/([a-f0-9]{48})", value.strip())

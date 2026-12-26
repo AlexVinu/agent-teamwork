@@ -12,7 +12,8 @@ from .agents import DESKTOP_CLIENTS
 from .language import tr
 from .privacy import safe_error
 
-INTERNET = "Для этой операции iroh получит сетевые адреса и идентификаторы соединения."
+INTERNET = "При подключении через интернет iroh получит сетевые адреса и идентификаторы соединения."
+DIRECT = "Прямое соединение по IP без публичных ретрансляторов. Адрес устройства будет виден другой стороне."
 LIMITS = "Права на задания, файлы, запуск моделей и GitHub настраиваются отдельно."
 MANUAL = "Глава проверяет каждую заявку"
 AUTOMATIC = "Первый получатель ссылки вступит без дополнительного одобрения"
@@ -115,6 +116,44 @@ def local_summary(plan):
                         plan["provider"] + " · " + plan["participant"], tr(LOCAL)])
 
 
+def direct(window, *, guest, proceed):
+    """Keep the one-use link and direct addresses separate. No network activity until submit."""
+    from tkinter import messagebox, ttk
+
+    box, page = dialog(window, "Напрямую по IP")
+    line(page, tr(DIRECT))
+    line(page, tr("Укажите свой IP и свободный порт от 1024 до 65535. Пример для одного компьютера — 127.0.0.1:45000."))
+    local = entry(page, "Мой IP и порт")
+    if guest:
+        remote = entry(page, "IP и порт главы")
+        line(page, tr("Условия будут запрошены с временным ключом. Вступление подтверждается отдельно."))
+    else:
+        line(page, tr("Передайте участнику ссылку и свой адрес. Сверьте ID проекта по другому каналу."))
+
+    def close():
+        box.destroy()
+        window.grab_set()
+
+    def submit():
+        try:
+            options = net.network(guest=guest, internet=False, listen=local.get().strip(),
+                                  remote=remote.get().strip() if guest else None)
+        except ValueError as exc:
+            messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
+            return
+        close()
+        proceed(options)
+
+    box.protocol("WM_DELETE_WINDOW", close)
+    box.bind("<Escape>", lambda _: close())
+    bar = ttk.Frame(page)
+    bar.pack(fill="x", pady=(10, 0))
+    ttk.Button(bar, text=tr("Назад"), command=close).pack(side="left")
+    ttk.Button(bar, text=tr("Запросить условия" if guest else "Проверить приглашение…"),
+               command=submit).pack(side="right")
+    local.focus_set()
+
+
 def invite(window, state, request, copy, *, local=False):
     import tkinter as tk
     from tkinter import messagebox, ttk
@@ -161,7 +200,7 @@ def invite(window, state, request, copy, *, local=False):
         line(page, tr(INTERNET))
     line(page, tr(LIMITS))
 
-    def submit():
+    def submit(network=None):
         try:
             member = roster.profile(name.get().strip(), [s.strip() for s in areas.get().split(",") if s.strip()],
                                     head=leader.get(), role=None if leader.get() else role.get().strip())
@@ -187,13 +226,19 @@ def invite(window, state, request, copy, *, local=False):
                     tr(AUTOMATIC if automatic.get() else MANUAL),
                     tr("Ссылка откроет название проекта, условия вступления и открытые ключи глав из подписанной истории."),
                     tr("Передайте ссылку только приглашённому человеку. Сверьте ID проекта отдельно."),
-                    tr(INTERNET)]), parent=box, default="no"):
+                    tr(INTERNET) if network is None else tr(DIRECT) + "\n" + network["listen"]]),
+                    parent=box, default="no"):
                 return
             box.destroy()
-            Session(window, state, request, copy, grant=config)
+            Session(window, state, request, copy, grant=config, network=network)
 
     caption = "Проверить добавление…" if local else "Открыть приглашение через интернет…"
-    ttk.Button(page, text=tr(caption), command=submit).pack(anchor="e", pady=(8, 0))
+    buttons = ttk.Frame(page)
+    buttons.pack(fill="x", pady=(8, 0))
+    if not local:
+        ttk.Button(buttons, text=tr("Напрямую по IP…"),
+                   command=lambda: direct(box, guest=False, proceed=submit)).pack(side="left")
+    ttk.Button(buttons, text=tr(caption), command=submit).pack(side="right")
     name.focus_set()
 
 
@@ -215,7 +260,7 @@ def connect(window, state, request, copy):
     line(page, tr(INTERNET))
     line(page, tr("Для приглашения в прежнюю команду закройте окно и выберите «QR / ссылка»."))
 
-    def submit():
+    def submit(network=None):
         link = value.get().strip()
         expected_id = expected.get().strip() or None
         try:
@@ -224,11 +269,13 @@ def connect(window, state, request, copy):
             messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
             return
         box.destroy()
-        Session(window, state, request, copy, link=link, expected_id=expected_id)
+        Session(window, state, request, copy, link=link, expected_id=expected_id, network=network)
 
     bar = ttk.Frame(page)
     bar.pack(fill="x", pady=(10, 0))
     ttk.Button(bar, text=tr("Закрыть"), command=box.destroy).pack(side="left")
+    ttk.Button(bar, text=tr("Напрямую по IP…"),
+               command=lambda: direct(box, guest=True, proceed=submit)).pack(side="left", padx=8)
     ttk.Button(bar, text=tr("Проверить через интернет…"), command=submit).pack(side="right")
     value.focus_set()
 
@@ -236,9 +283,10 @@ def connect(window, state, request, copy):
 class Session:
     """Tk runs on the main thread. Only this visible session may run the network operation."""
 
-    def __init__(self, window, state, request, copy, *, grant=None, link=None, expected_id=None):
+    def __init__(self, window, state, request, copy, *, grant=None, link=None, expected_id=None, network=None):
         self.grant, self.link = grant, link
         self.expected_id = expected_id
+        self.network = dict(internet=True) if network is None else dict(network)
         self.copy = copy
         self.events = queue.SimpleQueue()
         self.stopped = threading.Event()
@@ -271,12 +319,17 @@ class Session:
                 pass
             project_id, _, _ = net.parse(link)
             line(self.page, tr("ID проекта") + " · " + project_id)
+            if not self.network["internet"]:
+                line(self.page, tr("Мой IP и порт") + " · " + self.network["listen"])
             share = ttk.Frame(self.page)
             share.pack(pady=4)
             ttk.Button(share, text=tr("Копировать ссылку"),
                        command=lambda: self.copy(link)).pack(side="left", padx=4)
             ttk.Button(share, text=tr("Копировать ID проекта"),
                        command=lambda: self.copy(project_id)).pack(side="left", padx=4)
+            if not self.network["internet"]:
+                ttk.Button(share, text=tr("Копировать адрес"),
+                           command=lambda: self.copy(self.network["listen"])).pack(side="left", padx=4)
         controls = ttk.Frame(self.page)
         controls.pack(fill="x", pady=(12, 0))
 
@@ -334,11 +387,11 @@ class Session:
         if self.grant:
             grant = join.configure(p, **self.grant)
             return await net.host(p, grant, lambda link, end: self.events.put(("show", (link, end), None)),
-                                  lambda item: self.prompt("owner", item), internet=True)
-        view = await net.preview(p, self.link, internet=True, expected_id=self.expected_id)
+                                  lambda item: self.prompt("owner", item), **self.network)
+        view = await net.preview(p, self.link, expected_id=self.expected_id, **self.network)
         if not await self.prompt("guest", view):
             return "declined"
-        return await net.enroll(p, self.link, view, lambda: self.events.put(("pending", None, None)), internet=True)
+        return await net.enroll(p, self.link, view, lambda: self.events.put(("pending", None, None)), **self.network)
 
     async def run(self, p):
         worker = asyncio.create_task(self.exchange(p))

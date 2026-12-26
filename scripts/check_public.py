@@ -48,6 +48,8 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/project_resolution.py",
     PLUGIN + "src/codex_pair/project_join.py",
     PLUGIN + "src/codex_pair/project_connection.py",
+    PLUGIN + "src/codex_pair/project_terminal.py",
+    "tests/test_project_terminal.py",
     "tests/test_project_connection.py",
     PLUGIN + "src/codex_pair/project_dialogs.py",
     "tests/test_project_join.py",
