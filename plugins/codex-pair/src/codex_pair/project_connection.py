@@ -23,10 +23,13 @@ DECLINED = b'{"state":"declined"}'
 WAIT = b'{"state":"waiting"}'
 
 
-def parse(value):
+def parse(value, *, expected_id=None):
     check(isinstance(value, str) and len(value) <= 256, INVALID)
     match = re.fullmatch(re.escape(PREFIX) + r"([a-f0-9]{64})/([a-f0-9]{64})/([a-f0-9]{48})", value.strip())
     check(match, INVALID)
+    if expected_id is not None:
+        check(isinstance(expected_id, str) and expected_id.strip().lower() == match[1],
+              "ID проекта не совпадает. Сверьте его с главой.")
     return match.groups()
 
 
@@ -196,9 +199,9 @@ async def handle(p, service, offer, *, decision=None):
                 conn.close(0, b"done")
 
 
-async def preview(p, link, *, internet=False, listen=None, remote=None):
+async def preview(p, link, *, internet=False, listen=None, remote=None, expected_id=None):
     """Use a fresh endpoint for inspection. The profile ID stays local until approval."""
-    project, channel, secret = parse(link)
+    project, channel, secret = parse(link, expected_id=expected_id)
     await preflight(p)
     check(not p.doc, join.INVALID)
     async with endpoint(iroh.SecretKey.generate(), internet=internet, listen=listen) as service:

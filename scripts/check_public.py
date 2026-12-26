@@ -50,6 +50,7 @@ EXPECTED = {
     PLUGIN + "src/codex_pair/consent.py",
     "tests/test_consent.py",
     "tests/network_acceptance.py",
+    "tests/project_network.py",
     "tests/git_network.py",
     PLUGIN + "src/codex_pair/cli_process.py",
     PLUGIN + "src/codex_pair/submission.py",

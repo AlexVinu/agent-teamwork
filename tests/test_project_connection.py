@@ -166,6 +166,18 @@ class Connection(Fixture, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.member.code, self.owner.team)
         self.assertFalse(self.member.doc)
 
+    async def test_verify_project_id_before_account_or_network_access(self):
+        project = self.owner.doc["project"]["id"]
+        link = net.PREFIX + project + "/" + "1" * 64 + "/" + "2" * 48
+        self.assertEqual(net.parse(link, expected_id=" " + project.upper() + "\n")[0], project)
+        with patch.object(net, "preflight") as preflight, patch.object(net, "endpoint") as endpoint:
+            for other in (project[:12], "0" * 64, "", link, 42):
+                with self.assertRaisesRegex(ValueError, "ID проекта не совпадает"):
+                    await net.preview(self.member, link, internet=True, expected_id=other)
+        preflight.assert_not_called()
+        endpoint.assert_not_called()
+        self.assertFalse(self.member.doc)
+
     async def test_wrong_link_and_closed_host_disclose_nothing(self):
         task, link = await self.open(True)
         for value in (link + "?any=1", link.replace("project", "invite"), "https://example.org/"):

@@ -133,7 +133,10 @@ class Processes(unittest.IsolatedAsyncioTestCase):
     async def test_two_git_processes_recover_interruption_and_accept_same_commit(self):
         await self.hosted(git=True)
 
-    async def hosted(self, *, git):
+    async def test_project_links_and_offline_directory_across_processes(self):
+        await self.hosted(git=False, named=True)
+
+    async def hosted(self, *, git, named=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         env = {
             k: os.environ[k]
@@ -154,6 +157,7 @@ class Processes(unittest.IsolatedAsyncioTestCase):
                     role,
                     str(root),
                     *(["--git"] if git else []),
+                    *(["--project"] if named else []),
                     cwd=home,
                     env=dict(env, HOME=str(home), USERPROFILE=str(home)),
                     stdin=asyncio.subprocess.DEVNULL,
@@ -161,7 +165,7 @@ class Processes(unittest.IsolatedAsyncioTestCase):
                 )
                 procs.append(proc)
             outputs = await asyncio.wait_for(
-                asyncio.gather(*(proc.communicate() for proc in procs)), 380 if git else 65
+                asyncio.gather(*(proc.communicate() for proc in procs)), 380 if git else 85
             )
             for proc, (out, _) in zip(procs, outputs, strict=True):
                 self.assertEqual(proc.returncode, 0)
@@ -193,6 +197,18 @@ class Processes(unittest.IsolatedAsyncioTestCase):
                     if isinstance(info, dict):
                         self.assertEqual(info["bytes"], worker["git"][phase]["bytes"])
                 return
+            if named:
+                for role, count in (("owner", 2), ("worker", 1)):
+                    record = json.loads((root / (role + ".json")).read_bytes())
+                    expected = {"key", "listen", "control"} | ({"project"} if role == "owner" else set())
+                    self.assertEqual(set(record), expected)
+                    output = (root / (role + ".result")).read_bytes()
+                    self.assertNotIn(b"teamwork://", output)
+                    self.assertNotIn(record["key"].encode(), output)
+                    self.assertEqual(json.loads(output)["project"], {
+                        "manual": 1, "automatic": 1, "revision": 3,
+                        "visibility": "listed", "contacts": count,
+                    })
             owner, worker = (json.loads(row[0])["diagnostics"] for row in outputs)
             self.assertEqual(owner["queue"]["out"]["task"], {"answered": 2})
             self.assertEqual(worker["queue"]["out"]["answer"], {"delivered": 2})
@@ -200,6 +216,7 @@ class Processes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(owner["audit"]["distinct_received"], 3)
             self.assertEqual(json.loads(outputs[0][0])["denied_files"], 1)
             self.assertEqual(json.loads(outputs[1][0])["restarts"], 2)
+            self.assertGreaterEqual(json.loads(outputs[1][0])["recovery_ms"], 0)
         finally:
             for proc in procs:
                 if proc.returncode is None:

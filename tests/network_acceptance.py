@@ -38,8 +38,9 @@ def loopback():
 
 
 class Run:
-    def __init__(self, role, exchange, folder, internet, *, git=False):
+    def __init__(self, role, exchange, folder, internet, *, git=False, named=False):
         self.git = git
+        self.named = named
         self.role = role
         self.exchange = exchange
         self.folder = folder
@@ -58,7 +59,9 @@ class Run:
         work.mkdir(exist_ok=True)
         self.project = Project(work, self.folder / "state")
         if create:
-            await self.project.create("alpha" if self.role == "owner" else None)
+            owner = self.role == "owner"
+            options = {"project_title": "Team Trial", "visibility": "listed"} if self.named and owner else {}
+            await self.project.create("alpha" if owner else None, **options)
         else:
             await self.project.verify()
         return self.project
@@ -140,10 +143,13 @@ class Run:
 
     async def owner(self):
         p = self.project
-        peer = await self.accept("worker")
-        p.edit(
-            peer, {"name": "beta", "role": "worker", "manager": p.code, "areas": ["qa"]}
-        )
+        if self.named:
+            peer = p.resolve("beta")
+        else:
+            peer = await self.accept("worker")
+            p.edit(
+                peer, {"name": "beta", "role": "worker", "manager": p.code, "areas": ["qa"]}
+            )
         (p.root / "input.txt").write_text("2 + 3")
         (p.root / "blocked.txt").write_text("test-only")
         p.configure(
@@ -152,6 +158,8 @@ class Run:
             [],
             peers=["beta"],
             shares=[("input.txt", "beta")],
+            directions={peer: ["out.task", "out.file", "in.answer", "out.message", "in.message"]}
+            if self.named else None,
         )
         self.stage = "check_file"
         try:
@@ -161,7 +169,8 @@ class Run:
         else:
             raise AssertionError("Disallowed file was queued")
         check(not self.count("out", "message"), "Unexpected outbox")
-        self.offer()
+        if not self.named:
+            self.offer()
         part, other = p.distribute(
             [
                 {"area": "qa", "text": "calculate", "file": "input.txt"},
@@ -216,8 +225,9 @@ class Run:
 
     async def worker(self):
         p = self.project
-        self.offer()
-        await self.accept("owner")
+        if not self.named:
+            self.offer()
+            await self.accept("owner")
         p.configure(
             ["task", "answer", "message"],
             [],
@@ -225,6 +235,8 @@ class Run:
             peers=["alpha"],
             accept_from=["alpha"],
             daily=3,
+            directions={p.resolve("alpha"): ["in.task", "in.file", "out.answer", "out.message", "in.message"]}
+            if self.named else None,
         )
         async with self.online():
             await self.wait("tasks", lambda: self.count("in", "task") == 2)
@@ -250,6 +262,7 @@ class Run:
             self.status(second) == "queued" and p.policy["daily"] == 3,
             "Queue or policy changed",
         )
+        resumed = time.monotonic()
         async with self.online():
             await self.wait(
                 "checkpoint",
@@ -258,6 +271,7 @@ class Run:
                     and self.status(second) == "delivered"
                 ),
             )
+            recovery_ms = round(1000 * (time.monotonic() - resumed))
             check(
                 any(
                     x["text"] == "checkpoint" and x["side"] == "in" for x in p.history()
@@ -277,6 +291,7 @@ class Run:
         return {
             "restarts": 2,
             "offline_seconds": self.pause,
+            "recovery_ms": recovery_ms,
             "received_files": 1,
             "duplicates": 0,
         }
@@ -289,8 +304,12 @@ class Run:
             ),
         ):
             try:
-                async with asyncio.timeout(690 if self.internet else (360 if self.git else 50)):
+                async with asyncio.timeout(690 if self.internet else (360 if self.git else 70)):
                     await self.open(create=True)
+                    if self.named:
+                        from project_network import Trial as ProjectTrial
+                        admission = ProjectTrial(self)
+                        await admission.connect(publish, loopback)
                     if self.git:
                         from git_network import Trial
                         report = await Trial(self).exercise()
@@ -298,6 +317,8 @@ class Run:
                         report = await (
                             self.owner() if self.role == "owner" else self.worker()
                         )
+                    if self.named:
+                        report["project"] = admission.verify()
                     paths = sorted(self.paths.intersection({"direct", "relay"}))
                     check(paths, "Route not established")
                     check(
@@ -330,7 +351,9 @@ def main():
     parser.add_argument("role", choices=("owner", "worker"))
     parser.add_argument("exchange", type=Path)
     parser.add_argument("--internet", action="store_true")
-    parser.add_argument("--git", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--git", action="store_true")
+    mode.add_argument("--project", action="store_true")
     args = parser.parse_args()
     if args.internet:
         check(
@@ -340,7 +363,7 @@ def main():
             "Internet verification requires the authorized hosted job",
         )
     with tempfile.TemporaryDirectory() as tmp:
-        scenario = Run(args.role, args.exchange, Path(tmp), args.internet, git=args.git)
+        scenario = Run(args.role, args.exchange, Path(tmp), args.internet, git=args.git, named=args.project)
         try:
             result = asyncio.run(scenario.run())
         except Exception as exc:

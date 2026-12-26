@@ -202,19 +202,21 @@ def connect(window, state, request, copy):
     line(page, tr("С другого устройства"), strong=True)
     value = entry(page, "Вставьте ссылку teamwork://project/…")
     value.configure(show="•")
+    expected = entry(page, "ID проекта из другого канала · необязательно")
     line(page, tr("Сначала вы увидите условия. Ваш открытый ключ будет отправлен после согласия."))
     line(page, tr(INTERNET))
     line(page, tr("Для приглашения в прежнюю команду закройте окно и выберите «QR / ссылка»."))
 
     def submit():
         link = value.get().strip()
+        expected_id = expected.get().strip() or None
         try:
-            net.parse(link)
+            net.parse(link, expected_id=expected_id)
         except ValueError as exc:
             messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
             return
         box.destroy()
-        Session(window, state, request, copy, link=link)
+        Session(window, state, request, copy, link=link, expected_id=expected_id)
 
     bar = ttk.Frame(page)
     bar.pack(fill="x", pady=(10, 0))
@@ -226,8 +228,9 @@ def connect(window, state, request, copy):
 class Session:
     """Tk runs on the main thread. Only this visible session may run the network operation."""
 
-    def __init__(self, window, state, request, copy, *, grant=None, link=None):
+    def __init__(self, window, state, request, copy, *, grant=None, link=None, expected_id=None):
         self.grant, self.link = grant, link
+        self.expected_id = expected_id
         self.copy = copy
         self.events = queue.SimpleQueue()
         self.stopped = threading.Event()
@@ -258,8 +261,14 @@ class Session:
                 ttk.Label(self.page, image=self.image).pack(pady=5)
             except (ImportError, tk.TclError):
                 pass
-            ttk.Button(self.page, text=tr("Копировать ссылку"),
-                       command=lambda: self.copy(link)).pack(pady=4)
+            project_id, _, _ = net.parse(link)
+            line(self.page, tr("ID проекта") + " · " + project_id)
+            share = ttk.Frame(self.page)
+            share.pack(pady=4)
+            ttk.Button(share, text=tr("Копировать ссылку"),
+                       command=lambda: self.copy(link)).pack(side="left", padx=4)
+            ttk.Button(share, text=tr("Копировать ID проекта"),
+                       command=lambda: self.copy(project_id)).pack(side="left", padx=4)
         controls = ttk.Frame(self.page)
         controls.pack(fill="x", pady=(12, 0))
 
@@ -287,7 +296,9 @@ class Session:
             elif kind == "pending":
                 self.render(tr("Заявка отправлена. Ожидается решение главы."))
             elif kind == "guest":
-                self.render(tr("Сверьте ID проекта с главой по другому каналу.") + "\n\n"
+                hint = "ID проекта совпадает с указанным." if self.expected_id else (
+                    "Сверьте ID проекта с главой по другому каналу.")
+                self.render(tr(hint) + "\n\n"
                             + grant_summary(data) + "\n\n" + tr(AUTOMATIC if data["automatic"] else MANUAL),
                             future=future)
             else:
@@ -314,7 +325,7 @@ class Session:
             grant = join.configure(p, **self.grant)
             return await net.host(p, grant, lambda link, end: self.events.put(("show", (link, end), None)),
                                   lambda item: self.prompt("owner", item), internet=True)
-        view = await net.preview(p, self.link, internet=True)
+        view = await net.preview(p, self.link, internet=True, expected_id=self.expected_id)
         if not await self.prompt("guest", view["offer"]):
             return "declined"
         return await net.enroll(p, self.link, view, lambda: self.events.put(("pending", None, None)), internet=True)

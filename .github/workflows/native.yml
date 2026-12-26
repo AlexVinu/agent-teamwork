@@ -19,10 +19,16 @@ on:
         required: false
         type: boolean
         default: false
+      project_test:
+        description: "With internet_test enabled, run only the two disposable project admission and queue peers"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   test:
+    if: github.event_name != 'workflow_dispatch' || !inputs.internet_test || !inputs.project_test
     concurrency:
       group: bootstrap-${{ github.ref }}-${{ matrix.os }}
       # Let a running build finish. GitHub retains the newest pending push per OS.
@@ -34,7 +40,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Intel builds caio, cryptography and iroh from source in two isolated environments.
     # Windows also exercises the EXE lifecycle and Codex after the full Git suite.
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 85 || matrix.os == 'windows-2022' && 70 || 50 }}
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 105 || matrix.os == 'windows-2022' && 70 || 50 }}
     env:
       PYTHONUTF8: '1'
       TEAMWORK_CI_KEYRING_TEST: '1'
@@ -89,16 +95,30 @@ jobs:
           # Keep native endpoints from earlier test modules out of Git process creation.
           export PYTHONPATH=plugins/codex-pair/src:tests
           "$HOME/.local/share/codex-teamwork/venv/bin/python" -B - <<'PY'
-          import subprocess, sys
+          import os, subprocess, sys, tempfile
+          from concurrent.futures import ThreadPoolExecutor
           from pathlib import Path
           modules = sorted(path.stem for path in Path("tests").glob("test_*.py"))
           git = [name for name in modules if name.startswith("test_git")]
           other = [name for name in modules if name not in git]
           assert git and other and len(git) + len(other) == len(set(modules))
-          for group in [[name] for name in git] + [other]:
-              print("Testing", *group, flush=True)
-              subprocess.run([sys.executable, "-B", "-m", "unittest", "-v", *group],
-                             check=True, timeout=900)
+          command = [sys.executable, "-B", "-m", "unittest", "-v"]
+          def run_git(name):
+              print("Testing", name, flush=True)
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ, HOME=home, USERPROFILE=home, TMPDIR=home)
+                  return subprocess.run([*command, name], env=env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, timeout=1200)
+          # Each Git module has its own process, home and repositories. Never
+          # overlap the native keychain/endpoint suite with Git subprocesses.
+          git.sort(key=lambda name: name not in ("test_git_pull", "test_git_sync"))
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              for result in pool.map(run_git, git):
+                  sys.stdout.buffer.write(result.stdout)
+                  sys.stdout.flush()
+                  result.check_returncode()
+          print("Testing", *other, flush=True)
+          subprocess.run([*command, *other], check=True, timeout=1200)
           PY
       - name: Exercise Linux launcher and tests with a disposable Secret Service
         if: runner.os == 'Linux'
@@ -279,7 +299,7 @@ jobs:
     env:
       ROLE: ${{ matrix.role }}
       OTHER: ${{ matrix.peer }}
-      SCENARIO: ${{ inputs.git_handoff && 'git' || 'queue' }}
+      SCENARIO: ${{ inputs.project_test && 'project' || inputs.git_handoff && 'git' || 'queue' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -318,6 +338,7 @@ jobs:
           umask 077
           scenario=()
           if [[ "$SCENARIO" == git ]]; then scenario=(--git); fi
+          if [[ "$SCENARIO" == project ]]; then scenario=(--project); fi
           env -i HOME="$RUNNER_TEMP/fixture-home" PATH="$PATH" RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" \
             LD_LIBRARY_PATH="$pythonLocation/lib" \
             GITHUB_ACTIONS="$GITHUB_ACTIONS" TEAMWORK_HOSTED_TEST=one-run \
@@ -330,6 +351,20 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Check that the project rendezvous contains only temporary public IDs
+        if: env.SCENARIO == 'project'
+        run: |
+          python -I - "$RUNNER_TEMP/public/$ROLE.json" "$ROLE" <<'PYTHON'
+          import json, re, sys
+          from pathlib import Path
+          path, role = Path(sys.argv[1]), sys.argv[2]
+          assert path.is_file() and not path.is_symlink() and path.stat().st_size <= 512
+          raw = path.read_bytes()
+          data = json.loads(raw)
+          assert set(data) == ({"key", "project"} if role == "owner" else {"key"})
+          assert all(re.fullmatch("[a-f0-9]{64}", value) for value in data.values())
+          assert json.dumps(data).encode("ascii") == raw
+          PYTHON
       - name: Exchange only the public identity or signed synthetic roster
         uses: actions/upload-artifact@v4
         with:
@@ -348,10 +383,14 @@ jobs:
           result="$RUNNER_TEMP/public/$ROLE.result"
           for _ in {1..360}; do
             if test -s "$result"; then
-              python -I - "$result" <<'PYTHON'
+              python -I - "$result" "$SCENARIO" <<'PYTHON'
           import json, sys
           from pathlib import Path
           metrics = json.loads(Path(sys.argv[1]).read_bytes())
+          if sys.argv[2] == "project":
+              import re
+              raw = json.dumps(metrics)
+              assert not re.search(r"teamwork:|[0-9a-f]{24,}|(?:\d+\.){3}\d+", raw, re.I)
           print(json.dumps(metrics, sort_keys=True))
           if metrics.get("ok") is not True:
               sys.exit(1)

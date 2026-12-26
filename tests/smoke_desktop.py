@@ -115,16 +115,25 @@ def exercise_projects(window, invoke):
     session.render("Demo", link=link)
     dialog, _ = modal()
     invoke(dialog, "Копировать ссылку")
-    assert copied == [link]
+    invoke(dialog, "Копировать ID проекта")
+    assert copied == [link, "a" * 64]
     invoke(dialog, "Отозвать ссылку")
     assert session.stopped.is_set()
     session.close()
     dialogs.connect(window, dict(state, revision=None), request, copied.append)
-    dialog, (field,) = modal()
+    dialog, (field, project_id) = modal()
     field.insert(0, link)
+    project_id.insert(0, "b" * 64)
+    with patch("tkinter.messagebox.showerror") as invalid:
+        invoke(dialog, "Проверить через интернет…")
+        invalid.assert_called_once()
+        assert not captured and dialog.winfo_exists()
+    project_id.delete(0, "end")
+    project_id.insert(0, "a" * 64)
     invoke(dialog, "Проверить через интернет…")
     op, fields = captured.pop()
     assert op == "project_session" and fields["session"].link == link
+    assert fields["session"].expected_id == "a" * 64
     fields["session"].close()
     assert not captured
 
