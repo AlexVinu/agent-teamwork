@@ -16,7 +16,7 @@ from .native import check_database
 from .privacy import secret_check
 from .tools import action, arguments
 
-WRITES = frozenset({"send", "delegate", "edit", "answer", "distribute"})
+WRITES = frozenset({"send", "delegate", "edit", "answer", "distribute", "blender"})
 EXPOSURE = "mcp-exposure-v1"
 TTL = 30 * 60
 

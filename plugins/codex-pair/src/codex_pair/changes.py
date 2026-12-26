@@ -10,7 +10,7 @@ from pathlib import Path
 from . import git_data
 from .files import check, read_file
 from .governance import own_resources
-from .store import secret_check
+from .privacy import secret_check
 
 PREFIX = "[teamwork-edit-v1] "
 DELIVERIES = ("manual", "local", "iroh")

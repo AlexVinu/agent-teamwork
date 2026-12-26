@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from . import activity, consent, desktop_export, git_tasks, governance, invites, team_controls
+from . import activity, blender_assets, consent, desktop_export, git_tasks, governance, invites, team_controls
 from . import settings as team_settings
 from . import synchronization
 from .directory import hierarchy
@@ -60,6 +60,7 @@ def _snapshot(p):
             )
         },
         "board": p.timeline("task"),
+        "models": blender_assets.inbox(p),
         "chat": p.timeline("message"),
         "groups": p.progress(),
         "invite": p.doc,
@@ -107,6 +108,8 @@ def auto_label(state):
     if not left and not worker.get("generating"):
         title = tr("Лимит попыток исчерпан")
     detail = tr("Осталось попыток · {n}").format(n=left)
+    if worker.get("blender_from") in state.get("team", {}):
+        detail += " · Blender · " + state["team"][worker["blender_from"]]["name"]
     if worker.get("reports"):
         detail += " · " + tr("Уведомления о лимите включены")
     return title + " · " + detail
@@ -175,6 +178,11 @@ def agents(state, search=""):
 
 
 def rows(state, key):
+    if key == "models":
+        for item in state.get("models", []):
+            yield item["id"], (item["peer"], ".blend + .glb", str((item["size"] + 1023) // 1024) + " KiB",
+                               item["commit"][:12], item["text"])
+        return
     if key == "edits":
         for item in state[key]:
             task = item.get("task", {})

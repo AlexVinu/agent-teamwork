@@ -299,6 +299,74 @@ def exercise_contact(window, invoke):
     dialog.destroy()
 
 
+def exercise_models(window, invoke):
+    from codex_pair import blender_panel, blender_process, controls
+
+    state = sample()
+    state.update(project=str(root), provider="codex", heads=["alpha"], paused=False,
+                 connection={"id": "test"}, policy_state={"epoch": 3})
+    state["policy"]["directions"] = {}
+    calls = []
+
+    def request(op, **fields):
+        calls.append((op, fields))
+
+    def current():
+        popup = window.grab_current()
+        popup.update_idletasks()
+        assert popup.winfo_reqwidth() <= 800 and popup.winfo_reqheight() <= 750
+        return popup
+
+    blender_panel.dialog(window, state, request, "assign")
+    popup = current()
+    invoke(popup, "Проверить изменения…")
+    op, fields = calls.pop()
+    assert op == "preview_contact" and fields["blender"] == "assign" and not fields["daily"]
+    assert fields["directions"] == ["out.task", "in.answer", "in.file"]
+    popup.destroy()
+    state["policy"].update(directions={"beta": fields["directions"]}, accept_from=["beta"])
+    controls.compose(window, state, request, "blender")
+    popup = current()
+    assert len([w for w in widgets(popup) if w.winfo_class() == "TCombobox"]) == 2
+    next(w for w in widgets(popup) if w.winfo_class() == "Text").insert("1.0", "Lantern")
+    invoke(popup, "Проверить отправку…")
+    op, fields = calls.pop()
+    assert op == "preview_dispatch" and fields["action"] == "blender"
+    assert fields["args"] == dict(to="beta", area="art", text="Lantern")
+    state["public_id"] = "beta"
+    state["policy"].update(directions={}, accept_from=[])
+    blender_panel.dialog(window, state, request, "build")
+    popup = current()
+    invoke(popup, "Проверить изменения…")
+    op, fields = calls.pop()
+    assert op == "preview_contact" and fields["blender"] == "build" and fields["daily"] == 1
+    assert fields["directions"] == ["in.task", "out.answer", "out.file"]
+    popup.destroy()
+    state["policy"].update(directions={"alpha": fields["directions"]}, auto=["alpha"], daily=1)
+    with patch.object(blender_process, "find", return_value="example"), \
+         patch.object(blender_process.Program, "select", return_value=blender_process.Program(Path("example"), ())):
+        blender_panel.dialog(window, state, request, "build", start=True)
+        popup = current()
+        invoke(popup, "Запустить без подтверждения каждой модели")
+    op, fields = calls.pop()
+    assert op == "start" and fields["blender_from"] == "alpha" and fields["blender_program"] == "example"
+    assert fields["count"] == 1 and fields["network"] == "local" and fields["expected"] == {"epoch": 3}
+    assert not fields["share_slot"] and fields["presence"] == "no"
+    state["models"] = [{"id": "a" * 32}]
+    with patch("tkinter.filedialog.askdirectory", return_value=str(root)):
+        blender_panel.save(window, state, ("a" * 32,), request)
+    op, fields = calls.pop()
+    assert op == "blender_save" and fields["destination"] == str(root / ("Blender-" + "a" * 12))
+    assert not fields["repository"]
+    with patch("tkinter.filedialog.askdirectory", return_value=str(root)):
+        blender_panel.save(window, state, ("a" * 32,), request, repository=True)
+    op, fields = calls.pop()
+    assert op == "blender_save" and fields["repository"]
+    with patch("tkinter.messagebox.askyesno", return_value=False):
+        blender_panel.save(window, state, ("a" * 32,), request, discard=True)
+    assert not calls
+
+
 def exercise_git(window, invoke):
     state = sample()
     files = ["main.py", "test_main.py"]
@@ -585,6 +653,7 @@ def exercise(window):
             exercise_projects(window, invoke)
             exercise_profile(window, invoke)
             exercise_contact(window, invoke)
+            exercise_models(window, invoke)
             captured = []
 
             def save(dialog, revision, fields):

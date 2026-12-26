@@ -2,7 +2,7 @@
 
 import hashlib
 
-from . import governance, permissions
+from . import governance, permissions, project_roster
 from .files import check, read_file, safe_name
 from .language import tr
 from .membership import eligible
@@ -54,7 +54,11 @@ def consequences(p, key):
                     "SELECT id FROM q WHERE side='in' AND status='running' ORDER BY rowid")])
 
 
-def _change(p, key, directions, files, profile, revision, epoch):
+MODEL_ACCESS = {"assign": ("out.task", "in.answer", "in.file"),
+                "build": ("in.task", "out.answer", "out.file")}
+
+
+def _change(p, key, directions, files, profile, revision, epoch, *, blender=None, daily=None):
     p.ensure_active()
     doc, policy = p.doc, p.policy
     check(doc and p.code == profile and doc["revision"] == revision and epoch == p.grant_epoch()
@@ -64,6 +68,20 @@ def _change(p, key, directions, files, profile, revision, epoch):
     before = access(policy, key, accept_all)
     contacts = doc["members"].keys() - {p.code}
     mask = permissions.validate({key: directions}, contacts)[key]
+    if blender is not None:
+        check(blender in MODEL_ACCESS and project_roster.active(doc)
+              and (profile if blender == "assign" else key) in governance.heads(doc)
+              and set(mask) == set(before["directions"]).union(MODEL_ACCESS[blender])
+              and files == before["files"], CHANGED)
+        if blender == "build":
+            check(p.provider == "codex" and type(daily) is int and 1 <= daily <= 10000
+                  and policy.get("daily") in (None, daily), "Проверьте суточный лимит автоответов")
+            check(not policy["files"] or "out.file" in before["directions"],
+                  "Сначала проверьте общие файлы в окне «Права»")
+        else:
+            check(daily is None, CHANGED)
+    else:
+        check(daily is None, CHANGED)
     check(all(item.endswith(".file") or item.split(".")[1] in policy["types"] for item in mask), BLOCKED)
     team = doc["members"]
     for side in permissions.SIDES:
@@ -86,8 +104,13 @@ def _change(p, key, directions, files, profile, revision, epoch):
     if mask and policy.get("peers") is not None and key not in policy["peers"]:
         updated["peers"] = [*policy["peers"], key]
     for field in ("auto", "fallback", "accept_from"):
+        if blender is not None and field != "accept_from":
+            continue
         if key in (policy.get(field) or []):
             updated[field] = [other for other in policy[field] if other != key]
+    if blender == "build":
+        updated["daily"] = daily
+        updated["auto"] = list(dict.fromkeys([*policy["auto"], key]))
     if "in.file" in mask and not accept_all:
         updated["accept_from"] = [*(updated.get("accept_from") or []), key]
     removed = sorted(name for name, group in policy.get("file_peers", {}).items()
@@ -99,7 +122,7 @@ def _change(p, key, directions, files, profile, revision, epoch):
     if shares:
         updated["file_peers"] = {name: group for name, group in shares.items() if group}
     after = access(updated, key, accept_all)
-    check(after != before or removed, "Права не изменились")
+    check(after != before or removed or policy.get("daily") != updated.get("daily"), "Права не изменились")
     # Only new access requires reading a file. Revocation must work after deletion.
     new = set(after["files"] + after["shared"]) - set(before["files"] + before["shared"])
     fingerprints = {}
@@ -112,6 +135,8 @@ def _change(p, key, directions, files, profile, revision, epoch):
                 name=doc["members"][key]["name"], revision=revision, digest=governance.fingerprint(doc),
                 epoch=epoch, before=before, after=after, files=fingerprints, removed=removed, add_contact=(
                     policy.get("peers") != updated.get("peers")), **consequences(p, key))
+    if blender is not None:
+        plan.update(blender=blender, daily=daily)
     return plan, updated
 
 
@@ -156,7 +181,12 @@ def summary(plan):
         lines.append(tr(FILES))
         if "out.task" in plan["after"]["directions"]:
             lines.append(tr("Для правок кода дополнительно действуют ограничения Git."))
-    if plan["before"]["auto"] or plan["before"]["fallback"]:
+    if plan.get("blender") == "build":
+        lines += [tr("Разрешить автоответы этому главе. Общий лимит за 24 часа") + " · " + str(plan["daily"]),
+                  tr("Для моделей запускайте «Только Blender». При обычном запуске с автоответами этот глава сможет поручать и текстовые задания.")]
+    elif plan.get("blender") == "assign":
+        lines.append(tr("Разрешить модели и обычные текстовые вложения от этого участника."))
+    elif plan["before"]["auto"] or plan["before"]["fallback"]:
         lines.append(tr(MANUAL))
     lines += [tr("Изменения действуют только на этом устройстве. У второй стороны свои разрешения."),
               tr("Ранее переданные копии файлов могут остаться у получателей."),

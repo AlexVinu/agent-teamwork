@@ -256,13 +256,13 @@ def write_tree(root, files, parent=None):
         return oid(git(root, "write-tree", index=index))
 
 
-def seed(root, files, *, checkout=False):
+def seed(root, files, *, checkout=False, message="Approved snapshot"):
     """Start an independent history with no original parents, authors, paths or remotes."""
     paths(list(files))
     check(not any(Path(root).iterdir()), "Нужен пустой каталог снимка")
     git(root, "init", "-q", "--template=", "--object-format=sha1", "-b", "snapshot")
     tree = write_tree(root, files)
-    commit = oid(git(root, "commit-tree", tree, "-m", "Approved snapshot", date=SNAPSHOT_TIME))
+    commit = oid(git(root, "commit-tree", tree, "-m", message, date=SNAPSHOT_TIME))
     git(root, "update-ref", "refs/heads/snapshot", commit, "")
     git(root, "read-tree", commit)
     if checkout:

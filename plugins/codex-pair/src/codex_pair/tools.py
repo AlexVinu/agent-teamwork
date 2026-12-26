@@ -74,6 +74,12 @@ class Actions:
         """Assign by name or automatically. Supply the incoming task ID as source for a subtask. Check pair_status if confirmation is pending."""
         return self.p.send("task", text, to=to, area=area, file=file, source=source)
 
+    async def blender(self, to: Name, text: Text, area: Name | None = None):
+        """As a project head request a Blender model from one enabled artist. Give a design brief, never code. Use pair_wait for the Git commit with .blend and .glb. The bundle stays in the local inbox for the human to save. No automatic import."""
+        from . import blender_assets
+
+        return blender_assets.request(self.p, to, text, area)
+
     async def distribute(self, jobs: Jobs):
         """Assign parts atomically. Use after for earlier 1-based parts and review_of for independent review. Replies are not forwarded."""
         return self.p.distribute(jobs)
@@ -135,6 +141,7 @@ OPERATIONS = (
     "status",
     "send",
     "delegate",
+    "blender",
     "distribute",
     "plan",
     "progress",

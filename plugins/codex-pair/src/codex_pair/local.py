@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-from . import governance, maintenance, project_removal, project_roster, quarantine, synchronization
+from . import blender_assets, blender_git, governance, maintenance, project_removal, project_roster, quarantine, synchronization
 from .files import check
 from .link import Link
 from .native import status_io
@@ -15,9 +15,9 @@ from .store import Project
 
 class LocalLink(Link):
     def __init__(self, project, count, hub, share_slot=False, gemini_text=False,
-                 report_stops=False, epoch=None):
+                 report_stops=False, epoch=None, blender=None):
         super().__init__(project, count, share_slot=share_slot, gemini_text=gemini_text,
-                         report_stops=report_stops, epoch=epoch)
+                         report_stops=report_stops, epoch=epoch, blender=blender)
         self.network = "local"
         self.hub = hub
         self.routes = hub.links
@@ -154,7 +154,20 @@ class LocalLink(Link):
             if wire is None:
                 return
             try:
-                dest.p.receive(sender, json.loads(wire), expected=destination)
+                packet = json.loads(wire)
+                if blender_assets.result(packet):
+                    blender_assets.preflight(dest.p, sender, packet, destination)
+                    epochs = self.p.grant_epoch(), dest.p.grant_epoch()
+                    payload = blender_assets.contents(self.p, packet)
+                    model = await asyncio.to_thread(blender_git.verify, packet["parent"], packet["blender"], payload)
+                    await self.verify()
+                    await dest.verify()
+                    check(epochs == (self.p.grant_epoch(), dest.p.grant_epoch())
+                          and self.hub.links.get(peer) is dest and self.p.prepare_delivery(
+                        peer, item, expected=current) == wire, "Доступ изменился")
+                    dest.p.receive(sender, packet, expected=destination, model=model)
+                else:
+                    dest.p.receive(sender, packet, expected=destination)
             except (ValueError, TypeError, KeyError, sqlite3.IntegrityError):
                 self.p.finish_delivery(peer, item, accepted=False)
                 return
@@ -215,20 +228,20 @@ class LocalHub:
             asyncio.set_event_loop(None)
 
     def start(self, agent, root, count, presence, mixed=False, share_slot=False, gemini_text=False,
-              report_stops=False, epoch=None):
+              report_stops=False, epoch=None, blender=None):
         if self.loop is None:
             self.loop = asyncio.new_event_loop()
             self.thread = threading.Thread(target=self._run_loop, args=(self.loop,), daemon=True)
             self.thread.start()
         return asyncio.run_coroutine_threadsafe(
             self._start(agent, root, count, presence, mixed, share_slot, gemini_text,
-                        report_stops,epoch), self.loop
+                        report_stops,epoch,blender), self.loop
         ).result()
 
     async def _start(self, agent, root, count, presence, mixed, share_slot=False, gemini_text=False,
-                     report_stops=False, epoch=None):
+                     report_stops=False, epoch=None, blender=None):
         project = Project(root, agent=agent)
-        link = LocalLink(project, count, self, share_slot, gemini_text, report_stops, epoch)
+        link = LocalLink(project, count, self, share_slot, gemini_text, report_stops, epoch, blender)
         try:
             await link.start(presence=presence, mixed=mixed)
         except BaseException:

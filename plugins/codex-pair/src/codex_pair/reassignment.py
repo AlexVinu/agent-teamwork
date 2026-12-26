@@ -85,6 +85,7 @@ def preview(p, task, to):
     old, state, data, original = row
     check(original is None or original == old, "Исполнитель уже менялся")
     packet = p.visible(json.loads(data))
+    check("blender" not in packet, "Запрос модели закреплён за исполнителем")
     check(packet["id"] == task and packet["to"] == old and packet["kind"] == "task"
           and packet["sender"] == p.code and not {"source", "trail"}.intersection(packet),
           "Для подзадач исполнитель закреплён")

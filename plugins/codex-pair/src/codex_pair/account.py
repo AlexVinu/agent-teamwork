@@ -102,6 +102,10 @@ async def read_account(proc):
 def prompt_for(task):
     """Run a fresh read-only CLI session on explicitly submitted text only."""
     secret_check(task["text"])
+    if "blender" in task:
+        from . import blender_spec
+
+        return blender_spec.prompt(task)
     if "file" in task:
         secret_check(task["file"]["name"])
         secret_check(task["file"]["content"])

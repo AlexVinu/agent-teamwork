@@ -11,6 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from codex_pair import (
     __version__,
+    blender_assets,
+    blender_process,
     changes,
     codex_profile,
     consent,
@@ -122,6 +124,9 @@ def parse():
     run.add_argument("--presence", action="store_true")
     run.add_argument("--share-slot", action="store_true", help="Сообщать разрешённым отправителям о свободном месте вместе с --presence")
     run.add_argument("--auto", type=int, default=0)
+    run.add_argument("--blender-from", metavar="NAME",
+                     help="Только моделирование в Blender для одного доверенного главы на этот запуск")
+    run.add_argument("--blender-program", type=Path, help="Свой абсолютный путь к локальному Blender")
     run.add_argument("--report-stops", action="store_true", help="Сообщать отправителям об остановке автоответов. До 50 уведомлений о лимите или сбое за запуск, без подробностей")
     run.add_argument("--grant-epoch", type=int, help=argparse.SUPPRESS)
     run.add_argument("--gemini-text", action="store_true", help="Разрешить Gemini CLI передавать в Google прямые текстовые задания, дату, ОС и путь к временной папке")
@@ -278,6 +283,15 @@ def parse():
             cmd.add_argument("--source")
         cmd.add_argument("text")
         cmd.add_argument("--file")
+    model = sub.add_parser("blender", help="Поручить участнику моделирование в Blender")
+    model.add_argument("to")
+    model.add_argument("text")
+    model.add_argument("--area")
+    save = sub.add_parser("blender-save", help="Сохранить полученные .blend и .glb в новую папку")
+    save.add_argument("id")
+    save.add_argument("destination", type=Path)
+    save.add_argument("--repository", action="store_true", help="Сохранить как отдельный репозиторий Git")
+    sub.add_parser("blender-discard", help="Удалить модель из локальной очереди").add_argument("id")
     sub.add_parser("distribute").add_argument("jobs")
     plan = sub.add_parser("plan", help="Проверить и упорядочить план без отправки")
     plan.add_argument("jobs", help="Массив JSON с id, text и необязательными after, review_of и criteria")
@@ -417,6 +431,17 @@ async def execute(args):
             return await project_terminal.invite(p, **args)
         if op == "project-id":
             return project_terminal.identifier(p)
+        if op == "blender-save":
+            result = blender_assets.export(p, args["id"], args["destination"], repository=args["repository"])
+            print(json.dumps(result))
+            print("Внешние файлы. Открывайте с отключённым автозапуском скриптов.")
+            return
+        if op == "blender-discard":
+            check(sys.stdin.isatty() and input(
+                "Удалить полученную модель из очереди на этом устройстве? [yes/N] "
+            ).strip() == "yes", "Отменено")
+            blender_assets.discard(p, args["id"])
+            return
         if op == "revoke":
             return await terminal.archive(p)
         if op == "settings":
@@ -518,8 +543,15 @@ async def execute(args):
                 "Нужен --internet или --listen с --route",
             )
             check(not args["share_slot"] or args["presence"], "Для --share-slot включите --presence")
+            blender = None
+            check(not args["blender_program"] or args["blender_from"], "Укажите --blender-from")
+            if args["blender_from"] is not None:
+                check(args["blender_from"] and not args["share_slot"], "Нужен один глава без --share-slot")
+                path = args["blender_program"] or blender_process.find()
+                check(path, blender_process.MISSING)
+                blender = args["blender_from"], path
             await Link(p, args["auto"], share_slot=args["share_slot"], gemini_text=args["gemini_text"],
-                       report_stops=args["report_stops"],epoch=args["grant_epoch"]).run(
+                       report_stops=args["report_stops"],epoch=args["grant_epoch"],blender=blender).run(
                 internet=args["internet"],
                 listen=args["listen"],
                 routes=routes,

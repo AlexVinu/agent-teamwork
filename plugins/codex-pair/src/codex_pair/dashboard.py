@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from . import (
+    blender_assets,
     changes,
     consent,
     contact_access,
@@ -231,6 +232,8 @@ class Panel:
                 p.edit(d["key"], None)
             elif op in ("preview_contact", "apply_contact"):
                 fields = {k: d[k] for k in ("key", "profile", "revision", "epoch", "directions", "files")}
+                if "blender" in d:
+                    fields.update(blender=d["blender"], daily=d.get("daily"))
                 if op == "preview_contact":
                     return contact_access.preview(p, **fields)
                 contact_access.apply(p, d.get("confirmed"), **fields)
@@ -268,7 +271,7 @@ class Panel:
                 changes.configure(p, d["mode"], d["files"], d.get("repo"),
                                   delivery=d.get("delivery"), confirmed=d["confirmed"])
             elif op in ("preview_dispatch", "dispatch"):
-                check(d.get("action") in ("send", "delegate", "answer", "edit"),
+                check(d.get("action") in ("send", "delegate", "answer", "edit", "blender"),
                       "Неизвестное действие")
                 if op == "preview_dispatch":
                     return await consent.dispatch(p, d["action"], d["args"])
@@ -307,6 +310,10 @@ class Panel:
                 return p.audit(1000)
             elif op == "stop_auto":
                 p.stop_auto()
+            elif op == "blender_save":
+                result = blender_assets.export(p, d["id"], d["destination"], repository=d.get("repository", False))
+            elif op == "blender_discard":
+                blender_assets.discard(p, d["id"])
             elif op == "start":
                 if "expected" in d:
                     check(d["expected"] == p.policy_state(), "Права или очередь изменились. Обновите проект")
@@ -329,10 +336,17 @@ class Panel:
                     check(gemini_text and "expected" in d, "Подтвердите передачу текста в Gemini CLI")
                     check(p.policy.get("daily") is not None, "Задайте суточный лимит для автоответов")
                 check(0 <= count <= 100, "Лимит 0–100")
+                blender = None
+                if "blender_from" in d or "blender_program" in d:
+                    check("expected" in d and count and not d.get("share_slot")
+                          and d.get("blender_from") and d.get("blender_program"), blender_assets.RIGHTS)
+                    _, program = blender_assets.select(p, count, d["blender_from"], d["blender_program"])
+                    blender = d["blender_from"], str(program.path)
                 if d.get("network") in ("local", "mixed"):
                     self.hub.start(self.agent, root, count, d.get("presence") == "yes",
                                    mixed=d["network"] == "mixed", share_slot=d.get("share_slot") is True,
-                                   gemini_text=gemini_text, report_stops=report_stops,epoch=epoch)
+                                   gemini_text=gemini_text, report_stops=report_stops, epoch=epoch,
+                                   **({"blender": blender} if blender else {}))
                 else:
                     check(d.get("network") == "internet", "Выберите способ связи")
                     self.jobs[root] = await asyncio.to_thread(
@@ -363,6 +377,7 @@ class Panel:
                             str(count),
                             "--grant-epoch",
                             str(epoch),
+                            *(["--blender-from=" + blender[0], "--blender-program", blender[1]] if blender else []),
                             *(["--report-stops"] if report_stops else []),
                             *(["--gemini-text"] if gemini_text else []),
                             *(["--share-slot"] if d.get("share_slot") is True else []),

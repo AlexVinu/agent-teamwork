@@ -525,16 +525,24 @@ def compose(window, state, request, op, incoming=None):
     from tkinter.scrolledtext import ScrolledText
 
     people = participants(state)
-    kind = {"delegate": "task", "edit": "task", "answer": "answer"}.get(op, "message")
+    kind = {"delegate": "task", "edit": "task", "blender": "task", "answer": "answer"}.get(op, "message")
     people = {
         n: k for n, k in people.items() if rights.available(state, k, "out", kind)
     }
+    if op == "blender":
+        from .blender_panel import recipients
+
+        people = recipients(state)
+        if not people:
+            messagebox.showinfo("Blender", tr("Сначала настройте права главы для выбранного исполнителя."), parent=window)
+            return
     if not people or incoming and incoming["peer"] not in people:
         messagebox.showinfo(tr("Обмен"), tr("Нет доступных получателей"), parent=window)
         return
     dialog = tk.Toplevel(window)
     titles = {
         "delegate": tr("Поручить задание"),
+        "blender": tr("Поручить модель"),
         "edit": tr("Поручить правку"),
         "answer": tr("Ответить"),
         "send": tr("Общий чат"),
@@ -557,13 +565,13 @@ def compose(window, state, request, op, incoming=None):
         target.current(0)
     target.pack(fill="x", pady=(4, 10))
     area = None
-    if op in ("delegate", "edit"):
+    if op in ("delegate", "edit", "blender"):
         from .planning import areas
 
         ttk.Label(panel, text=tr("Область")).pack(anchor="w")
         area = ttk.Combobox(panel, values=areas(state), state="readonly")
         area.pack(fill="x", pady=(4, 10))
-    ttk.Label(panel, text=tr("Текст")).pack(anchor="w")
+    ttk.Label(panel, text=tr("Опишите модель, размеры, стиль и материалы") if op == "blender" else tr("Текст")).pack(anchor="w")
     body = ScrolledText(panel, height=9, width=60, wrap="word")
     body.pack(fill="both", expand=True, pady=(4, 10))
     if op == "edit":
@@ -576,6 +584,8 @@ def compose(window, state, request, op, incoming=None):
             "Примеры только для чтения · до 18" if script.get() else "Файлы правки Git · выберите от 1 до 20"
         )))
         path = tk.Listbox(panel, height=6, selectmode="multiple", exportselection=False)
+    elif op == "blender":
+        path = ttk.Label(panel, text=tr("Вернутся .blend и .glb. Вложений и программ в запросе нет."))
     else:
         ttk.Label(panel, text=tr("Разрешённое вложение")).pack(anchor="w")
         path = ttk.Combobox(panel, state="readonly")
@@ -594,6 +604,8 @@ def compose(window, state, request, op, incoming=None):
             ]
             area.configure(values=allowed_areas)
             area.set(allowed_areas[0] if allowed_areas else "")
+        if op == "blender":
+            return
         if op == "edit":
             files = [
                 name for name in files if name in state.get("git", {}).get("files", [])
@@ -634,7 +646,7 @@ def compose(window, state, request, op, incoming=None):
             else:
                 messagebox.showerror("Git", hint.cget("text"), parent=dialog)
                 return
-        elif path.current() > 0:
+        elif op != "blender" and path.current() > 0:
             args["file"] = path.get()
         dialog.destroy()
         request(
@@ -667,6 +679,8 @@ def dispatch_summary(plan):
         lines.append(tr("Область") + " · " + data["area"])
     if "source" in data:
         lines.append(data["source"])
+    if plan["operation"] == "blender":
+        lines.append(tr("Текст получит исполнитель и его провайдер Codex. Готовая модель вернётся в этот проект."))
     if plan["operation"] == "edit":
         cfg = plan.get("reference") or {}
         lines.extend(

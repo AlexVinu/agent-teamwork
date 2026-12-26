@@ -11,6 +11,8 @@ import iroh
 
 from . import (
     account,
+    blender_assets,
+    blender_git,
     gemini,
     maintenance,
     permissions,
@@ -52,7 +54,7 @@ def address(value):
 
 class Link:
     def __init__(self, project, auto=0, *, share_slot=False, gemini_text=False,
-                 report_stops=False, epoch=None):
+                 report_stops=False, epoch=None, blender=None):
         check(not report_stops or auto > 0, "Для уведомлений нужны автоответы")
         self.reports = 50 if report_stops is True else 0
         self.epoch = epoch
@@ -61,6 +63,8 @@ class Link:
         self.gemini_text = gemini_text is True
         self.share_slot = share_slot
         self.p = project
+        self.blender = blender
+        self.artist = self.head = None
         self.left = auto
         self.auto = bool(auto)
         self.generating = False
@@ -91,6 +95,8 @@ class Link:
             self.epoch = self.p.grant_epoch()
         if self.epoch is not None:
             check(self.epoch == self.p.grant_epoch(), "Права изменились. Проверьте запуск заново")
+        if self.blender is not None:
+            self.head, self.artist = blender_assets.select(self.p, self.left, *self.blender)
         if self.left and self.p.provider == "codex" and self.p.agent:
             from . import codex_profile
 
@@ -182,8 +188,12 @@ class Link:
                         check(isinstance(d, dict) and purpose == ("roster" if d["kind"] == "roster" else "data"),
                               "Неверная цель")
                         check(self.network_peer(peer), "Маршрут изменился")
-                        self.p.receive(peer, d, expected=agreement)
-                        ack = d["id"].encode()
+                        if blender_assets.result(d):
+                            blender_assets.preflight(self.p, peer, d, agreement)
+                            ack = blender_assets.READY
+                        else:
+                            self.p.receive(peer, d, expected=agreement)
+                            ack = d["id"].encode()
                     self.seen(peer, conn)
                 except (
                     KeyError,
@@ -194,6 +204,12 @@ class Link:
                 ):
                     ack = b"rejected"
                 self.last = route(conn)
+                if ack == blender_assets.READY:
+                    await synchronization.write(stream, ack)
+                    await blender_assets.receive(self, conn, peer, d, agreement)
+                    if not self.reconnecting and self.endpoint is endpoint:
+                        self.delivery.delivered(self.last)
+                    return
                 if (raw != PING and ack != b"rejected" and not self.reconnecting
                         and self.endpoint is endpoint):
                     self.delivery.delivered(self.last)
@@ -275,7 +291,7 @@ class Link:
         return worker_lock(folder)
 
     def offers_slot(self, peer):
-        if (not self.share_slot or not self.left or self.epoch != self.p.grant_epoch()
+        if (self.blender is not None or not self.share_slot or not self.left or self.epoch != self.p.grant_epoch()
                 or not self.can_probe(peer)):
             return False
         policy = self.p.policy
@@ -384,6 +400,14 @@ class Link:
                 await send.write_all(wire)
                 await send.finish()
                 ack = await stream.recv().read_to_end(64)
+                packet = synchronization.decode(wire) if row[0] == "answer" else {}
+                if blender_assets.result(packet):
+                    check(ack in (blender_assets.READY, b"rejected"), blender_assets.INVALID)
+                if ack == blender_assets.READY:
+                    check(blender_assets.result(packet), blender_assets.INVALID)
+                    await self.verify()
+                    await blender_assets.transmit(self, conn, peer, packet, agreement)
+                    ack = item.encode()
                 check(ack in (item.encode(), b"rejected"), "Ошибка подтверждения")
                 self.last = route(conn)
                 if ack == item.encode():
@@ -450,6 +474,10 @@ class Link:
                 await asyncio.sleep(0.5)
 
     def permitted(self, task):
+        if self.blender is not None and "blender" not in task:
+            return False
+        if "blender" in task and (self.artist is None or task.get("sender") != self.head):
+            return False
         if self.p.provider in DESKTOP_CLIENTS:
             return False
         if self.epoch is not None and self.epoch != self.p.grant_epoch():
@@ -481,7 +509,19 @@ class Link:
                     (item["id"], int("file" in item)),
                 )
 
-        job = asyncio.create_task(submission.run(before_send, solve, item))
+        async def produce():
+            if "blender" in item:
+                self.artist.verify()
+            answer = await submission.run(before_send, solve, item)
+            if "blender" not in item:
+                return answer
+            await self.verify()
+            check(self.permitted(item) and self.p.running_task(item), "Доступ изменился")
+            files = await self.artist.build(answer, key=self.p.key)
+            check(self.permitted(item) and self.p.running_task(item), "Доступ изменился")
+            return await asyncio.to_thread(blender_git.create, item["id"], files)
+
+        job = asyncio.create_task(produce())
         next_login = time.monotonic() + 15
         try:
             while not job.done():
@@ -613,6 +653,7 @@ class Link:
             }
         return {
             "auto": self.auto,
+            **({"blender_from": self.head} if self.artist else {}),
             "auto_epoch": self.epoch,
             "remaining": self.left,
             "reports": self.reports,

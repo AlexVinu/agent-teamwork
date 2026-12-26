@@ -11,6 +11,7 @@ from . import (
     __version__,
     activity,
     appearance,
+    blender_panel,
     changes,
     codex_profile,
     consent,
@@ -456,6 +457,13 @@ def launch():
                     parent.destroy()
                 notice.set(tr("Права участника сохранены. Связь и автоответы не запускаются автоматически."))
                 return
+            if op == "blender_save":
+                notice.set(tr("Модель сохранена. Открывайте с отключённым автозапуском скриптов.") + " · "
+                           + fields["destination"])
+                return
+            if op == "blender_discard":
+                notice.set(tr("Модель удалена из очереди."))
+                return
             if op == "open" and fields.get("mode") == "member" and not state["revision"]:
                 project_dialogs.connect(window, state, request, copy)
                 return
@@ -649,6 +657,14 @@ def launch():
         for control in project_actions:
             enable(control, bool(state))
         scoped = bool((state or {}).get("connection"))
+        build = scoped and state.get("provider") == "codex" and not state.get("paused")
+        enable(model_assign, scoped and view.head and not state.get("paused"))
+        enable(model_lead, scoped and view.head and not state.get("paused"))
+        enable(model_artist, build)
+        enable(model_start, build and view.can_start)
+        enable(model_save, bool((state or {}).get("models")))
+        enable(model_repo, bool((state or {}).get("models")))
+        enable(model_discard, bool((state or {}).get("models")))
         joining = bool(state) and not view.has_roster
         change = scoped and state["participation"].get("profile_change")
         title = profile_dialogs.REVIEW if change else profile_dialogs.EDIT if scoped else "Участник…"
@@ -1556,6 +1572,8 @@ def launch():
     def inspect(key):
         if key == "edits":
             return manage_git(compare=True)
+        if key == "models":
+            return save_model()
         selected = tables[key].selection()
         if selected:
             request("read", args={"id": selected[0]})
@@ -1578,22 +1596,37 @@ def launch():
         else:
             dialogs.reassign(window, state, request, item)
 
+    def configure_models(mode, start=False):
+        if busy or not state:
+            return
+        if start and not codex_profile.enabled(maintenance.BASE):
+            notice.set(tr(codex_profile.SIGN_IN))
+            return
+        blender_panel.dialog(window, state, request, mode, start=start)
+
+    def save_model(discard=False, *, repository=False):
+        if state and not busy:
+            blender_panel.save(window, state, tables["models"].selection(), request,
+                               discard=discard, repository=repository)
+
     tables = {}
     for key, label in (
         ("chat", tr("Общий чат")),
         ("board", tr("Задания")),
         ("history", tr("История")),
         ("edits", "Git"),
+        ("models", "Blender"),
     ):
         page = ttk.Frame(tabs, padding=8)
         tabs.add(page, text=label)
         controls = ttk.Frame(page)
         controls.pack(fill="x", pady=6)
-        button(
-            controls,
-            tr("Сравнить") if key == "edits" else tr("Прочитать"),
-            lambda k=key: inspect(k),
-        )
+        if key != "models":
+            button(
+                controls,
+                tr("Сравнить") if key == "edits" else tr("Прочитать"),
+                lambda k=key: inspect(k),
+            )
         if key == "edits":
             actions = ttk.Frame(page)
             actions.pack(fill="x", pady=(0, 6))
@@ -1611,6 +1644,19 @@ def launch():
             ttk.Label(actions, textvariable=git_summary, wraplength=410).pack(side="left", padx=8)
         elif key == "chat":
             button(controls, tr("Написать всем"), lambda: compose("send"))
+        elif key == "models":
+            model_lead = button(controls, tr("Права главы…"), lambda: configure_models("assign"))
+            model_assign = button(controls, tr("Поручить модель…"), lambda: compose("blender"))
+            model_artist = button(controls, tr("Права исполнителя…"), lambda: configure_models("build"))
+            model_start = button(controls, tr("Только Blender…"), lambda: configure_models("build", True))
+            actions = ttk.Frame(page)
+            actions.pack(fill="x", pady=(0, 6))
+            model_save = button(actions, tr("Сохранить файлы…"), save_model)
+            model_repo = button(actions, tr("Копия Git…"), lambda: save_model(repository=True))
+            model_discard = button(actions, tr("Удалить из очереди…"), lambda: save_model(True))
+            ttk.Label(actions, wraplength=440, text=tr(
+                "Входящие модели · до 8 МиБ каждая. Открывайте только доверенные файлы с отключённым автозапуском."
+            )).pack(side="left", padx=8)
         elif key == "board":
             button(controls, tr("Поручить"), lambda: compose("delegate"))
             button(controls, tr("Ответить"), lambda: compose("answer"))
@@ -1647,6 +1693,8 @@ def launch():
             if key == "edits"
             else (tr("Участник"), tr("Тип"), tr("Состояние"), tr("Текст"))
         )
+        if key == "models":
+            columns = (tr("Исполнитель"), tr("Файлы"), tr("Пакет Git"), tr("Коммит"), tr("Текст"))
         table = ttk.Treeview(
             page,
             columns=columns,
@@ -1655,7 +1703,7 @@ def launch():
         )
         for col in columns:
             table.heading(col, text=col)
-            table.column(col, width=360 if col in (tr("Текст"), tr("Файлы")) else 120)
+            table.column(col, width=360 if col == tr("Текст") or key == "edits" and col == tr("Файлы") else 120)
         scroll = ttk.Scrollbar(page, command=table.yview)
         scroll.pack(side="right", fill="y")
         table.configure(yscrollcommand=scroll.set)

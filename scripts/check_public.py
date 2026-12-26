@@ -12,6 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "plugins/codex-pair/"
 EXPECTED = {
     PLUGIN + "src/codex_pair/model_cli.py",
+    PLUGIN + "src/codex_pair/blender_assets.py",
+    PLUGIN + "src/codex_pair/blender_git.py",
+    PLUGIN + "src/codex_pair/blender_panel.py",
+    PLUGIN + "src/codex_pair/blender_process.py",
+    PLUGIN + "src/codex_pair/blender_scene.py",
+    PLUGIN + "src/codex_pair/blender_spec.py",
+    "tests/test_blender.py",
     PLUGIN + "src/codex_pair/terminal.py",
     PLUGIN + "src/codex_pair/codex_profile.py",
     PLUGIN + "src/codex_pair/device_check.py",

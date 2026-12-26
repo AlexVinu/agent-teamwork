@@ -109,12 +109,13 @@ def create(root, tip, *, base=None):
                         *revisions, limit=MAX_BUNDLE)
 
 
-def validate_header(raw, tip, base, key):
+def validate_header(raw, tip, base, key, *, objects=None):
     """Allow the negotiated object format and ref only. Git validates the pack itself."""
     check(isinstance(raw, bytes) and 0 < len(raw) <= MAX_BUNDLE, LIMIT)
     header, separator, pack = raw.partition(b"\n\n")
     check(separator and len(header) <= 64 * 1024 and len(pack) > 12 and pack[:4] == b"PACK"
           and 0 < int.from_bytes(pack[8:12], "big") <= MAX_OBJECTS, "Неверная упаковка Git")
+    check(objects is None or int.from_bytes(pack[8:12], "big") == objects, "Лишний объект Git")
     first = ["# v3 git bundle", "@object-format=" + algorithm(tip)]
     lines = header.decode("utf-8").split("\n")
     check(len(lines) >= 3 and lines[:2] == first and lines[-1] == f"{tip} {REF}",
@@ -129,9 +130,9 @@ def validate_header(raw, tip, base, key):
         secret_check(line, key=key)
 
 
-def fetch(root, raw, tip, key, *, base=None, restricted=()):
-    """The root is a private disposable repository, never the owner's object store."""
-    validate_header(raw, tip, base, key)
+def import_objects(root, raw, tip, key, *, base=None, objects=None):
+    """Fetch into scratch only. Callers must still validate their exact content policy."""
+    validate_header(raw, tip, base, key, objects=objects)
     if base is None:
         check(not any(root.iterdir()), "Нужен новый пустой каталог")
         data.git(root, "init", "-q", "--template=", "--object-format=" + algorithm(tip), "-b", "unborn")
@@ -153,6 +154,10 @@ def fetch(root, raw, tip, key, *, base=None, restricted=()):
           "Получена другая ветка")
     if base:
         data.git(root, "merge-base", "--is-ancestor", base, tip)
-    report = inspect(root, tip, key, restricted=restricted, exact=True)
     data.git(root, "fsck", "--strict", "--no-progress", "--no-dangling", "--no-reflogs")
-    return report
+
+
+def fetch(root, raw, tip, key, *, base=None, restricted=()):
+    """The root is a private disposable repository, never the owner's object store."""
+    import_objects(root, raw, tip, key, base=base)
+    return inspect(root, tip, key, restricted=restricted, exact=True)

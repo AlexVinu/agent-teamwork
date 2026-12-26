@@ -14,14 +14,14 @@ from .privacy import secret_check
 
 REMOTE = "git-in/"
 OPS = ("git-send", "git-receive", "git-return", "git-collect")
-LIMITS = {"patch": MAX_WIRE, "snapshot": git_archive.MAX_ARCHIVE,
+LIMITS = {"patch": MAX_WIRE, "snapshot": git_archive.MAX_ARCHIVE, "model": git_bundle.MAX_BUNDLE,
           "history": git_bundle.MAX_BUNDLE, "result": git_bundle.MAX_BUNDLE}
 STALE = "Изменились задача, права или участник. Проверьте заново"
 
 
 def cache(p, kind, digest):
     check(kind in LIMITS and CODE.fullmatch(digest), "Неверная запись передачи")
-    suffix = {"patch": ".patch", "snapshot": ".tar"}.get(kind, ".bundle")
+    suffix = {"patch": ".patch", "snapshot": ".tar", "model": ".model.bundle"}.get(kind, ".bundle")
     return p.state / ("git-" + digest + suffix)
 
 

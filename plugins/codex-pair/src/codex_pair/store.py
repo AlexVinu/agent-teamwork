@@ -16,6 +16,7 @@ import iroh
 
 from . import (
     account,
+    blender_assets,
     governance,
     maintenance,
     permissions,
@@ -262,6 +263,14 @@ class Project:
             peer TEXT PRIMARY KEY,revision INTEGER,digest TEXT,state TEXT
         );
         CREATE TABLE IF NOT EXISTS auto_outbox(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS models(
+            answer TEXT PRIMARY KEY, tip TEXT NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS release_model AFTER UPDATE OF status ON q
+        WHEN OLD.side='out' AND OLD.kind='answer' AND OLD.status='queued' AND NEW.status!='queued'
+        BEGIN
+            DELETE FROM models WHERE answer=OLD.id;
+        END;
         CREATE TRIGGER IF NOT EXISTS forget_completed_reply AFTER UPDATE OF status ON q
         WHEN OLD.status='queued' AND NEW.status!='queued' AND OLD.kind='answer'
         BEGIN
@@ -334,6 +343,8 @@ class Project:
         if not allow_moved:
             self.ensure_active()
         migrate(self)
+        if not allow_moved:
+            blender_assets.prune(self)
 
     def get(self, k, default=None):
         row = self.db.execute("SELECT v FROM state WHERE k=?", (k,)).fetchone()
@@ -727,6 +738,7 @@ class Project:
                 "trail",
                 "source",
                 "outcome",
+                "blender",
             },
             "Лишние поля",
         )
@@ -803,6 +815,8 @@ class Project:
                     check(state in ("queued", "delivered"), "Задача закрыта")
         else:
             check("parent" not in d, "Лишняя ссылка")
+        if "blender" in d:
+            blender_assets.authorize(self, d, peer, side)
         if "file" in d:
             f = d["file"]
             from . import git_edits
@@ -853,12 +867,13 @@ class Project:
         elif "parent" in d:
             self.db.execute("UPDATE q SET status='answered' WHERE id=?", (d["parent"],))
 
-    def receive(self, peer, d, *, expected=None):
+    def receive(self, peer, d, *, expected=None, model=None):
         check(isinstance(peer, str) and peer in self.team and peer != self.code
               and not self.isolated(peer), "Обмен запрещён")
         check(isinstance(d, dict) and isinstance(d.get("id"), str)
               and MSG_ID.fullmatch(d["id"]) and isinstance(d.get("kind"), str)
               and len(encode(d)) <= MAX_WIRE, "Неверный пакет")
+        check((model is not None) == blender_assets.result(d), blender_assets.INVALID)
         if d["kind"] == "roster":
             if "profile" in d:
                 with self.transaction():
@@ -899,6 +914,8 @@ class Project:
                 "Лимит входящих",
             )
             self.insert(peer, "in", d)
+            if model is not None:
+                blender_assets.store(self, d, model)
 
     def worker_status(self, *, include_delivery=False):
         try:
@@ -915,6 +932,8 @@ class Project:
             info.update(auto=False, generating=False, remaining=0, reports=0,
                         model_error="stopped" if self.get("auto_stop") == epoch else "policy")
         team = self.team
+        if not info.get("auto") or info.get("blender_from") not in team:
+            info.pop("blender_from", None)
         info["contacts"] = {
             k: v
             for k, v in info.get("contacts", {}).items()
@@ -963,6 +982,7 @@ class Project:
         ).fetchone()
         check(row, "Нужно открытое входящее задание")
         job = json.loads(row[0])
+        check("blender" not in job, "Запрос модели закреплён за исполнителем")
         trail = job.get("trail", [])
         check(isinstance(trail,list) and len(trail) < 2, "Достигнут предел делегирования")
         check(job["sender"] == row[1] and job["to"] == self.code, "Изменился источник")
@@ -1122,7 +1142,7 @@ class Project:
             moved = 0
             for key, raw in rows:
                 task = json.loads(raw)
-                if {"file", "source", "trail"}.intersection(task) or reassignment.pinned(self, key):
+                if {"file", "source", "trail", "blender"}.intersection(task) or reassignment.pinned(self, key):
                     continue
                 try:
                     self.visible(task)
@@ -1451,6 +1471,7 @@ class Project:
                 "UPDATE q SET status='cancelled',parent=NULL WHERE side='out' AND kind='answer' "
                 "AND status='queued' AND id IN (SELECT id FROM auto_outbox)"
             )
+        blender_assets.prune(self)
 
     def auto_usage(self):
         """Count attempts across restarts without exposing task content."""
@@ -1562,17 +1583,24 @@ class Project:
                 "Задание или разрешение изменилось",
             )
             self.visible(item)
-            result = self.enqueue("answer", answer, parent=item["id"])
+            if "blender" in item:
+                result = blender_assets.reply(self, item, answer)
+            else:
+                result = self.enqueue("answer", answer, parent=item["id"])
             self.db.execute("INSERT INTO auto_outbox VALUES(?)", (result[0]["id"],))
             return result
 
     def finish_delivery(self, peer, key, *, accepted):
         # A previous recipient may still be responding after a manual replacement.
         with self.db:
-            return self.db.execute(
+            model = self.db.execute("SELECT 1 FROM models WHERE answer=?", (key,)).fetchone()
+            changed = self.db.execute(
                 "UPDATE q SET status=? WHERE id=? AND peer=? AND side='out' AND status='queued'",
                 ("delivered" if accepted else "rejected", key, peer),
             ).rowcount
+        if model and changed:
+            blender_assets.prune(self)
+        return changed
 
     def change(self, key, old, new):
         with self.db:
