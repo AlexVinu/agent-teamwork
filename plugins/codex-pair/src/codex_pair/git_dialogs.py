@@ -75,6 +75,7 @@ def popup(window, title):
 def create(window, state, request):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
+    from .planning import areas, candidates
 
     title = tr(TITLES["start"])
     cfg = state.get("git", {})
@@ -93,6 +94,11 @@ def create(window, state, request):
     recipient = ttk.Combobox(panel, state="readonly", values=sorted(members))
     recipient.current(0)
     recipient.pack(fill="x", pady=4)
+    work_area = ttk.Combobox(panel, state="readonly")
+    area_label = ttk.Label(panel, text=tr("Область"))
+    if len(areas(state)) > 1:
+        area_label.pack(anchor="w")
+        work_area.pack(fill="x", pady=(2, 4))
     current = cfg.get("delivery", "manual")
     delivery = delivery_choice(panel, current, locked=current != "manual", refresh=lambda _: toggle())
     directory = ttk.Frame(panel)
@@ -122,6 +128,9 @@ def create(window, state, request):
     files.pack(fill="both", expand=True)
 
     def populate(*_):
+        options = [a for a in areas(state) if recipient.get() in candidates(state, a)]
+        work_area.configure(values=options)
+        work_area.set(options[0] if options else "")
         files.delete(0, "end")
         available = controls.available_files(state, [members[recipient.get()]])
         names[:] = [name for name in available if name in cfg["files"]]
@@ -149,6 +158,11 @@ def create(window, state, request):
                     destination=None if delivery() == "iroh" else path.get().strip(),
                     full_history=full.get(), parallel=parallel.get(), delivery=delivery(),
                     text=text.get("1.0", "end-1c").strip())
+        if work_area.current() < 0:
+            messagebox.showerror(title, tr("Нет доступного исполнителя в этой области"), parent=dialog)
+            return
+        if work_area.get():
+            args["area"] = work_area.get()
         if not (1 <= len(args["files"]) <= 20 and args["text"]) or args["destination"] == "":
             messagebox.showerror(title, tr("Проверьте папку, задание и выбор файлов."), parent=dialog)
             return
@@ -215,6 +229,8 @@ def manage(window, state, request, task, *, compare=False):
     ttk.Label(panel, text=task["agent"] + " · " + activity.title(phase) + " · " + task["scope"]).pack(anchor="w")
     details = ScrolledText(panel, height=15, width=70, wrap="word")
     lines = [state["project"], key, task["source"] + " · " + task["base"], task["branch"]]
+    if task.get("area"):
+        lines.append(tr("Область") + " · " + task["area"])
     if task["directory"]:
         lines.append(task["directory"])
     if task.get("pull"):

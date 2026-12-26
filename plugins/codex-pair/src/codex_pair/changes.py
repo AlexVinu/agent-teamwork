@@ -136,7 +136,8 @@ def snapshots(p, cfg, names):
               for name in names), "Нет разрешения на изменение файла")
     check(current(p) == {k: cfg[k] for k in ("base", "branch")}, "Эталон устарел")
     files = git_data.blobs(p.root, cfg["base"], names, p.key)
-    check(all(read_file(p.root, name).encode() == raw for name, (_, raw) in files.items())
+    check(all(git_data.canonical_text(p.root, name, read_file(p.root, name).encode(), raw) == raw
+              for name, (_, raw) in files.items())
           and not git(p, "status", "--porcelain", "-z", "--", *names), "Есть локальные изменения")
     return files
 
@@ -197,11 +198,17 @@ def assign(p, file, text, to=None, area=None, *, also=None, create_script=False)
         busy = reservations(p).get(file)
         if busy:
             raise ValueError(f"Файл уже занят · {busy['agent']} · задача {busy['id']}")
-        job = p.enqueue("task", PREFIX + text, file=file, to=to, area=area)[0]
-        # The transaction rolls the job back if verification fails.
+        [(peer, packet)] = p.prepare_packets("task", PREFIX + text, file=file, to=to, area=area)
         raw, _ = snapshot(p, cfg, file)
         check(len(raw) <= 10000, "Для автоправки нужен файл до 10 000 байт")
-        check(p.read(job["id"])["file"]["content"].encode() == raw, "Файл изменился")
+        check(git_data.canonical_text(p.root, file, packet["file"]["content"].encode(), raw) == raw,
+              "Файл изменился")
+        packet["file"]["content"] = raw.decode()
+        p.visible(packet)
+        p.insert(peer, "out", packet)
+        job = {"id": packet["id"], "to": p.team[peer]["name"], "status": "queued"}
+        if file.casefold().endswith(".cs"):
+            p.save("edit_script/" + job["id"], True)
         p.db.execute(
             "INSERT INTO edits VALUES(?,?,?,'pending','')",
             (job["id"], file, cfg["base"]),
@@ -249,7 +256,10 @@ def edit_result(p, key, path):
         "Некорректный результат",
     )
     secret_check(content, key=p.key)
-    return job["file"]["content"].encode(), content
+    original = job["file"]["content"].encode()
+    if p.get("edit_script/" + key):
+        content = git_data.script_text(path, original, content.encode()).decode()
+    return original, content
 
 
 def commit(p, key, path, base):

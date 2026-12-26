@@ -146,6 +146,30 @@ class Bundles(ExchangeFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tasks.record(self.p, self.key)["received"]["tip"], response["header"]["tip"])
         self.assertIn("diff --git a/code.py", response["diff"])
 
+    async def test_checkout_and_return_use_attributes_from_the_verified_bundle(self):
+        self.cancel(self.key)
+        p = self.p
+        (p.root / "lib/.gitattributes").write_bytes(b"*.json text eol=crlf\n")
+        changes.git(p, "add", "lib/.gitattributes")
+        changes.git(p, "commit", "-qm", "Windows checkout")
+        self.base = changes.configure(p, "commit", self.names)["base"]
+        self.task = self.start("with-attributes", who="helper", full_history=True)
+        self.key = self.task["id"]
+        self.simulate()
+        name = "lib/settings.json"
+        self.assertEqual((self.folder / name).read_bytes(), b'{"value": 1}\r\n')
+        (self.folder / ".git/config").write_bytes(b"invalid\n")
+        (self.folder / "lib/.gitattributes").write_bytes(b"*.json -text\n")
+        (self.folder / name).write_bytes(b'{"value": 2}\r\n')
+        result, _ = self.simulate(False)
+        self.assertNotIn("\r", result["diff"])
+        reviewed = self.finish(self.key, patch=ex.received(p, self.key))
+        self.assertEqual(reviewed["result"], result["header"]["tip"])
+        git_merge.merge(p, self.key, confirmed=git_merge.merge(p, self.key))
+        self.assertEqual(changes.git(p, "show", "HEAD:" + name), self.expected[name])
+        self.assertEqual((self.root / name).read_bytes(), b'{"value": 2}\r\n')
+        self.assertEqual(changes.git(p, "status", "--porcelain"), b"")
+
     async def test_limits_before_checkout_and_permitted_object_format(self):
         raw = bundle.create(self.root, self.base)
         with patch.object(bundle, "MAX_ITEM", 3), self.assertRaises(ValueError):

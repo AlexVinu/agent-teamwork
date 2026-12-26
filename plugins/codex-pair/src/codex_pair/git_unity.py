@@ -83,7 +83,7 @@ def create(task, text, key):
           and set(answer["files"]) == {name}, INVALID)
     body = answer["files"][name]
     check(isinstance(body, str) and body.strip(), INVALID)
-    raw = data.file_content(name, body.encode(), key)
+    raw = data.file_content(name, data.script_text(name, b"", body.encode()), key)
     data.unchanged_identity(name, b"", raw)
     return {name: ("100644", raw), name + ".meta": ("100644", metadata(task["guid"]))}
 
@@ -107,7 +107,8 @@ def check_target(p, task, target, *, undo=False):
     name = task["new_script"]
     if bool(task.get("deletes_script")) != undo:
         files = data.blobs(p.root, target, paths(name), p.key)
-        check(all(read_file(p.root, path).encode() == raw for path, (_, raw) in files.items())
+        check(all(data.canonical_text(p.root, path, read_file(p.root, path).encode(), raw) == raw
+                  for path, (_, raw) in files.items())
               and files[name + ".meta"][1] == metadata(task["guid"])
               and data.digest(files[name][1]) == task["script_sha256"], INVALID)
     else:

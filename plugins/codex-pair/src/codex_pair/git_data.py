@@ -113,8 +113,7 @@ def run(root, *args, data=b"", index=None, date=None, codes=(0,), limit=MAX_WIRE
         env.update(github_env(), GIT_ALLOW_PROTOCOL="https", GCM_INTERACTIVE="never")
     command = [
         executable, "--no-pager", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
-        "-c", "core.attributesFile=" + os.devnull, "-c", "core.autocrlf=false", "-c", "core.quotePath=false",
-        "-c", "core.whitespace=cr-at-eol",
+        "-c", "core.attributesFile=" + os.devnull, "-c", "core.whitespace=cr-at-eol", "-c", "core.quotePath=false",
         "-c", "submodule.recurse=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
         "-c", "commit.gpgSign=false", "-c", "protocol.allow=never", *transport, *args,
     ]
@@ -246,6 +245,10 @@ def write_tree(root, files, parent=None):
             mode, raw = files[name]
             check(mode in MODES, "Неверный режим файла")
             blob = oid(git(root, "hash-object", "-w", "--stdin", data=raw))
+            if parent and b"\r\n" in raw:
+                # Never silently change an approved patch or leave the checkout dirty.
+                stored = git(root, "hash-object", "--path=" + safe_name(name), "--stdin", data=raw)
+                check(oid(stored) == blob, "Окончания строк не совпадают с правилами Git")
             entries.extend(f"{mode} {blob}\t{name}\0".encode())
         git(root, "update-index", "-z", "--index-info", data=entries, index=index)
         if parent:
@@ -267,7 +270,34 @@ def seed(root, files, *, checkout=False):
     return commit
 
 
-def copy_files(folder, original, *, trusted, key):
+def canonical_text(root, name, raw, original):
+    """Only accept CRLF conversion if Git would actually store these exact LF bytes."""
+    if raw == original or b"\r\n" not in raw or b"\r" in original:
+        return raw
+    normalized = raw.replace(b"\r\n", b"\n")
+    if b"\r" in normalized or raw.count(b"\n") != raw.count(b"\r\n"):
+        return raw
+    converted = git(root, "hash-object", "--path=" + safe_name(name), "--stdin", data=raw)
+    if converted == git(root, "hash-object", "--no-filters", "--stdin", data=normalized):
+        return normalized
+    return raw
+
+
+def script_text(name, before, raw):
+    """Preserve UTF-8 markers and consistent line endings for full C# text answers."""
+    if not name.casefold().endswith(".cs"):
+        return raw
+    bom = b"\xef\xbb\xbf"
+    if before.startswith(bom) and not raw.startswith(bom):
+        raw = bom + raw
+    if b"\r" not in before:
+        return raw.replace(b"\r\n", b"\n")
+    if b"\r\n" in before and b"\n" not in before.replace(b"\r\n", b""):
+        return raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    return raw
+
+
+def copy_files(folder, original, *, trusted, key, attributes=None):
     """Read selected files only. A worker-controlled .git is never consulted."""
     if not trusted:
         permitted = {str(parent.as_posix()) for name in original for parent in Path(name).parents}
@@ -283,8 +313,10 @@ def copy_files(folder, original, *, trusted, key):
                 check((here / name).relative_to(folder).as_posix() in original,
                       "Лишний файл в снимке")
     result = {}
-    for name, (mode, _) in original.items():
+    for name, (mode, before) in original.items():
         raw = read_file(folder, name).encode()
+        if attributes is not None:
+            raw = canonical_text(attributes, name, raw, before)
         if os.name != "nt":
             executable = bool((folder / name).stat().st_mode & 0o100)
             check(executable == (mode == "100755"), "Изменение режима файла запрещено")

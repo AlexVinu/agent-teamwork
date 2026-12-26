@@ -32,18 +32,19 @@ def summary(task):
     if not state:
         return None
     header = state["request"]
-    return {"reviewer": header["to"], "request": digest(header), "commit": header["commit"],
+    return {**({"area": header["area"]} if "area" in header else {}),
+            "reviewer": header["to"], "request": digest(header), "commit": header["commit"],
             "target": header["target"], "tree": header["tree"], "diff_sha256": header["sha256"],
             "files": header["files"], "delivered": state["delivered"], "response": state.get("response")}
 
 
-def check_owner(p, task, reviewer, files):
+def check_owner(p, task, reviewer, files, area=None):
     tasks.owner(p)
     changes.require_exchange(p, task)
     check(task["state"] == "review" and reviewer not in (task["peer"], p.code)
           and files == sorted(task["changes"]), "Нужен другой участник и точный список изменений")
     tasks.basis(p, task)
-    tasks.rights(p, reviewer, files)
+    tasks.rights(p, reviewer, files, area)
     ex.recipient(p, identity(p, reviewer))
 
 
@@ -52,7 +53,7 @@ def approved(p, task, view):
     review = summary(task)
     if not review:
         return None
-    check_owner(p, task, review["reviewer"], review["files"])
+    check_owner(p, task, review["reviewer"], review["files"], review.get("area"))
     request = task["peer_review"]["request"]
     response = review["response"]
     check(request["id"] == task["id"] and request["from"] == p.code
@@ -75,7 +76,7 @@ def received(p, key, *, required=True):
           and record["request"]["roster"] == sync.digest(p.doc), STALE)
     header = record["request"]
     ex.recipient(p, identity(p, header["from"]))
-    ex.worker_rights(p, header["from"], header["files"])
+    ex.worker_rights(p, header["from"], header["files"], header.get("area"))
     return record
 
 
@@ -115,14 +116,14 @@ def guard(p, plan):
     op, key, peer, files = (plan[k] for k in ("op", "id", "peer", "files"))
     if op in (ASK, COLLECT):
         task = tasks.record(p, key)
-        check_owner(p, task, peer, files)
+        check_owner(p, task, peer, files, plan.get("area"))
         active = summary(task)
         current = active["request"] if active else None
         check(current == plan["previous"] or (op == ASK and current == digest(plan["header"])), STALE)
         check(task["result"] == plan["commit"] and tasks.ref_tip(p.root, task["branch"]) == plan["commit"]
               and tasks.ref_tip(p.root, task["source"]) == plan["target"], STALE)
         return task
-    ex.worker_rights(p, peer, files)
+    ex.worker_rights(p, peer, files, plan.get("area"))
     item = received(p, key, required=op == ANSWER)
     current = digest(item["request"]) if item else None
     check(current == plan["previous"] and (not item or item["request"]["from"] == peer), STALE)
@@ -143,10 +144,14 @@ def prepare(p, op, args):
         if op == COLLECT:
             check(prior, "Сначала отправьте запрос ревью")
             peer = prior["reviewer"]
+            area = prior.get("area")
         else:
             peer = p.resolve(args["reviewer"])
+            area = args.get("area")
+        if area is not None:
+            plan["area"] = area
         files = sorted(task.get("changes", {}))
-        check_owner(p, task, peer, files)
+        check_owner(p, task, peer, files, area)
         review, _ = git_merge.evaluate(p, task, preview_only=True)
         check(review["clean"] and files == sorted(review["changes"]), "Сначала разрешите конфликт")
         plan.update(identity(p, peer), files=files, previous=prior["request"] if prior else None,
@@ -170,6 +175,9 @@ def prepare(p, op, args):
         old = item["request"] if item else None
         peer = p.resolve(args["sender"]) if op == READ else old["from"]
         files = data.paths(args["files"]) if op == READ else old["files"]
+        area = args.get("area") if op == READ else old.get("area")
+        if area is not None:
+            plan["area"] = area
         plan.update(identity(p, peer), files=files, previous=digest(old) if old else None)
         if op == ANSWER:
             raw = verdict(p, args["decision"], args.get("text", ""))

@@ -116,7 +116,7 @@ def delivery(p, packet):
         tasks.basis(p, task)
 
 
-def response(original, text, key):
+def response(original, text, key, *, root=None):
     """Use Git to derive and verify the exact patch from the supplied file texts."""
     answer = synchronization.decode(text.encode())
     if set(answer) == {"patch"}:
@@ -127,7 +127,11 @@ def response(original, text, key):
     edited = dict(original)
     for name, body in answer["files"].items():
         check(isinstance(body, str) and body.strip(), REPLY)
-        raw = data.file_content(name, body.encode(), key, syntax=True)
+        before = original[name][1]
+        raw = data.script_text(name, before, body.encode())
+        if root is not None:
+            raw = data.canonical_text(root, name, raw, before)
+        raw = data.file_content(name, raw, key, syntax=True)
         edited[name] = original[name][0], raw
     patch = data.patch_for(original, edited, key)
     return data.apply_patch(original, patch, key), patch
@@ -158,7 +162,7 @@ def integrate(p):
             updates = git_unity.create(task, reply["text"], p.key)
             task["script_sha256"] = data.digest(updates[task["new_script"]][1])
         else:
-            updates, patch = response(original, reply["text"], p.key)
+            updates, patch = response(original, reply["text"], p.key, root=p.root)
         tree = data.write_tree(p.root, updates, task["base"])
         if task.get("new_script"):
             git_unity.changes(p.root, task["base"], tree, task, p.key)

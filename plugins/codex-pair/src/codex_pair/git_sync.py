@@ -41,7 +41,7 @@ def guard(p, plan):
               and ex.matches(task, full, owner=True)
               and (task.get("sent", {}).get("delivered") or task.get("received"))
               and task["epoch"] == p.grant_epoch() and task["revision"] == p.doc["revision"], ex.STALE)
-        cfg = tasks.rights(p, peer, plan["files"])
+        cfg = tasks.rights(p, peer, plan["files"], plan.get("area"))
         check(cfg["branch"] == task["source"], ex.STALE)
         if "version" in plan:
             check(full and cfg["base"] == plan["version"] == plan["commit"], ex.STALE)
@@ -52,9 +52,9 @@ def guard(p, plan):
                   ex.STALE)
     else:
         task = ex.remote_task(p, plan["id"])
-        ex.worker_rights(p, peer, plan["files"])
+        ex.worker_rights(p, peer, plan["files"], plan.get("area"))
         check(task["scope"] == ("history" if full else "snapshot"), ex.STALE)
-    check(task["peer"] == peer and task["files"] == plan["files"]
+    check(task["peer"] == peer and task["files"] == plan["files"] and task.get("area") == plan.get("area")
           and common(task, full) == plan["initial"], ex.STALE)
     return task
 
@@ -142,6 +142,8 @@ def prepare(p, op, args):
         "agent": p.team.get(task["peer"], {}).get("name"), "initial": common(task, full),
         "files": task["files"],
     }
+    if task.get("area"):
+        plan["area"] = task["area"]
     version = args.get("version")
     if version is not None:
         check(full and git_bundle.algorithm(version) == git_bundle.algorithm(plan["initial"]),

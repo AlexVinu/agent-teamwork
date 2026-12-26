@@ -60,9 +60,10 @@ def load(p, kind, header):
     return raw
 
 
-def worker_rights(p, peer, names):
+def worker_rights(p, peer, names, area=None):
     """The one-task approval covers only the external received copy, never p.root."""
-    check(governance.own_resources(p.doc, peer) and eligible(p.team, peer, p.code, None),
+    tasks.check_area(area)
+    check(governance.own_resources(p.doc, peer) and eligible(p.team, peer, p.code, area),
           "Участник не может выдавать задания")
     check(permissions.allowed(p.policy, peer, "in", "task")
           and permissions.allowed(p.policy, peer, "out", "answer"), "Проверьте права исполнителя")
@@ -97,7 +98,7 @@ def incoming(p, key=None):
                 if task.get("overlap") and not task.get("closed"):
                     try:
                         approved = remote_task(p, task["id"])
-                        worker_rights(p, approved["peer"], approved["files"])
+                        worker_rights(p, approved["peer"], approved["files"], approved.get("area"))
                     except ValueError:
                         pass
                     else:
@@ -158,12 +159,14 @@ def guard(p, plan):
             busy = tasks.overlaps(changes.reservations(p), task["files"], task["id"])
             check(busy == plan.get("holders", {}) and busy.keys() <= set(plan.get("overlap", [])), STALE)
     else:
-        worker_rights(p, peer, plan["files"])
+        worker_rights(p, peer, plan["files"], plan.get("area"))
         task = remote_task(p, plan["id"], required=plan["op"] == "git-return")
         if task:
             check(task["peer"] == peer and task["files"] == plan["files"]
                   and task["scope"] == ("history" if plan["full"] else "snapshot")
                   and task["directory"] == plan["directory"], STALE)
+    if task:
+        check(task.get("area") == plan.get("area"), STALE)
     return task
 
 
@@ -197,6 +200,8 @@ def intent(p, plan):
         "project": p.doc["owner"], "from": p.code if outgoing else plan["peer"],
         "to": plan["peer"] if outgoing else p.code,
     }
+    if plan.get("area"):
+        result["area"] = plan["area"]
     if "since" in plan:
         result.update(since=plan["since"], common=plan["common"])
     if plan.get("overlap") and plan["op"] in ("git-send", "git-receive"):
@@ -254,10 +259,15 @@ def prepare(p, op, args):
     if op == "git-receive":
         peer = p.resolve(args["sender"])
         names = data.paths(args["files"])
+        tasks.check_area(args.get("area"))
+        if args.get("area"):
+            plan["area"] = args["area"]
         plan.update(directory=str(destination(p, key, args["destination"])))
     else:
         task = remote_task(p, key) if op == "git-return" else tasks.record(p, key)
         peer, names = task["peer"], task["files"]
+        if task.get("area"):
+            plan["area"] = task["area"]
         if op != "git-return":
             changes.require_exchange(p, task)
         check(matches(task, full, owner=op != "git-return"),
@@ -374,7 +384,7 @@ def persist(p, plan, header, raw):
                 "id": key, "project": str(p.root), "profile": p.code, "peer": plan["peer"],
                 "revision": p.doc["revision"], "epoch": p.grant_epoch(), "directory": str(target),
                 "folder_id": [info.st_dev, info.st_ino], "files": plan["files"], "scope": plan["kind"],
-                "created": header.get("created"),
+                "created": header.get("created"), "area": plan.get("area"),
                 "header": header, "snapshot": header["snapshot"], **extra,
             })
 

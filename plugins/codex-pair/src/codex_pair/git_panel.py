@@ -44,7 +44,8 @@ def perform(p, action, args, *, confirmed=None):
     """Network actions require a separately confirmed, locally reconstructed plan."""
     tasks.owner(p)
     check(isinstance(action, str) and action in FIELDS and isinstance(args, dict)
-          and args.keys() == FIELDS[action], INVALID)
+          and (args.keys() == FIELDS[action]
+               or (action == "start" and args.keys() == FIELDS[action] | {"area"})), INVALID)
     plan = None
     if confirmed is not None:
         check(action != "review" and isinstance(confirmed, dict)

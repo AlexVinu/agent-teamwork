@@ -101,8 +101,9 @@ def exercise_git(window, invoke):
     dialog = window.grab_current()
     dialog.update_idletasks()
     assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
-    member, delivery = [w for w in widgets(dialog) if w.winfo_class() == "TCombobox"]
+    member, area, delivery = [w for w in widgets(dialog) if w.winfo_class() == "TCombobox"]
     assert member.get() == "beta"
+    assert area.get() == "art"
     delivery.current(2)
     delivery.event_generate("<<ComboboxSelected>>")
     assert next(w for w in widgets(dialog) if w.winfo_class() == "TEntry").instate(["disabled"])
@@ -115,7 +116,7 @@ def exercise_git(window, invoke):
     op, fields = captured.pop()
     assert op == "preview_git" and fields["action"] == "start" and fields["args"] == {
         "delivery": "iroh", "files": files, "destination": None, "to": "beta",
-        "text": "Update", "parallel": True, "full_history": False,
+        "text": "Update", "parallel": True, "full_history": False, "area": "art",
     }
     task = dict(id="1"*32, directory=None, files=files, live=True, agent="beta", state="review",
                 received=True, sent=True, delivery="iroh", scope="snapshot", requested=False,

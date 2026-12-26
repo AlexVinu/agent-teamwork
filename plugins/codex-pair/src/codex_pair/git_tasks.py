@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import changes, git_data as data, git_unity, governance, maintenance, permissions
 from .files import MSG_ID, check, safe_name
-from .membership import eligible, private_file
+from .membership import LABEL, eligible, private_file
 from .privacy import secret_check
 
 PREFIX = "git-task/"
@@ -66,6 +66,8 @@ def cards(p, *, panel=False):
                           (task["peer"] != p.code and not p.allowed(task["peer"]))):
             continue
         card = {k: task[k] for k in ("id", "state", "scope", "agent", "base")}
+        if task.get("area"):
+            card["area"] = task["area"]
         card.update(
             count=len(task["files"]), delivery=task.get("delivery", "manual"),
             sent=task.get("sent", {}).get("delivered", False), received=bool(task.get("received")),
@@ -130,9 +132,16 @@ def close_for_reference(p):
         save(p, dict(task, state="closed"))
 
 
+def check_area(area):
+    if area is not None:
+        check(isinstance(area, str) and LABEL.fullmatch(area), "Неверная область")
+        secret_check(area)
+
+
 def rights(p, peer, names, area=None):
     """Check all paths and both directions before reading the first file."""
     owner(p)
+    check_area(area)
     team = p.team
     check(peer in team and peer != p.code and p.allowed(peer) and p.confirmed(peer),
           "Проверьте участника, карантин и синхронизацию")
@@ -231,14 +240,14 @@ def directory(p, path):
     return target
 
 
-def _start(p, to, destination, files, text, full_history, parallel, key, delivery):
+def _start(p, to, destination, files, text, full_history, parallel, key, delivery, area=None):
     names = data.paths(files)
     check(isinstance(to, str) and type(full_history) is bool and type(parallel) is bool,
           "Проверьте параметры задачи")
     check(isinstance(text, str) and text.strip() and len(text) <= 16000, "Введите текст задания")
     secret_check(text, key=p.key)
     peer = p.resolve(to)
-    cfg = rights(p, peer, names)
+    cfg = rights(p, peer, names, area)
     configured = cfg.get("delivery", "manual")
     if delivery is None:
         delivery = configured
@@ -274,6 +283,8 @@ def _start(p, to, destination, files, text, full_history, parallel, key, deliver
         from . import git_exchange, synchronization
 
         git_exchange.recipient(p, dict(plan, roster=synchronization.digest(p.doc)))
+    if area:
+        plan["area"] = area
     original = originals(p, cfg, names)
     plan["original"] = fingerprints(original)
     if cfg["mode"] in changes.GITHUB_MODES:
@@ -283,18 +294,18 @@ def _start(p, to, destination, files, text, full_history, parallel, key, deliver
 
 
 def start(p, to, destination, files, text, *, full_history=False, parallel=False, delivery=None,
-          confirmed=None):
+          area=None, confirmed=None):
     """Reserve durably before creating files. An interrupted copy is never discarded."""
     check(confirmed is None or isinstance(confirmed, dict), "Проверьте параметры задачи")
     key = secrets.token_hex(16) if confirmed is None else confirmed.get("id")
     if confirmed is not None and "github" in confirmed:
         from . import git_hub
         with p.transaction():
-            plan, _ = _start(p, to, destination, files, text, full_history, parallel, key, delivery)
+            plan, _ = _start(p, to, destination, files, text, full_history, parallel, key, delivery, area)
             check(confirmed == plan, STALE)
         git_hub.verify(p, plan["github"])
     with p.transaction():
-        plan, original = _start(p, to, destination, files, text, full_history, parallel, key, delivery)
+        plan, original = _start(p, to, destination, files, text, full_history, parallel, key, delivery, area)
         if confirmed is None:
             return plan
         check(plan == confirmed, "Изменились параметры задачи. Проверьте заново")
@@ -373,11 +384,15 @@ def prepare(p, task, patch):
     local = patch is None
     if local:
         folder = checkout(p, task)
-        edited = data.copy_files(folder, original, trusted=task["scope"] == "worktree", key=p.key)
+        worktree = task["scope"] == "worktree"
+        edited = data.copy_files(folder, original, trusted=worktree, key=p.key,
+                                 attributes=p.root if worktree else None)
         patch = data.patch_for(original, edited, p.key)
     result = data.apply_patch(original, patch, p.key)
     plan = {key: task[key] for key in ("id", "project", "profile", "revision", "epoch", "text",
                                        "agent", "peer", "base", "source", "branch", "scope", "files")}
+    if task.get("area"):
+        plan["area"] = task["area"]
     via_peer = task.get("received_patch", task.get("received", {})).get("sha256") == data.digest(patch)
     plan.update(target=task.get("reference_base", task["base"]),
                 origin=task["directory"] if local else "iroh" if via_peer else "patch", bytes=len(patch),

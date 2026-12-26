@@ -43,6 +43,17 @@ def checkout(isolated, folder, base, branch):
     data.git(folder, "checkout-index", "--all")
 
 
+def attribute_source(isolated, base):
+    """Materialize only the verified attribute files for Git's clean conversion."""
+    paths = data.git(isolated, "ls-tree", "-r", "-z", "--name-only", base, limit=bundle.MAX_BYTES)
+    rules = [name for name in paths.split(b"\0") if name.rsplit(b"/", 1)[-1] == b".gitattributes"]
+    if not rules:
+        return None
+    data.git(isolated, "read-tree", base)
+    data.git(isolated, "checkout-index", "-z", "--stdin", data=b"\0".join(rules) + b"\0")
+    return isolated
+
+
 def install(p, plan, header, raw, folder):
     """Populate only a new local copy from the independently verified repository."""
     base = header["snapshot"]
@@ -61,7 +72,8 @@ def install(p, plan, header, raw, folder):
         canonical = bundle.create(isolated, base) if common else raw
         original = data.blobs(isolated, base, plan["files"], p.key)
         checkout(isolated, folder, base, "teamwork/work-" + plan["id"])
-        check(data.copy_files(folder, original, trusted=True, key=p.key) == original,
+        attributes = attribute_source(isolated, base)
+        check(data.copy_files(folder, original, trusted=True, key=p.key, attributes=attributes) == original,
               "При выгрузке изменились файлы")
         return canonical
 
@@ -79,7 +91,8 @@ def reply(p, plan, task, raw):
         isolated = Path(work)
         bundle.fetch(isolated, raw, base, p.key, restricted=restricted(p, task["peer"]))
         original = data.blobs(isolated, base, task["files"], p.key)
-        edited = data.copy_files(tasks.checkout(p, task), original, trusted=True, key=p.key)
+        edited = data.copy_files(tasks.checkout(p, task), original, trusted=True, key=p.key,
+                                 attributes=attribute_source(isolated, base))
         patch = data.patch_for(original, edited, p.key)
         updates = data.apply_patch(original, patch, p.key)
         tip = result_commit(isolated, task, updates)

@@ -136,6 +136,7 @@ def parse():
     start.add_argument("destination", type=Path, nargs="?", help="Папка локальной копии, кроме iroh")
     start.add_argument("--file", action="append", required=True, dest="files")
     start.add_argument("--text", required=True)
+    start.add_argument("--area", help="Согласованная область работы исполнителя")
     start.add_argument("--full-history", action="store_true",
                        help="Весь проект с историей, только при полном доверии")
     start.add_argument("--parallel", action="store_true", help="Разрешить показанные пересечения")
@@ -181,6 +182,8 @@ def parse():
         if action_name in ("git-receive", "git-receive-review"):
             command.add_argument("sender")
         command.add_argument("id")
+        if action_name in ("git-receive", "git-request-review", "git-receive-review"):
+            command.add_argument("--area", help="Согласованная область задания или ревью")
         if action_name == "git-request-review":
             command.add_argument("reviewer")
         if action_name == "git-receive-review":
