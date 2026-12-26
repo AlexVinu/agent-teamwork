@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-from . import governance, maintenance, quarantine, synchronization
+from . import governance, maintenance, project_roster, quarantine, synchronization
 from .files import check
 from .link import Link
 from .native import status_io
@@ -64,14 +64,22 @@ class LocalLink(Link):
                 if peer == self.p.code or peer not in current["members"] or self.p.isolated(peer):
                     continue
                 other = link.p.doc
-                if other.get("owner")!=current["owner"] or other["revision"]<current["revision"]:
+                if other.get("owner") != current["owner"]:
+                    continue
+                if other["revision"] < current["revision"] and not project_roster.other_branch(
+                    current, self.p.code, peer, other["revision"], synchronization.digest(other)
+                ):
+                    continue
+                if project_roster.restricted(other) and other["audience"] != "*":
+                    # The head can only get a newer full directory from another head.
                     continue
                 if self.p.code in other.get("suspended",[]):
                     if peer in governance.heads(other):
                         quarantine.accept(self.p,peer,quarantine.notice(link.p,self.p.code))
                     raise ValueError(quarantine.PAUSED)
-                if other!=current:
-                    current=synchronization.reconcile(self.p,peer,other)
+                if not project_roster.compatible(current, other):
+                    shared = project_roster.for_peer(other, self.p.code)
+                    current=synchronization.reconcile(self.p,peer,shared)
             return current
         owner = self.hub.links.get(current["owner"])
         if owner is None or owner is self:
@@ -90,7 +98,8 @@ class LocalLink(Link):
             # a new roster inside a transaction that may be rolled back.
             current = self.p.doc if self.p.db.in_transaction else self.synchronize()
             source = self.hub.links.get(task["sender"])
-            if source and (source.p.doc != current or source.p.paused() or source.p.isolated(self.p.code)):
+            if source and (not project_roster.compatible(source.p.doc, current)
+                           or source.p.paused() or source.p.isolated(self.p.code)):
                 return False
             return super().permitted(task)
         except (ValueError, KeyError, TypeError, sqlite3.Error):
@@ -117,19 +126,21 @@ class LocalLink(Link):
             return
         # An absent owner cannot resolve a fork. Keep the packet queued.
         current = self.synchronize()
-        check(current == dest.synchronize(), "Сначала синхронизируйте состав")
+        destination = dest.synchronize()
+        check(project_roster.compatible(current, destination),
+              "Сначала синхронизируйте состав")
         if item is None and not (self.can_probe(peer) and dest.can_probe(sender)):
             return
         if governance.modern(current):
             check(not self.p.paused() and not dest.p.paused(), quarantine.PAUSED)
             synchronization.record(self.p,peer,current,"current")
-            synchronization.record(dest.p,sender,current,"current")
+            synchronization.record(dest.p,sender,destination,"current")
         if item is not None:
             wire = self.p.prepare_delivery(peer, item, expected=current)
             if wire is None:
                 return
             try:
-                dest.p.receive(sender, json.loads(wire), expected=current)
+                dest.p.receive(sender, json.loads(wire), expected=destination)
             except (ValueError, TypeError, KeyError, sqlite3.IntegrityError):
                 self.p.finish_delivery(peer, item, accepted=False)
                 return
@@ -240,7 +251,7 @@ class LocalHub:
                     quarantine.accept(p, actor, notice)
                     link.contacts.clear()
                 else:
-                    p.adopt(doc, owner)
+                    p.adopt(project_roster.for_peer(doc, key), owner)
                     for peer in doc.get("suspended", []):
                         link.contacts.pop(peer, None)
                 delivered.append(key)

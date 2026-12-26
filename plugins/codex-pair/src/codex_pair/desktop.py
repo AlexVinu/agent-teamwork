@@ -24,6 +24,7 @@ from . import (
     permissions,
     planning,
     presets,
+    project_dialogs,
     reassignment,
     screens,
     team_controls,
@@ -184,10 +185,18 @@ def launch():
                 return
             busy = False
             previous = state
+            if op == "project_session":
+                fields["session"].close()
             try:
                 result = future.result()
             except Exception as error:  # noqa: BLE001 - show worker errors in the window
                 notice.set(tr(safe_error(error)))
+                if op in ("project_session", "local_project", "preview_local_project", "project_manage") or (
+                    op == "open" and fields.get("project_title")
+                ):
+                    messagebox.showerror(tr("Проект"), tr(safe_error(error)), parent=window)
+                    if op in ("project_session", "local_project"):
+                        request("status")
                 if parent is not None and parent.winfo_exists():
                     parent.grab_set()
                     messagebox.showerror(
@@ -219,6 +228,20 @@ def launch():
                     dialogs.assembly_summary(result),
                     lambda: request("assemble", **fields, confirmed=result),
                 )
+                return
+            if op == "preview_local_project":
+                notice.set(tr("Проверьте параметры"))
+                dialogs.confirm(
+                    window, tr("Подключить профиль этого компьютера"), project_dialogs.local_summary(result),
+                    lambda: request("local_project", **fields, confirmed=result),
+                )
+                return
+            if op == "preview_project_resolution":
+                if parent is not None and parent.winfo_exists():
+                    dialogs.confirm(
+                        parent, tr("Согласовать состав…"), project_dialogs.resolution_summary(result),
+                        lambda: request("project_resolution", parent=parent, **fields, confirmed=result),
+                    )
                 return
             if op == "lookup_neighbor":
                 member_editor.editor(
@@ -383,6 +406,27 @@ def launch():
                 notice.set(tr("Проект · ") + state["project"])
             render()
             settings.update(previous, state)
+            if op == "project_resolution":
+                if parent is not None and parent.winfo_exists():
+                    parent.destroy()
+                notice.set(tr("Изменения будут доставлены участникам при следующей связи."))
+                return
+            if op == "open" and fields.get("mode") == "member" and not state["revision"]:
+                project_dialogs.connect(window, state, request, copy)
+                return
+            if op in ("project_session", "local_project"):
+                message = {
+                    "joined": "Участник подключён. Для обмена выберите «Права» и запустите связь.",
+                    "declined": "Вступление отклонено.",
+                    "unconfirmed": "Участник добавлен. Подтверждение доставки не получено.",
+                    "stopped": "Окно подключения закрыто. Проверьте текущий состав.",
+                }[state["result"] or "joined"]
+                notice.set(tr(message))
+                if op == "local_project" or state["result"] == "joined":
+                    messagebox.showinfo(tr("Проект"), tr(message) + "\n" + tr(project_dialogs.LIMITS), parent=window)
+                elif state["result"] == "unconfirmed":
+                    messagebox.showwarning(tr("Проект"), tr(message), parent=window)
+                return
             if op == "apply_git":
                 done = state["result"]
                 if tables["edits"].exists(done["id"]):
@@ -559,9 +603,17 @@ def launch():
                and cfg.get("delivery") != "local")
         for control in project_actions:
             enable(control, bool(state))
+        scoped = bool((state or {}).get("connection"))
+        joining = bool(state) and not view.has_roster
+        member_button.configure(text=tr("Подключиться…" if joining else "Участник…"))
+        enable(member_button, joining or (view.owner and not scoped))
+        invite_button.configure(text=tr("Пригласить…" if scoped else "QR / ссылка"))
+        enable(invite_button, bool(state) and (view.head if scoped else True))
+        enable(join_file, bool(state) and not scoped)
+        enable(join_json, bool(state) and not scoped)
         git_summary.set(git_dialogs.availability(state) if state else "")
         enable(quarantine_button, view.head)
-        enable(copy_settings_button, view.has_roster)
+        enable(copy_settings_button, view.has_roster and not scoped)
         connection.set(view.connection)
         auto_summary.set(view.automatic)
         stats.set(view.stats)
@@ -576,7 +628,9 @@ def launch():
             return
         path = filedialog.askdirectory(mustexist=True)
         if path:
-            if mode == "owner":
+            if mode == "project":
+                project_dialogs.create(window, path, request)
+            elif mode == "owner":
                 team_controls.create(window, path, request)
             else:
                 request("open", root=path, mode=mode, name=None)
@@ -685,6 +739,7 @@ def launch():
         lambda _: request("open", root=folders.get(), mode="existing"),
     )
     button(bar, tr("Открыть…"), lambda: choose("existing"))
+    button(bar, tr("Новый проект"), lambda: choose("project"))
     button(bar, tr("Создать команду"), lambda: choose("owner"))
     button(bar, tr("Я участник"), lambda: choose("member"))
 
@@ -875,6 +930,9 @@ def launch():
             notice.set(tr("Выберите агента"))
             return
         key = selected[0]
+        if key not in state["team"]:
+            notice.set(tr("Связь только с главами"))
+            return
         popup = tk.Toplevel(window)
         popup.title(tr("Агент · ") + state["team"][key]["name"])
         body = ScrolledText(popup, width=68, height=21, wrap="word", padx=12, pady=12)
@@ -994,6 +1052,9 @@ def launch():
 
         if busy or not state:
             return
+        if state.get("connection"):
+            project_dialogs.invite(window, state, request, copy)
+            return
         if governance.own_resources(state["invite"], state["public_id"]):
             active = state.get("active_link")
             if active and int(active.rsplit("/", 1)[1]) > time.time():
@@ -1066,12 +1127,18 @@ def launch():
     def change_member(remove=False):
         if busy:
             return
+        if not state["revision"]:
+            project_dialogs.connect(window, state, request, copy)
+            return
         if remove:
             selected = team.selection()
             if not selected:
                 notice.set(tr("Выберите участника"))
                 return
             key = selected[0]
+            if state.get("connection"):
+                project_dialogs.manage(window, state, key, "remove", request)
+                return
             name = state["team"][key]["name"]
             if governance.modern(state["invite"]):
                 request(
@@ -1111,6 +1178,9 @@ def launch():
 
     def add_neighbor():
         if busy:
+            return
+        if state.get("connection"):
+            project_dialogs.invite(window, state, request, copy, local=True)
             return
         choices = state.get("neighbors", [])
         if not choices:
@@ -1202,6 +1272,9 @@ def launch():
             return
         key = selection[0]
         enabled = key not in state["isolated"]
+        if state.get("connection"):
+            project_dialogs.manage(window, state, key, "hold" if enabled else "release", request)
+            return
         if governance.modern(state["invite"]):
             request(
                 "preview_settings",
@@ -1311,11 +1384,11 @@ def launch():
         hide_project,
         button(actions, tr("Мой пресет"), preset),
         button(actions, tr("Мой ключ"), lambda: copy(state["public_id"])),
-        button(actions, tr("QR / ссылка"), invitation),
-        button(actions, tr("Файл…"), join),
-        button(actions, tr("Вставить JSON"), paste_invite),
-        button(actions, tr("Права"), edit_permissions),
     ]
+    invite_button = button(actions, tr("QR / ссылка"), invitation)
+    join_file = button(actions, tr("Файл…"), join)
+    join_json = button(actions, tr("Вставить JSON"), paste_invite)
+    project_actions.append(button(actions, tr("Права"), edit_permissions))
     actions = ttk.Frame(roster)
     actions.pack(fill="x", pady=4)
     project_actions.append(
@@ -1325,11 +1398,9 @@ def launch():
             lambda: team_controls.show(window, state, request, copy),
         )
     )
-    owner_actions = [
-        button(actions, tr("С этого компьютера"), add_neighbor),
-        button(actions, tr("Участник…"), change_member),
-        button(actions, tr("Исключить"), lambda: change_member(True)),
-    ]
+    owner_actions = [button(actions, tr("С этого компьютера"), add_neighbor)]
+    member_button = button(actions, tr("Участник…"), change_member)
+    owner_actions.append(button(actions, tr("Исключить"), lambda: change_member(True)))
     quarantine_button = button(actions, tr("Карантин"), isolate)
     copy_settings_button = button(
         actions,

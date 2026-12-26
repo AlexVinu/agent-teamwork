@@ -197,7 +197,7 @@ def intent(p, plan):
     result = {
         "format": 1, "id": plan["id"], "kind": plan["kind"], "roster": plan["roster"],
         "selection": data.digest(encode(plan["files"])),
-        "project": p.doc["owner"], "from": p.code if outgoing else plan["peer"],
+        "project": governance.project_id(p.doc), "from": p.code if outgoing else plan["peer"],
         "to": plan["peer"] if outgoing else p.code,
     }
     if plan.get("area"):

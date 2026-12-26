@@ -18,6 +18,7 @@ from . import (
     governance,
     maintenance,
     permissions,
+    project_roster,
     quarantine,
     reassignment,
     roles,
@@ -100,7 +101,11 @@ class Project:
     def ensure_active(self):
         check(not self.get("moved"), "Профиль перенесён. Для отмены используйте возврат профиля")
 
-    async def create(self, name=None, backup=None, password=None, *, approved=None, model=None):
+    async def create(self, name=None, backup=None, password=None, *, approved=None, model=None,
+                     project_title=None, visibility=None):
+        project_mode = visibility is not None or project_title is not None
+        check(not project_mode or (name and backup is None and model in (None, "managed")),
+              "Для нового проекта нужны имя главы, название и режим контактов")
         check(
             self.root.is_dir()
             and self.root != Path.home().resolve()
@@ -141,7 +146,9 @@ class Project:
                 "account": await self.identity(key.to_bytes()),
             }
             doc = None
-            if name and model is not None:
+            if project_mode:
+                doc = project_roster.start(key, name, project_title, visibility)
+            elif name and model is not None:
                 doc = governance.start(key,name,model)
             elif name:
                 doc = sign(
@@ -343,6 +350,7 @@ class Project:
             check(isinstance(doc, dict) and isinstance(doc.get("owner"), str),
                   "Некорректный состав команды")
             team = validate(doc, self._owner or doc["owner"])
+            project_roster.require_view(doc, self.code)
             check(self.code in team, "Профиль отсутствует в составе")
             if self._verified_roster is not None:
                 previous = json.loads(self._verified_roster)
@@ -492,6 +500,7 @@ class Project:
 
     def adopt(self, doc, owner, *, invitation=None, imported=None, restored=False, publish=False):
         team = validate(doc, owner)
+        project_roster.require_view(doc, self.code)
         check(self.code in team, "Вы не приглашены")
         with self.transaction():
             prev = self.doc
@@ -515,6 +524,11 @@ class Project:
                 roles.verify(member, identity == owner and not governance.modern(doc), key=self.key)
             check("suspended" not in prev or "suspended" in doc, "Отсутствует состояние карантина")
             self.save("roster", doc)
+            if project_roster.active(doc):
+                self.save("project_invitation", None)
+                self.save("project_application", None)
+                self.save("project_join_receipt", None)
+                self.save("project_variants", {})
             self.db.execute("DELETE FROM roster_sync WHERE revision<?", (doc["revision"],))
             self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
             policy = self.policy
@@ -661,7 +675,7 @@ class Project:
             "Неизвестный участник",
         )
         check(
-            d["project"] == self.doc["owner"]
+            d["project"] == governance.project_id(self.doc)
             and d["to"] == target
             and d["sender"] == sender,
             "Неверный маршрут",
@@ -718,6 +732,12 @@ class Project:
                   "Недопустимая цепочка делегирования")
             if sender == self.code:
                 check(trail == self.delegation_trail(source), "Изменился источник")
+                check(all(project_roster.describes(self.doc, target, k) for k in trail),
+                      "Адресат не должен получать ключи из цепочки делегирования")
+        if side == "out" and project_roster.restricted(self.doc) and peer not in governance.heads(self.doc):
+            wire = encode(d).lower()
+            check(all(k.encode() not in wire for k in team.keys() - project_roster.contacts(self.doc, peer)),
+                  "Адресату запрещено передавать открытый ключ другого участника")
         if kind == "task":
             check(eligible(team, sender, target, d.get("area")), "Назначение запрещено")
             if sender == self.code and "file" in d:
@@ -816,6 +836,8 @@ class Project:
             )
             with self.transaction():
                 check(expected is None or self.doc == expected, "Состав изменился до получения")
+                if project_roster.active(self.doc) and project_roster.for_peer(self.doc, peer) == d["roster"]:
+                    return
                 self.adopt(d["roster"], self.doc["owner"])
             return
         check(all(isinstance(d.get(field), str) for field in ("sender", "to", "project", "text"))
@@ -955,7 +977,7 @@ class Project:
                 "text": text,
                 "sender": self.code,
                 "to": key,
-                "project": self.doc["owner"],
+                "project": governance.project_id(self.doc),
             }
             if trail:
                 d.update(trail=trail, source=source)
@@ -1021,7 +1043,7 @@ class Project:
                 check(data["id"] == item, "Изменился идентификатор пакета")
                 if data["kind"] == "roster":
                     check(set(data) == {"kind", "id"}, "Лишние поля состава")
-                    return encode(dict(data, roster=self.doc))
+                    return encode(dict(data, roster=project_roster.for_peer(self.doc, peer)))
                 if not self.confirmed(peer):
                     return None
                 self.authorize(self.code, peer, data)
@@ -1075,9 +1097,14 @@ class Project:
         if self.db.in_transaction:
             yield
             return
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            yield
+        prior = self._owner, self._verified_roster
+        try:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                yield
+        except BaseException:
+            self._owner, self._verified_roster = prior
+            raise
 
     def send(self, *args, **kw):
         with self.transaction():

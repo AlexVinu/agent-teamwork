@@ -65,6 +65,8 @@ def heads(doc):
 
 
 def mode(doc):
+    if "project" in doc:
+        return "managed"
     return doc["proof"][-1]["mode"] if modern(doc) else "managed"
 
 
@@ -72,7 +74,14 @@ def author(doc):
     return doc["proof"][-1]["author"] if modern(doc) else doc["owner"]
 
 
+def project_id(doc):
+    """Keep the original routing field for teams created before project invitations."""
+    return doc["project"]["id"] if "project" in doc else doc["owner"]
+
+
 def can_edit(doc, user, key):
+    if "project" in doc:
+        return False
     return (
         user in heads(doc)
         or mode(doc) == "equal"
@@ -223,6 +232,9 @@ def step(event, previous, prior, project, *, partial=False):
 
 
 def inspect(doc, project, *, partial=False):
+    if isinstance(doc, dict) and "project" in doc:
+        from . import project_roster
+        return project_roster.inspect(doc, project)
     check(
         isinstance(doc, dict)
         and set(doc) == FIELDS
@@ -261,6 +273,9 @@ def linked(current, candidate, *, partial=False):
     """Check our locally pinned head, including skipped revisions and stable upgrades."""
     if not current:
         return
+    if "project" in current or "project" in candidate:
+        from . import project_roster
+        return project_roster.linked(current, candidate)
     check(current["owner"] == candidate["owner"], CONFLICT)
     if not modern(candidate):
         check(not modern(current), CONFLICT)
@@ -326,6 +341,7 @@ def build(
     current, user, members, *, model=None, leaders=None, suspended=None, resolves=()
 ):
     """Build an unsigned proposed transition, suitable for a side-by-side preview."""
+    check("project" not in current, "Изменяйте состав через подключение к проекту")
     project = current.get("owner", user)
     chain = current.get("proof", [])
     previous = current.get("members", {}) if chain else {}
@@ -386,12 +402,14 @@ def unresolved(p, doc):
         return set()
     for event in doc.get("proof", []):
         forks.discard(digest(event))
-        forks.difference_update(event["resolves"])
+        forks.difference_update(event.get("resolves", []))
     return forks
 
 
 def removed_since(before, after):
     """A removed key cannot regain a grant by being re-added between syncs."""
+    if "project" in after:
+        return before["members"].keys() - after["members"].keys()
     revision = before.get("revision", 0)
     return {
         key

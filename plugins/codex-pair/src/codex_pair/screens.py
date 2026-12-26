@@ -158,6 +158,11 @@ def agents(state, search=""):
             count,
             state.get("current_tasks", {}).get(key, "—"),
         )
+    for member in state.get("directory", []):
+        record = member["name"] + " " + member["role"]
+        if all(term in record.casefold() for term in search.casefold().split()):
+            yield "", "listed/" + member["name"], member["name"], (
+                "—", "—", member["role"], "—", tr("Связь только с главами"), "—", "—")
 
 
 def rows(state, key):

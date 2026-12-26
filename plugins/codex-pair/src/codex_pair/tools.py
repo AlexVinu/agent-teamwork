@@ -17,8 +17,9 @@ Seconds = Annotated[int, Field(strict=True, ge=0, le=90)]
 
 
 def status(p):
-    from . import git_sandbox, git_tasks
+    from . import git_sandbox, git_tasks, governance
 
+    doc = p.doc
     return {
         "git": p.get("git", {"mode": "off"}),
         "git_runtime": {"git": bool(shutil.which("git")), "gh": bool(shutil.which("gh")),
@@ -29,8 +30,10 @@ def status(p):
         "project": str(p.root),
         "provider": p.provider,
         "public_id": p.code,
-        "team": p.doc.get("members", {}),
-        "revision": p.doc.get("revision"),
+        **({"connection": doc["project"], "directory": doc["directory"], "heads": governance.heads(doc)}
+           if "project" in doc else {}),
+        "team": doc.get("members", {}),
+        "revision": doc.get("revision"),
         "policy": p.policy,
         "auto_usage": p.auto_usage(),
         "paused": p.paused(),
@@ -185,6 +188,9 @@ def mcp_output(p, op, value):
         # descriptions to the model. The native panel keeps the complete view.
         value = dict(value)
         value.pop("project", None)
+        if "connection" in value:
+            value["connection"] = {k: value["connection"][k] for k in ("id", "visibility")}
+            value["directory"] = [{"name": entry["name"]} for entry in value["directory"]]
         value["team"] = {k: public_view(m) for k, m in value["team"].items()}
     elif op == "inbox":
         value = [preview(entry, entry["id"]) for entry in value]

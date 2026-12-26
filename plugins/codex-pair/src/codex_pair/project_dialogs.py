@@ -1,0 +1,372 @@
+"""Human-only project creation, enrollment and approval in the native panel."""
+
+import asyncio
+import queue
+import threading
+import time
+from concurrent.futures import Future
+
+from . import governance, invites, project_connection as net, project_join as join, project_roster as roster
+from .agents import DESKTOP_CLIENTS
+from .language import tr
+from .privacy import safe_error
+
+INTERNET = "Для этой операции iroh получит сетевые адреса и идентификаторы соединения."
+LIMITS = "Права на задания, файлы, запуск моделей и GitHub настраиваются отдельно."
+MANUAL = "Глава проверяет каждую заявку"
+AUTOMATIC = "Первый получатель ссылки вступит без дополнительного одобрения"
+LOCAL = "Подтвердите добавление только для двух своих профилей на этом компьютере."
+
+
+def dialog(window, title):
+    import tkinter as tk
+    from tkinter import ttk
+
+    box = tk.Toplevel(window)
+    box.transient(window)
+    box.title(tr(title))
+    box.grab_set()
+    box.bind("<Escape>", lambda _: box.destroy())
+    page = ttk.Frame(box, padding=18)
+    page.pack(fill="both", expand=True)
+    return box, page
+
+
+def line(page, text, *, strong=False):
+    from tkinter import ttk
+
+    opts = {"font": "TkHeadingFont"} if strong else {}
+    widget = ttk.Label(page, text=text, wraplength=510, justify="left", **opts)
+    widget.pack(fill="x", pady=4)
+    return widget
+
+
+def entry(page, title, initial=""):
+    from tkinter import ttk
+
+    line(page, tr(title))
+    widget = ttk.Entry(page, width=54)
+    widget.insert(0, initial)
+    widget.pack(fill="x", pady=(0, 6))
+    return widget
+
+
+def create(window, path, request):
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    box, page = dialog(window, "Новый проект")
+    line(page, str(path))
+    title = entry(page, "Название проекта")
+    name = entry(page, "Ваше имя в проекте · a–z, 0–9, _ и -")
+    line(page, tr("Контакты участников"), strong=True)
+    mode = tk.StringVar(page, value=roster.HEADS)
+    for code, text in roster.VISIBILITY.items():
+        ttk.Radiobutton(page, text=tr(text), value=code, variable=mode).pack(anchor="w", pady=3)
+    line(page, tr("Главы видят всех участников. Видимость закрепляется при создании проекта."))
+    line(page, tr(LIMITS))
+
+    def submit():
+        try:
+            label = roster.label(title.get().strip())
+            user = roster.profile(name.get().strip(), [], head=True)
+        except ValueError as exc:
+            messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
+            return
+        selected = mode.get()
+        box.destroy()
+        request("open", root=path, mode="owner", name=user["name"], management="managed",
+                project_title=label, visibility=selected)
+
+    ttk.Button(page, text=tr("Создать проект"), command=submit).pack(anchor="e", pady=(10, 0))
+    title.focus_set()
+
+
+def grant_summary(grant):
+    project, member = grant["project"], grant["member"]
+    details = [
+        project["title"], tr("ID проекта") + " · " + project["id"],
+        tr(roster.VISIBILITY[project["visibility"]]),
+        tr("Приглашает") + " · " + grant["name"] + "\n" + grant["issuer"],
+        tr("Участник") + " · " + member["name"] + " · " + member["role"],
+        tr("Области") + " · " + (", ".join(member["areas"]) or tr("все области")),
+    ]
+    if grant["head"]:
+        details.append(tr("Новый глава получит все контакты и сможет приглашать и исключать участников."))
+        details.append(tr("Открытый ключ получат все нынешние и будущие участники."))
+        details.append(tr("Ключ главы останется в подписанной истории после исключения."))
+    elif project["visibility"] == roster.ALL:
+        details.append(tr("Открытый ключ получат все нынешние и будущие участники."))
+    else:
+        details.append(tr("Открытый ключ получат только нынешние и будущие главы."))
+        if project["visibility"] == roster.LISTED:
+            details.append(tr("Остальные участники увидят имя и роль."))
+    details.append(tr(LIMITS))
+    return "\n".join(details)
+
+
+def local_summary(plan):
+    return "\n\n".join([grant_summary(plan["grant"]), plan["root"],
+                        plan["provider"] + " · " + plan["participant"], tr(LOCAL)])
+
+
+def invite(window, state, request, copy, *, local=False):
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    doc = state["invite"]
+    people = state.get("neighbors", [])
+    if local and not people:
+        messagebox.showinfo(tr("С этого компьютера"),
+                            tr("Откройте эту же папку в другом профиле через «Я участник», затем вернитесь к владельцу."),
+                            parent=window)
+        return
+    box, page = dialog(window, "С этого компьютера" if local else "Пригласить в проект")
+    line(page, doc["project"]["title"], strong=True)
+    line(page, tr("ID проекта") + " · " + doc["project"]["id"])
+    line(page, tr(roster.VISIBILITY[doc["project"]["visibility"]]))
+    if local:
+        picker = ttk.Combobox(page, state="readonly",
+                              values=[item["provider"] + " · " + item["id"][:16] for item in people])
+        picker.pack(fill="x", pady=4)
+        picker.current(0)
+    name = entry(page, "Имя участника · a–z, 0–9, _ и -")
+    role = entry(page, "Роль", "Member")
+    areas = entry(page, "Области через запятую")
+    leader = tk.BooleanVar(page, value=False)
+    automatic = tk.BooleanVar(page, value=False)
+
+    def toggle():
+        if leader.get():
+            automatic.set(False)
+        mode = "disabled" if leader.get() else "normal"
+        role.configure(state=mode)
+        if not local:
+            quick.configure(state=mode)
+
+    if doc["owner"] == state["public_id"]:
+        ttk.Checkbutton(page, text=tr("Добавить главу с доступом ко всем контактам"),
+                        variable=leader, command=toggle).pack(anchor="w", pady=4)
+    if not local:
+        line(page, tr("Вступление по одноразовой ссылке"), strong=True)
+        ttk.Radiobutton(page, text=tr(MANUAL), variable=automatic, value=False).pack(anchor="w", pady=2)
+        quick = ttk.Radiobutton(page, text=tr(AUTOMATIC), variable=automatic, value=True)
+        quick.pack(anchor="w", pady=2)
+        expires = entry(page, "Срок ссылки в минутах · от 1 до 1440", "30")
+        line(page, tr(INTERNET))
+    line(page, tr(LIMITS))
+
+    def submit():
+        try:
+            member = roster.profile(name.get().strip(), [s.strip() for s in areas.get().split(",") if s.strip()],
+                                    head=leader.get(), role=None if leader.get() else role.get().strip())
+            duration = 30 if local else int(expires.get())
+            if not 1 <= duration <= 1440:
+                raise ValueError(tr("Срок от 1 до 1440 минут"))
+        except ValueError as exc:
+            messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
+            return
+        config = dict(name=member["name"], role=member["role"], areas=member["areas"],
+                      head=leader.get(), automatic=automatic.get(), minutes=duration)
+        if local:
+            target = people[picker.current()]["id"]
+            box.destroy()
+            request("preview_local_project", neighbor=target, grant=config, revision=state["revision"],
+                    profile=state["public_id"])
+        else:
+            if not messagebox.askyesno(box.title(), "\n\n".join([
+                    doc["project"]["title"] + " · " + member["name"] + " · " + member["role"],
+                    tr(AUTOMATIC if automatic.get() else MANUAL),
+                    tr("Ссылка откроет название проекта и открытые ключи глав."),
+                    tr("Передайте ссылку только приглашённому человеку. Сверьте ID проекта отдельно."),
+                    tr(INTERNET)]), parent=box, default="no"):
+                return
+            box.destroy()
+            Session(window, state, request, copy, grant=config)
+
+    caption = "Проверить добавление…" if local else "Открыть приглашение через интернет…"
+    ttk.Button(page, text=tr(caption), command=submit).pack(anchor="e", pady=(8, 0))
+    name.focus_set()
+
+
+def connect(window, state, request, copy):
+    from tkinter import messagebox, ttk
+
+    box, page = dialog(window, "Подключиться к проекту")
+    line(page, tr("На этом компьютере"), strong=True)
+    line(page, tr("Оставьте профиль открытым. У главы выберите «С этого компьютера» и укажите этот профиль."))
+    if state.get("provider") in DESKTOP_CLIENTS:
+        line(page, tr("Для профилей чата доступно только локальное подключение"))
+        ttk.Button(page, text=tr("Закрыть"), command=box.destroy).pack(anchor="e", pady=(8, 0))
+        return
+    line(page, tr("С другого устройства"), strong=True)
+    value = entry(page, "Вставьте ссылку teamwork://project/…")
+    value.configure(show="•")
+    line(page, tr("Сначала вы увидите условия. Ваш открытый ключ будет отправлен после согласия."))
+    line(page, tr(INTERNET))
+    line(page, tr("Для приглашения в прежнюю команду закройте окно и выберите «QR / ссылка»."))
+
+    def submit():
+        link = value.get().strip()
+        try:
+            net.parse(link)
+        except ValueError as exc:
+            messagebox.showerror(box.title(), tr(safe_error(exc)), parent=box)
+            return
+        box.destroy()
+        Session(window, state, request, copy, link=link)
+
+    bar = ttk.Frame(page)
+    bar.pack(fill="x", pady=(10, 0))
+    ttk.Button(bar, text=tr("Закрыть"), command=box.destroy).pack(side="left")
+    ttk.Button(bar, text=tr("Проверить через интернет…"), command=submit).pack(side="right")
+    value.focus_set()
+
+
+class Session:
+    """Tk runs on the main thread. Only this visible session may run the network operation."""
+
+    def __init__(self, window, state, request, copy, *, grant=None, link=None):
+        self.grant, self.link = grant, link
+        self.copy = copy
+        self.events = queue.SimpleQueue()
+        self.stopped = threading.Event()
+        self.box, self.page = dialog(window, "Подключение к проекту")
+        self.box.protocol("WM_DELETE_WINDOW", self.stop)
+        self.box.bind("<Escape>", lambda _: self.stop())
+        self.render(tr("Устанавливаем соединение…"))
+        self.box.after(80, self.poll)
+        request("project_session", session=self, profile=state["public_id"], revision=state["revision"])
+
+    def render(self, message, *, future=None, link=None):
+        import tkinter as tk
+        from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
+
+        for child in self.page.winfo_children():
+            child.destroy()
+        if future:
+            body = ScrolledText(self.page, width=70, height=20, wrap="word")
+            body.insert("1.0", message)
+            body.configure(state="disabled")
+            body.pack(fill="both", expand=True)
+        else:
+            line(self.page, message)
+        if link:
+            try:
+                self.image = tk.PhotoImage(data=invites.qr_png(link))
+                ttk.Label(self.page, image=self.image).pack(pady=5)
+            except (ImportError, tk.TclError):
+                pass
+            ttk.Button(self.page, text=tr("Копировать ссылку"),
+                       command=lambda: self.copy(link)).pack(pady=4)
+        controls = ttk.Frame(self.page)
+        controls.pack(fill="x", pady=(12, 0))
+
+        def answer(value):
+            if not future.done():
+                future.set_result(value)
+            self.render(tr("Подождите…"))
+
+        if future:
+            ttk.Button(controls, text=tr("Отклонить"), command=lambda: answer(False)).pack(side="left")
+            title = "Принять заявку" if self.grant else "Подтвердить вступление"
+            ttk.Button(controls, text=tr(title), command=lambda: answer(True)).pack(side="right")
+        else:
+            ttk.Button(controls, text=tr("Отозвать ссылку" if link else "Отмена"),
+                       command=self.stop).pack(side="right")
+
+    def poll(self):
+        while not self.events.empty():
+            kind, data, future = self.events.get()
+            if kind == "show":
+                link, end = data
+                self.render(tr("Одноразовое приглашение") + " · " + time.strftime("%H:%M", time.localtime(end))
+                            + "\n" + tr(AUTOMATIC if self.grant["automatic"] else MANUAL)
+                            + "\n" + tr("Оставьте это окно открытым до завершения подключения."), link=link)
+            elif kind == "pending":
+                self.render(tr("Заявка отправлена. Ожидается решение главы."))
+            elif kind == "guest":
+                self.render(tr("Сверьте ID проекта с главой по другому каналу.") + "\n\n"
+                            + grant_summary(data) + "\n\n" + tr(AUTOMATIC if data["automatic"] else MANUAL),
+                            future=future)
+            else:
+                self.render(tr("Открытый ключ участника") + "\n" + data["application"]["code"] + "\n\n"
+                            + grant_summary(data["offer"]), future=future)
+        self.box.after(80, self.poll)
+
+    def stop(self):
+        self.stopped.set()
+        self.render(tr("Останавливаем соединение…"))
+
+    def close(self):
+        self.stopped.set()
+        if self.box.winfo_exists():
+            self.box.destroy()
+
+    async def prompt(self, kind, value):
+        answer = Future()
+        self.events.put((kind, value, answer))
+        return await asyncio.wrap_future(answer)
+
+    async def exchange(self, p):
+        if self.grant:
+            grant = join.configure(p, **self.grant)
+            return await net.host(p, grant, lambda link, end: self.events.put(("show", (link, end), None)),
+                                  lambda item: self.prompt("owner", item), internet=True)
+        view = await net.preview(p, self.link, internet=True)
+        if not await self.prompt("guest", view["offer"]):
+            return "declined"
+        return await net.enroll(p, self.link, view, lambda: self.events.put(("pending", None, None)), internet=True)
+
+    async def run(self, p):
+        worker = asyncio.create_task(self.exchange(p))
+        try:
+            while not worker.done():
+                if self.stopped.is_set():
+                    return "stopped"
+                await asyncio.sleep(.10)
+            return worker.result()
+        except (TimeoutError, net.iroh.IrohError, OSError):
+            raise ValueError(net.OFFLINE) from None
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+
+def resolution_summary(plan):
+    rows = [plan["project"]["title"], plan["project"]["id"],
+            tr("Обмен остановлен из-за разных версий состава."),
+            tr("Проверьте итоговый список. Приостановки и исключения сохранятся."),
+            tr(LIMITS), ""]
+    for key, user in plan["members"].items():
+        state = ("Приостановлен" if key in plan["suspended"] else "Добавить" if key in plan["added"]
+                 else "Оставить")
+        role = tr("Глава") if key in plan["heads"] else user["role"]
+        rows.append(" · ".join((tr(state), user["name"], role, ", ".join(user["areas"]))))
+        rows.append(key)
+    if plan["skipped"]:
+        rows.extend(("", tr("Исключены или имеют занятое имя. Для входа нужно новое приглашение.")))
+        for key, name in plan["skipped"].items():
+            rows.append(name + " · " + key)
+    rows.extend(("", tr("Подписать этот состав и передать его при следующей связи?")))
+    return "\n".join(rows)
+
+
+def manage(window, state, key, action, request):
+    from tkinter import messagebox
+
+    founder = state["invite"]["owner"]
+    allowed = state["public_id"] == founder and key != founder and action == "remove"
+    if key not in state["team"] or key in governance.heads(state["invite"]) and not allowed:
+        messagebox.showinfo(tr("Проект"), tr("Выберите исполнителя проекта"), parent=window)
+        return
+    label = {"remove": "Исключить участника", "hold": "Приостановить обмен и очередь",
+             "release": "Возобновить обмен, включая старую очередь"}[action]
+    warning = tr("Ключ главы останется в подписанной истории после исключения.") + "\n" if (
+        key in governance.heads(state["invite"])) else ""
+    if messagebox.askyesno(tr(label), state["team"][key]["name"] + "\n" + key + "\n\n" + warning
+                           + tr("Изменения будут доставлены участникам при следующей связи."),
+                           default="no", parent=window):
+        request("project_manage", revision=state["revision"], consent=True, action=action,
+                key=key, profile=state["public_id"])

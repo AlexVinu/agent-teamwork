@@ -75,6 +75,8 @@ def resolve(p):
 
 
 def plan(p, offered):
+    check(isinstance(offered, dict) and "project" not in offered and "project" not in p.doc,
+          "Используйте подключение к проекту")
     check(not p.get("withdrawn"), WITHDRAWN)
     check(isinstance(offered, dict) and gov.modern(offered), gov.INVALID)
     current = p.doc
@@ -193,6 +195,10 @@ def resume(p, confirmed):
 
 def describe(doc):
     team = doc["members"]
+    if "project" in doc:
+        from .project_roster import VISIBILITY
+        return (doc["project"]["title"] + "\n" + tr(VISIBILITY[doc["project"]["visibility"]])
+                + "\n" + tr("Контакты не дают прав на файлы, задания и публикации."))
     if gov.mode(doc) == "equal":
         return tr(
             "Равноправный проект. Глав нет. Каждый меняет только свой профиль. Изменения состава и управления подписывают все участники."
@@ -328,6 +334,9 @@ def pending(p, *, current=False):
 
 
 def history(doc, limit=50):
+    if "project" in doc:
+        return [{k: row[k] for k in ("revision", "author", "heads", "previous")}
+                for row in doc["proof"][-limit:]]
     return [
         {
             "revision": e["revision"],

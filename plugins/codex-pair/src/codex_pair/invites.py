@@ -64,6 +64,7 @@ def migrate(p):
 
 
 def issue(p, minutes):
+    check("project" not in p.doc, "Откройте приглашение в проект")
     check(type(minutes) is int and 1 <= minutes <= 1440, "Срок от 1 до 1440 минут")
     with p.db:
         p.db.execute("BEGIN IMMEDIATE")

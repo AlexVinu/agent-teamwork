@@ -4,7 +4,7 @@ import hashlib
 import json
 import secrets
 
-from . import governance, quarantine
+from . import governance, project_roster, quarantine
 from .files import CODE, MAX_WIRE, check
 from .membership import encode, validate
 
@@ -16,6 +16,10 @@ UNCONFIRMED = "Сначала подтвердите совпадение нас
 
 
 def digest(doc):
+    if project_roster.active(doc):
+        # All recipients verify the same signed revision with separate contact lists.
+        check(isinstance(doc["proof"], list) and doc["proof"], project_roster.INVALID)
+        return governance.fingerprint(doc)
     return hashlib.sha256(encode(doc)).hexdigest()
 
 
@@ -114,7 +118,8 @@ def record(p, peer, doc, state):
             )
         else:
             check(
-                state == "conflict" and current["revision"] <= doc["revision"],
+                state == "conflict" and (current["revision"] <= doc["revision"]
+                    or project_roster.other_branch(current, p.code, peer, doc["revision"], fingerprint)),
                 "Устаревший состав",
             )
         if (
@@ -140,6 +145,13 @@ def record(p, peer, doc, state):
                     "revision": doc["revision"],
                     "suspended": doc["suspended"],
                 }
+                if project_roster.active(current) and current["owner"] == p.code:
+                    check(doc.get("project") == current["project"] and doc["proof"][0] == current["proof"][0],
+                          governance.CONFLICT)
+                    project_roster.require_view(doc, p.code)
+                    full = p.get("project_variants", {})
+                    full[key] = doc
+                    p.save("project_variants", full)
                 p.save("settings_variants", variants)
                 p.stop_auto()
                 p.save("settings_forks", forks)
@@ -163,6 +175,8 @@ def reconcile(p, peer, offered):
     """Check the pinned project and all required signatures, even via a relay peer."""
     current = p.doc
     owner = current["owner"]
+    check(isinstance(offered, dict) and current.get("project") == offered.get("project"),
+          "Состав другого проекта")
     try:
         team = validate(offered, owner)
     except (TypeError, KeyError, AttributeError, IndexError, RecursionError) as exc:
@@ -176,6 +190,12 @@ def reconcile(p, peer, offered):
     )
     if offered == current:
         return current
+    if project_roster.active(current) and offered == project_roster.for_peer(current, peer):
+        return current
+    project_roster.require_view(offered, p.code)
+    if project_roster.other_branch(current, p.code, peer, offered["revision"], digest(offered)):
+        record(p, peer, offered, "conflict")
+        raise ValueError(governance.CONFLICT)
     check(offered["revision"] >= current["revision"], "Устаревший состав")
     if offered["revision"] == current["revision"] or (
         p.code == owner and not governance.modern(offered)
@@ -245,7 +265,20 @@ async def outgoing(link, conn, peer, purpose):
             and link.network_peer(peer),
             "Состав или маршрут изменился",
         )
-        response = await exchange(conn, encode(current))
+        response = await exchange(conn, encode(project_roster.for_peer(current, peer)))
+        if response.startswith(ROSTER) and project_roster.active(current):
+            # The other head could have a shorter, independently updated branch.
+            check(link.network_peer(peer) and p.doc == current and peer in governance.heads(current)
+                  and p.code in governance.heads(current), "Состав изменился")
+            offered = decode(response[len(ROSTER):])
+            check(project_roster.active(offered) and type(offered.get("revision")) is int
+                  and isinstance(offered["proof"], list)
+                  and (offered["revision"] > current["revision"]
+                       and offered["proof"][:current["revision"]] != current["proof"]
+                       or project_roster.other_branch(current, p.code, peer, offered["revision"], digest(offered))),
+                  governance.CONFLICT)
+            reconcile(p, peer, offered)
+            raise ValueError(governance.CONFLICT)
     elif response.startswith(ROSTER):
         check(link.network_peer(peer), "Маршрут изменился")
         invalidate(p, peer)
@@ -266,7 +299,7 @@ async def outgoing(link, conn, peer, purpose):
                 and not p.isolated(peer)
                 and link.network_peer(peer)
             ):
-                await exchange(conn, encode(current))
+                await exchange(conn, encode(project_roster.for_peer(current, peer)))
             raise
         response = await exchange(conn, digest(current).encode())
     check(response == READY + digest(current).encode(), "Состав не подтверждён")
@@ -305,7 +338,9 @@ async def incoming(link, conn, peer):
             hello["revision"] > (p.get(quarantine.HOLD) or current["revision"]),
             quarantine.PAUSED,
         )
-    if hello["revision"] > current["revision"]:
+    if hello["revision"] > current["revision"] or project_roster.other_branch(
+        current, p.code, peer, hello["revision"], hello["digest"]
+    ):
         await write(stream, NEED)
         stream = await conn.accept_bi()
         offered = decode(await stream.recv().read_to_end(MAX_WIRE))
@@ -315,9 +350,17 @@ async def incoming(link, conn, peer):
             and offered.get("revision") == hello["revision"],
             "Подмена версии",
         )
-        current = reconcile(p, peer, offered)
+        try:
+            current = reconcile(p, peer, offered)
+        except ValueError:
+            if (project_roster.active(current) and p.code in governance.heads(current)
+                    and peer in governance.heads(current) and p.doc == current and link.network_peer(peer)
+                    and not p.get("withdrawn") and not p.isolated(peer) and p.conflict(peer)
+                    and hello["digest"] in p.get("settings_forks", {})):
+                await write(stream, ROSTER + encode(project_roster.for_peer(current, peer)), final=True)
+            raise
     elif digest(current) != hello["digest"]:
-        await write(stream, ROSTER + encode(current))
+        await write(stream, ROSTER + encode(project_roster.for_peer(current, peer)))
         stream = await conn.accept_bi()
         split = governance.modern(current) and hello["revision"] == current["revision"]
         response = await stream.recv().read_to_end(MAX_WIRE if split else 64)

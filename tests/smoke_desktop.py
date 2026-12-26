@@ -61,6 +61,74 @@ def sample():
     }
 
 
+def exercise_projects(window, invoke):
+    dialogs = desktop.project_dialogs
+    captured, copied = [], []
+
+    def request(op, **fields):
+        captured.append((op, fields))
+
+    def modal():
+        dialog = window.grab_current()
+        dialog.update_idletasks()
+        assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
+        return dialog, [w for w in widgets(dialog) if w.winfo_class() == "TEntry"]
+
+    dialogs.create(window, "demo", request)
+    dialog, (title, name) = modal()
+    options = [w for w in widgets(dialog) if w.winfo_class() == "TRadiobutton"]
+    assert len(options) == 3 and options[2].instate(["selected"])
+    options[1].invoke()
+    title.insert(0, "Demo")
+    name.insert(0, "alex")
+    invoke(dialog, "Создать проект")
+    op, fields = captured.pop()
+    assert op == "open" and fields == dict(root="demo", mode="owner", name="alex", management="managed",
+                                           project_title="Demo", visibility="listed")
+    state = sample()
+    state["invite"]["project"] = dict(title="Demo", visibility="listed", id="a"*64)
+    state["neighbors"] = [{"provider": "claude", "id": "neighbor"}]
+    dialogs.invite(window, state, request, copied.append, local=True)
+    dialog, fields = modal()
+    fields[0].insert(0, "designer")
+    invoke(dialog, "Проверить добавление…")
+    op, fields = captured.pop()
+    assert op == "preview_local_project" and fields["neighbor"] == "neighbor"
+    assert not fields["grant"]["head"] and not fields["grant"]["automatic"]
+    dialogs.invite(window, state, request, copied.append)
+    dialog, fields = modal()
+    fields[0].insert(0, "artist")
+    quick = next(w for w in widgets(dialog) if w.winfo_class() == "TRadiobutton"
+                 and w.cget("text") == dialogs.AUTOMATIC)
+    quick.invoke()
+    head = next(w for w in widgets(dialog) if w.winfo_class() == "TCheckbutton")
+    head.invoke()
+    assert quick.instate(["disabled", "!selected"])
+    head.invoke()
+    quick.invoke()
+    with patch("tkinter.messagebox.askyesno", return_value=True):
+        invoke(dialog, "Открыть приглашение через интернет…")
+    op, fields = captured.pop()
+    session = fields["session"]
+    assert op == "project_session" and session.grant["automatic"]
+    link = "teamwork://project/" + "a"*64 + "/" + "b"*64 + "/" + "c"*48
+    session.render("Demo", link=link)
+    dialog, _ = modal()
+    invoke(dialog, "Копировать ссылку")
+    assert copied == [link]
+    invoke(dialog, "Отозвать ссылку")
+    assert session.stopped.is_set()
+    session.close()
+    dialogs.connect(window, dict(state, revision=None), request, copied.append)
+    dialog, (field,) = modal()
+    field.insert(0, link)
+    invoke(dialog, "Проверить через интернет…")
+    op, fields = captured.pop()
+    assert op == "project_session" and fields["session"].link == link
+    fields["session"].close()
+    assert not captured
+
+
 def exercise_git(window, invoke):
     state = sample()
     files = ["main.py", "test_main.py"]
@@ -324,6 +392,8 @@ def exercise(window):
             assert buttons["Права"].cget("text") == "Права"
             assert window.cget("background") == "#f3f6f5"
             exercise_git(window, invoke)
+            assert "Новый проект" in buttons
+            exercise_projects(window, invoke)
             captured = []
 
             def save(dialog, revision, fields):

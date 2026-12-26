@@ -19,7 +19,7 @@ CREDENTIAL = re.compile(
     r"|(?i:\b(?:bearer|basic)[\s+]+[^\s'\"]{8,}|[a-z][a-z0-9+.-]{0,20}://[^/\s:@]+:[^/\s@]+@"
     r"|https?://hooks\.slack(?:-gov)?\.com/services/[\w-]+/[\w-]+/[\w-]{8,}"
     r"|https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/[\w-]{8,}"
-    r"|teamwork://(?:invite|request)/|https?://(?:127\.0\.0\.1|localhost):\d+/#[-\w]{16,}"
+    r"|teamwork://(?:invite|request|project)/|https?://(?:127\.0\.0\.1|localhost):\d+/#[-\w]{16,}"
     r"|(?<![a-z0-9])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret"
     r"|private[_-]?key|secret|password|passwd|authorization|auth[_-]?token|token)"
     r"""[\s"']{0,8}[:=]\s*["']?[^\s"'<>{},]{8,})"""

@@ -26,6 +26,8 @@ def header(doc):
     if not doc:
         return tr("Ожидается приглашение")
     label = tr(MODELS[governance.mode(doc)])
+    if "project" in doc:
+        label = doc["project"]["title"]
     leaders = [
         doc["members"][k]["name"]
         for k in governance.heads(doc)
@@ -143,7 +145,8 @@ def details(state):
         lines.extend(
             [
                 header(doc),
-                tr("Ключ проекта") + " · " + doc["owner"],
+                (tr("ID проекта") + " · " + doc["project"]["id"] if "project" in doc
+                 else tr("Ключ проекта") + " · " + doc["owner"]),
                 tr("Состав · версия ") + str(doc["revision"]),
                 governance.fingerprint(doc),
             ]
@@ -244,14 +247,19 @@ def show(window, state, request, copy):
 
     bar = row()
     if doc:
-        button(bar, "Ключ проекта", lambda: copy(doc["owner"]))
-        button(
-            bar, "Копировать состав", lambda: copy(json.dumps(doc, ensure_ascii=False))
-        )
+        if "project" in doc:
+            button(bar, "ID проекта", lambda: copy(doc["project"]["id"]))
+        else:
+            button(bar, "Ключ проекта", lambda: copy(doc["owner"]))
+            button(bar, "Копировать состав", lambda: copy(json.dumps(doc, ensure_ascii=False)))
         if not state.get("paused") and (governance.modern(doc) or mine in leaders):
             button(bar, "Синхронизировать", lambda: action("sync"))
-        if data.get("forks"):
+        if data.get("forks") and "project" not in doc:
             button(bar, "Согласовать эту версию…", lambda: propose("resolve"))
+        if data.get("forks") and "project" in doc and mine == doc["owner"]:
+            button(bar, "Согласовать состав…",
+                   lambda: request("preview_project_resolution", parent=dialog, profile=mine,
+                                   revision=state["revision"]))
     draft = data.get("pending")
     if draft:
         bar = row()
@@ -268,7 +276,7 @@ def show(window, state, request, copy):
         else:
             button(bar, "Отозвать согласие…", lambda: action("pause"))
 
-    if not doc or state.get("paused") or not governance.own_resources(doc, mine):
+    if not doc or "project" in doc or state.get("paused") or not governance.own_resources(doc, mine):
         return
     page = ttk.Frame(tabs, padding=12)
     tabs.add(page, text=tr("Управление"))

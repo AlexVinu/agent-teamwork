@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from . import changes, git_data as data, git_exchange as ex, git_merge, git_stream as stream, git_tasks as tasks
-from . import synchronization as sync
+from . import project_roster, synchronization as sync
 from .files import CODE, MSG_ID, check
 from .membership import encode
 from .privacy import secret_check
@@ -43,6 +43,8 @@ def check_owner(p, task, reviewer, files, area=None):
     changes.require_exchange(p, task)
     check(task["state"] == "review" and reviewer not in (task["peer"], p.code)
           and files == sorted(task["changes"]), "Нужен другой участник и точный список изменений")
+    check(project_roster.describes(p.doc, reviewer, task["peer"]),
+          "Для этого ревью выберите главу проекта с доступом к ключу исполнителя")
     tasks.basis(p, task)
     tasks.rights(p, reviewer, files, area)
     ex.recipient(p, identity(p, reviewer))

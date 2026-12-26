@@ -650,6 +650,56 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(snapshot["invite"],owner["invite"])
             self.assertEqual(snapshot["policy"],owner["policy"])
 
+    def test_project_membership_in_three_native_profiles(self):
+        from codex_pair import project_dialogs, screens, team_controls
+
+        workspace = dashboard.Workspace(self.root / "profiles", desktop=True)
+        self.addCleanup(workspace.close)
+
+        def request(op, **data):
+            return asyncio.run(workspace.call(dict(op=op, root=str(self.root), **data)))
+
+        with (
+            patch.object(dashboard, "Project", Project),
+            patch("codex_pair.agents.login", AsyncMock(return_value="project@localhost")),
+        ):
+            lead, first, last = (request("connect", provider=name)["id"]
+                                 for name in ("codex", "claude", "gemini"))
+            origin = dict(mode="owner", agent=lead, management="managed", name="lead",
+                          project_title="Game", visibility="listed")
+            owner = request("open", **origin)
+            self.assertIn(owner["connection"]["id"], team_controls.details(owner))
+            with self.assertRaises(ValueError):
+                request("open", **origin)
+            one, two = (request("open", mode="member", agent=user) for user in (first, last))
+            self.assertFalse(one["revision"])
+            for other, name in ((first, "artist"), (last, "writer")):
+                options = dict(agent=lead, neighbor=other, profile=owner["public_id"],
+                               revision=owner["revision"], grant=dict(name=name, role="Designer"))
+                expected = request("preview_local_project", **options)
+                self.assertIn(name, project_dialogs.local_summary(expected))
+                with self.assertRaises(ValueError):
+                    request("local_project", confirmed=dict(expected, root="elsewhere"), **options)
+                owner = request("local_project", confirmed=expected, **options)
+                with self.assertRaises(ValueError):
+                    request("local_project", confirmed=expected, **options)
+            self.assertEqual(len(owner["team"]), 3)
+            visitor = request("status", agent=last)
+            self.assertEqual(visitor["connection"], owner["connection"])
+            self.assertEqual(visitor["directory"], [dict(name="artist", role="Designer")])
+            self.assertNotIn(one["public_id"], json.dumps(visitor))
+            self.assertEqual(visitor["policy"]["directions"], {})
+            self.assertEqual([row[1] for row in screens.agents(visitor, "artist")], ["listed/artist"])
+            self.assertFalse(screens.overview(visitor).owner)
+            for action in ("hold", "release", "remove"):
+                decision = dict(agent=lead, profile=owner["public_id"], action=action, key=two["public_id"],
+                                revision=owner["revision"])
+                with self.assertRaises(ValueError):
+                    request("project_manage", consent=False, **decision)
+                owner = request("project_manage", consent=True, **decision)
+                self.assertEqual(two["public_id"] in owner["isolated"], action == "hold")
+            self.assertNotIn(two["public_id"], owner["team"])
+
     def test_local_join(self):
         workspace = dashboard.Workspace(self.root / "profiles")
         self.addCleanup(workspace.close)

@@ -16,6 +16,8 @@ from . import (
     invites,
     maintenance,
     member_editor,
+    project_join,
+    project_roster,
     quarantine,
     reassignment,
     review,
@@ -95,6 +97,8 @@ class Panel:
         p = Project(root, agent=self.agent) if self.agent else Project(root)
         try:
             if op == "open":
+                check(not d.get("project_title") or not p.config.exists(),
+                      "В папке уже есть профиль. Откройте его или выберите другую папку.")
                 if not p.config.exists():
                     check(p.provider not in DESKTOP_CLIENTS or d.get("mode") == "member",
                           "Создайте участника чата и добавьте его через профиль владельца")
@@ -106,7 +110,8 @@ class Panel:
                         d["mode"] != "owner" or d.get("name"), "Введите имя владельца"
                     )
                     await p.create(d["name"] if d["mode"] == "owner" else None,
-                                   model=d.get("management") if d["mode"]=="owner" else None)
+                                   model=d.get("management") if d["mode"]=="owner" else None,
+                                   project_title=d.get("project_title"), visibility=d.get("visibility"))
                 await p.verify()
                 self.remember([root] + [x for x in self.folders() if x != root])
             else:
@@ -115,7 +120,28 @@ class Panel:
             if "revision" in d:
                 check(d["revision"] == p.doc.get("revision"), "Состав команды изменился")
             result = None
-            if op in ("preview_settings","apply_settings"):
+            if op == "project_session":
+                check(self.agent and p.code == d["profile"] and d["revision"] == p.doc.get("revision"),
+                      "Профиль проекта изменился")
+                result = await d["session"].run(p)
+            elif op in ("preview_project_resolution", "project_resolution"):
+                from . import project_resolution
+
+                check(p.code == d["profile"] and d["revision"] == p.doc["revision"], project_roster.STALE)
+                if op == "preview_project_resolution":
+                    return project_resolution.preview(p)
+                project_resolution.apply(p, d["confirmed"])
+            elif op == "project_manage":
+                check(d.get("consent") is True and p.code == d["profile"] and d["revision"] == p.doc["revision"],
+                      "Подтвердите изменение проекта")
+                with p.transaction():
+                    check(d["revision"] == p.doc["revision"], project_roster.STALE)
+                    doc = project_roster.manage(p, d["key"], d["action"])
+                    p.adopt(doc, doc["owner"])
+                if self.hub:
+                    notice = quarantine.notice(p, d["key"]) if d["action"] == "hold" else None
+                    self.hub.notify_quarantine(doc, notice)
+            elif op in ("preview_settings","apply_settings"):
                 data=d["data"]
                 if op=="preview_settings":
                     return team_settings.decide(p,data)
@@ -406,7 +432,9 @@ class Workspace:
                 "provider": provider,
                 "folders": self.panels[agent.id].folders(),
             }
-        check(self.desktop or d["op"] not in ("open_chat", "preview_chat", "end_chat",
+        check(self.desktop or d["op"] not in ("open_chat", "preview_chat", "end_chat", "project_session",
+                                              "preview_project_resolution", "project_resolution",
+                                              "preview_local_project", "local_project", "project_manage",
                                               "preview_git", "apply_git"),
               "Откройте настольную панель")
         panel = self.panels.get(d.get("agent"))
@@ -415,6 +443,8 @@ class Workspace:
             await panel.agent.identity(b"panel")
         if d["op"] == "local_join":
             return await self.local_join(panel, d)
+        if d["op"] in ("preview_local_project", "local_project"):
+            return await self.local_project(panel, d)
         if d["op"]=="lookup_neighbor":
             member=self.panels.get(d["neighbor"])
             root=str(Path(d["root"]).resolve(strict=True))
@@ -439,6 +469,27 @@ class Workspace:
                 if item != panel and result["project"] in item.folders()
             ]
         return result
+
+    async def local_project(self, panel, d):
+        other = self.panels.get(d["neighbor"])
+        root = str(Path(d["root"]).resolve(strict=True))
+        check(other and other != panel and root in panel.folders() and root in other.folders(),
+              "Сначала откройте одну папку в обоих профилях")
+        owner = Project(root, agent=panel.agent)
+        guest = Project(root, agent=other.agent)
+        try:
+            await owner.verify()
+            await guest.verify()
+            check(owner.doc.get("revision") == d["revision"] and owner.code == d["profile"], project_roster.STALE)
+            grant = project_join.configure(owner, **d["grant"])
+            if d["op"] == "preview_local_project":
+                return project_join.local_plan(owner, guest, grant)
+            project_join.local_join(owner, guest, grant, confirmed=d["confirmed"])
+        finally:
+            for p in (owner, guest):
+                if p.db:
+                    p.db.close()
+        return await self.call({"op": "status", "agent": panel.agent.id, "root": root})
 
     async def local_join(self, owner, d):
         member = self.panels.get(d["neighbor"])
