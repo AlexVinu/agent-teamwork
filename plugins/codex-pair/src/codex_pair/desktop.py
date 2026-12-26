@@ -14,6 +14,7 @@ from . import (
     changes,
     codex_profile,
     consent,
+    contact_access,
     desktop_export,
     git_dialogs,
     governance,
@@ -243,6 +244,14 @@ def launch():
                         lambda: request("project_resolution", parent=parent, **fields, confirmed=result),
                     )
                 return
+            if op == "preview_contact":
+                if parent is not None and parent.winfo_exists():
+                    notice.set(tr("Проверьте параметры"))
+                    dialogs.confirm(
+                        parent, tr("Права участника"), contact_access.summary(result),
+                        lambda: request("apply_contact", parent=parent, **fields, confirmed=result),
+                    )
+                return
             if op == "lookup_neighbor":
                 member_editor.editor(
                     window,
@@ -410,6 +419,11 @@ def launch():
                 if parent is not None and parent.winfo_exists():
                     parent.destroy()
                 notice.set(tr("Изменения будут доставлены участникам при следующей связи."))
+                return
+            if op == "apply_contact":
+                if parent is not None and parent.winfo_exists():
+                    parent.destroy()
+                notice.set(tr("Права участника сохранены. Связь и автоответы не запускаются автоматически."))
                 return
             if op == "open" and fields.get("mode") == "member" and not state["revision"]:
                 project_dialogs.connect(window, state, request, copy)
@@ -951,6 +965,12 @@ def launch():
                 command=lambda: request("preview_participation", parent=popup, decision="sync",
                                         profile=profile, revision=revision, peer=key),
             ).pack(side="left", padx=4)
+        if contact_access.available(state, key):
+            def edit_contact(snapshot=state):
+                popup.destroy()
+                contact_access.editor(window, snapshot, key, request)
+
+            ttk.Button(controls, text=tr("Права участника"), command=edit_contact).pack(side="left", padx=4)
 
     def copy(value):
         window.clipboard_clear()

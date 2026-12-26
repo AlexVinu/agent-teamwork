@@ -468,14 +468,8 @@ class Project:
                     continue
                 secret_check(path, key=self.key)
                 secret_check(read_file(self.root, path), key=self.key)
-            self.db.execute(
-                "INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'policy')"
-            )
-            self.db.execute("UPDATE fallback SET active=0 WHERE active=1")
-            self.db.execute("UPDATE q SET status='interrupted' WHERE side='in' AND status='running'")
             self.save("accept_files", bool(accept_files))
-            self.save(
-                "policy",
+            self._apply_policy(
                 {
                     **scoped,
                     "types": types,
@@ -494,9 +488,26 @@ class Project:
                     else [self.resolve(n) for n in peers],
                 },
             )
-            self.db.execute(
-                "UPDATE q SET status='cancelled' WHERE side='out' AND status IN ('queued','waiting') AND kind!='roster'"
-            )
+
+    def _apply_policy(self, policy, *, peer=None, cancel=()):
+        """Caller holds a write transaction and has validated the entire change."""
+        check(self.db.in_transaction, "Сначала проверьте права")
+        # A policy change expires pending approvals and the current automation epoch.
+        self.db.execute("INSERT INTO audit(ts,event) VALUES(strftime('%s','now'),'policy')")
+        self.db.execute("UPDATE fallback SET active=0 WHERE active=1 AND (? IS NULL OR original=?)",
+                        (peer, peer))
+        self.db.execute("UPDATE q SET status='interrupted' WHERE side='in' AND status='running'")
+        self.save("policy", policy)
+        pending = "side='out' AND status IN ('queued','waiting') AND kind!='roster'"
+        stop = "UPDATE q SET status='cancelled' WHERE " + pending
+        if peer is None:
+            self.db.execute(stop)
+        else:
+            # Only cancel roots. The dependency trigger blocks descendants,
+            # including any later item assigned to this very same contact.
+            self.db.executemany(stop + " AND peer=? AND id=?", [(peer, item) for item in cancel])
+            check(not self.db.execute("SELECT 1 FROM q WHERE " + pending + " AND peer=?", (peer,)).fetchone(),
+                  "Очередь изменилась")
 
     def adopt(self, doc, owner, *, invitation=None, imported=None, restored=False, publish=False):
         team = validate(doc, owner)

@@ -12,6 +12,7 @@ from pathlib import Path
 from . import (
     changes,
     consent,
+    contact_access,
     governance,
     invites,
     maintenance,
@@ -221,6 +222,11 @@ class Panel:
                 )
             elif op == "remove":
                 p.edit(d["key"], None)
+            elif op in ("preview_contact", "apply_contact"):
+                fields = {k: d[k] for k in ("key", "profile", "revision", "epoch", "directions", "files")}
+                if op == "preview_contact":
+                    return contact_access.preview(p, **fields)
+                contact_access.apply(p, d.get("confirmed"), **fields)
             elif op == "policy":
                 check(p.provider not in DESKTOP_CLIENTS or not d["auto"], "Доступен только ручной ответ")
                 p.configure(
@@ -437,6 +443,7 @@ class Workspace:
                 "folders": self.panels[agent.id].folders(),
             }
         check(self.desktop or d["op"] not in ("open_chat", "preview_chat", "end_chat", "project_session",
+                                              "preview_contact", "apply_contact",
                                               "preview_project_resolution", "project_resolution",
                                               "preview_local_project", "local_project", "project_manage",
                                               "preview_git", "apply_git"),

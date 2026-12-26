@@ -138,6 +138,38 @@ def exercise_projects(window, invoke):
     assert not captured
 
 
+def exercise_contact(window, invoke):
+    state = sample()
+    state["policy"]["directions"] = {}
+    state["policy_state"] = {"epoch": 7}
+    state["project"] = str(root)
+    calls = []
+
+    def request(op, **fields):
+        calls.append((op, fields))
+
+    dialog = desktop.contact_access.editor(window, state, "beta", request)
+    dialog.update_idletasks()
+    assert dialog.winfo_reqwidth() <= 800 and dialog.winfo_reqheight() <= 750
+    invoke(dialog, "Поручать")
+    with patch("tkinter.filedialog.askopenfilenames", return_value=(str(root / "README.md"),)):
+        invoke(dialog, "Добавить файлы…")
+    invoke(dialog, "Проверить изменения…")
+    op, fields = calls.pop()
+    assert op == "preview_contact" and fields["files"] == ["README.md"]
+    assert fields["key"] == "beta" and fields["epoch"] == 7
+    assert set(fields["directions"]) == {"out.task", "in.answer", "out.file"}
+    invoke(dialog, "Выполнять")
+    invoke(dialog, "Проверить изменения…")
+    assert calls.pop()[1]["directions"] == ["in.task", "out.answer"]
+    invoke(dialog, "Закрыть обмен")
+    invoke(dialog, "Проверить изменения…")
+    _, fields = calls.pop()
+    assert fields["directions"] == [] and fields["files"] == []
+    assert not calls and not state["policy"]["directions"]
+    dialog.destroy()
+
+
 def exercise_git(window, invoke):
     state = sample()
     files = ["main.py", "test_main.py"]
@@ -406,6 +438,7 @@ def exercise(window):
             exercise_git(window, invoke)
             assert "Новый проект" in buttons
             exercise_projects(window, invoke)
+            exercise_contact(window, invoke)
             captured = []
 
             def save(dialog, revision, fields):

@@ -707,6 +707,23 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(result["roster_delivery"], {owner["public_id"]: "queued"})
             self.assertEqual(result["policy"], visitor["policy"])
             self.assertIn("В очереди до подключения", team_controls.details(result))
+            private = dict(agent=last, profile=two["public_id"], key=owner["public_id"],
+                           revision=visitor["revision"], epoch=visitor["policy_state"]["epoch"],
+                           directions=["in.task", "out.answer", "in.file"], files=[])
+            with self.assertRaises(ValueError):
+                request("preview_contact", **dict(private, key=one["public_id"]))
+            view = request("preview_contact", **private)
+            self.assertNotIn(one["public_id"], json.dumps(view))
+            self.assertFalse(request("status", agent=last)["policy"]["directions"])
+            with self.assertRaises(ValueError):
+                request("apply_contact", confirmed=view, **dict(private, directions=["in.message"]))
+            participant = request("apply_contact", confirmed=view, **private)
+            self.assertFalse(participant["running"])
+            self.assertEqual(participant["roster_delivery"], result["roster_delivery"])
+            self.assertEqual(participant["policy"]["directions"], {
+                owner["public_id"]: ["in.task", "in.file", "out.answer"]})
+            self.assertEqual(participant["policy"]["accept_from"], [owner["public_id"]])
+            self.assertFalse(request("status", agent=lead)["policy"]["directions"])
             for action in ("hold", "release", "remove"):
                 decision = dict(agent=lead, profile=owner["public_id"], action=action, key=two["public_id"],
                                 revision=owner["revision"])
