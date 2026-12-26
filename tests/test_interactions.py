@@ -129,6 +129,42 @@ class Interactions(unittest.IsolatedAsyncioTestCase):
         await self.deliver(who, reply)
         return reply
 
+    async def test_agent_git_proposal_over_mcp_and_loopback(self):
+        from codex_pair import changes, git_tasks
+        from test_git_edits import CODE, CONFIG, OTHER, UPDATED, seed
+
+        base = seed(self.owner)
+        self.writer.configure(KINDS, [], [], accept_from=["owner"])
+        async with self.team():
+            args = dict(to="writer", area="qa", file=CODE, also=[CONFIG], text="Change jump and damage")
+            await self.denied("owner", "edit", **dict(args, area="other"))
+            await self.denied("owner", "edit", **dict(args, also=[CODE]))
+            held = await self.call("owner", "edit", **args)
+            self.assertFalse(git_tasks.active(self.owner))
+            job = await self.approve("owner", held)
+            await self.deliver("owner", job)
+            packet = await self.call("writer", "read", id=job["id"])
+            self.assertEqual(packet["file"]["related"][0]["name"], CONFIG)
+            self.assertNotIn(OTHER, str(packet))
+            self.assertNotIn(base, str(packet))
+            await self.denied("reader", "read", id=job["id"])
+            await self.answer("writer", job, json.dumps({"files": UPDATED}))
+            worker = asyncio.create_task(self.links["owner"].integrate())
+            try:
+                while git_tasks.record(self.owner, job["id"])["state"] == "pending":
+                    if worker.done():
+                        await worker
+                    await asyncio.sleep(.05)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            view = await self.call("owner", "review", id=job["id"])
+            self.assertEqual(view["paths"], sorted(UPDATED))
+            self.assertNotIn(str(self.owner.root), str(view))
+            self.assertEqual(changes.current(self.owner)["base"], base)
+            self.assertEqual((await self.call("owner", "status"))["git_tasks"][0]["state"], "review")
+            await self.denied("owner", "publish", id=job["id"])
+
     async def test_batch_is_atomic_and_review_is_independent(self):
         async with self.team():
             first = {"to": "writer", "area": "qa", "text": "Draft the calculation"}

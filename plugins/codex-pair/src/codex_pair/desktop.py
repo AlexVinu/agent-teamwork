@@ -460,12 +460,9 @@ def launch():
                     "1.0", content["diff"] if op == "review" else content["text"]
                 )
                 if op == "read" and "file" in content:
-                    attachment = content["file"]
-                    body.insert(
-                        "end",
-                        tr("\n\nВнешнее вложение · ") + attachment["name"] + "\n\n",
-                    )
-                    body.insert("end", attachment["content"])
+                    for attachment in (content["file"], *content["file"].get("related", [])):
+                        body.insert("end", tr("\n\nВнешнее вложение · ") + attachment["name"] + "\n\n")
+                        body.insert("end", consent.escaped(attachment["content"]))
                 body.configure(state="disabled")
 
         finish()

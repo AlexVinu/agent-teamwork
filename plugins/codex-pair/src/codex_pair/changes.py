@@ -175,7 +175,11 @@ def reservations(p):
     return result
 
 
-def assign(p, file, text, to=None, area=None):
+def assign(p, file, text, to=None, area=None, *, also=None):
+    if also is not None:
+        from . import git_edits
+
+        return git_edits.assign(p, file, text, to, area, also)
     with p.transaction():
         cfg = p.get("git", {})
         check(cfg.get("mode") in ("commit", "pr"), "Сначала включите Git в панели")
@@ -254,11 +258,13 @@ def commit(p, key, path, base):
     before, mode = snapshot(p, cfg, path)
     check(before == original, "Изменился исходник")
     check(before != content.encode(), "Нет изменений")
-    peer = p.read(key)["to"]
-    git_tasks.rights(p, peer, [path])
+    packet = p.read(key)
+    peer = packet["to"]
+    git_tasks.rights(p, peer, [path], packet.get("area"))
     check(not p.get(git_tasks.PREFIX + key), "Уже существует задача Git")
     created = p.get("edit_created/" + key, git_data.SNAPSHOT_TIME)
     raw = git_data.file_content(path, content.encode(), p.key, syntax=True)
+    git_data.unchanged_identity(path, before, raw)
     tree = git_data.write_tree(p.root, {path: (mode, raw)}, base)
     branch = "teamwork/" + key
     sha = git_data.oid(git_data.git(p.root, "commit-tree", tree, "-p", base,
@@ -270,6 +276,7 @@ def commit(p, key, path, base):
         "epoch": p.grant_epoch(), "agent": p.team[peer]["name"], "peer": peer,
         "source": cfg["branch"], "base": base, "branch": branch, "files": [path],
         "state": "review", "scope": "edit", "origin": "queue", "result": sha, "created": created,
+        "area": packet.get("area"),
         "original": git_tasks.fingerprints({path: (mode, original)}),
         "changes": git_tasks.fingerprints({path: (mode, raw)}),
     }
@@ -310,7 +317,9 @@ def integrate(p):
         )
         row = next((r for r in rows if p.confirmed(r[3])), None)
         if not row:
-            return
+            from . import git_edits
+
+            return git_edits.integrate(p)
         key, path, base, _ = row
         state, detail = "blocked", "Проверьте ответ и эталон"
         try:

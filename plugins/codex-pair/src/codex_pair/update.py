@@ -117,6 +117,7 @@ def verify(package, key, current):
             "src/codex_pair/diagnostics.py",
             "src/codex_pair/jobs.py",
             "src/codex_pair/git_data.py",
+            "src/codex_pair/git_edits.py",
             "src/codex_pair/git_tasks.py",
             "src/codex_pair/git_merge.py",
             "src/codex_pair/git_archive.py",

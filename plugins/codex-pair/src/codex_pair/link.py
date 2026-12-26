@@ -556,6 +556,7 @@ class Link:
                     self.p.change(item["id"], "running", "interrupted")
 
     async def integrate(self):
+        from . import git_edits
         from .changes import integrate
         from .store import Project
 
@@ -573,7 +574,7 @@ class Link:
         while True:
             if self.p.db.execute(
                 "SELECT 1 FROM edits JOIN q ON q.parent=edits.id WHERE edits.state='pending' LIMIT 1"
-            ).fetchone():
+            ).fetchone() or git_edits.pending(self.p).fetchone():
                 await self.verify()
                 maintenance.ready()
                 # Cancelling to_thread does not stop Git. Hold the connection lock

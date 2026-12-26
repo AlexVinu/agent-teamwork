@@ -12,7 +12,7 @@ from .membership import eligible, private_file
 from .privacy import secret_check
 
 PREFIX = "git-task/"
-ACTIVE = ("opening", "working", "review")
+ACTIVE = ("opening", "working", "pending", "review")
 STALE = "Изменились права, состав или эталон. Согласуйте новую задачу"
 OWNER = "Действие доступно владельцу локального эталона"
 
@@ -32,6 +32,9 @@ def record(p, key):
 
 def save(p, task):
     check(p.db.in_transaction, "Задача Git требует транзакции")
+    if task["scope"] == "agent" and task["state"] in ("closed", "cancelled"):
+        p.db.execute("UPDATE q SET status='cancelled' WHERE id=? AND side='out' "
+                     "AND status IN ('queued','delivered')", (task["id"],))
     if task["scope"] == "edit" and task["state"] in ("closed", "accepted"):
         state = "released" if task["state"] == "closed" else "accepted"
         check(p.db.execute("UPDATE edits SET state=? WHERE id=? AND state IN "
@@ -124,13 +127,13 @@ def close_for_reference(p):
         save(p, dict(task, state="closed"))
 
 
-def rights(p, peer, names):
+def rights(p, peer, names, area=None):
     """Check all paths and both directions before reading the first file."""
     owner(p)
     team = p.team
     check(peer in team and peer != p.code and p.allowed(peer) and p.confirmed(peer),
           "Проверьте участника, карантин и синхронизацию")
-    check(eligible(team, p.code, peer, None)
+    check(eligible(team, p.code, peer, area)
           and permissions.allowed(p.policy, peer, "out", "task")
           and permissions.allowed(p.policy, peer, "in", "answer"),
           "Нужны права на задание и ответ")
@@ -165,9 +168,13 @@ def basis(p, task):
         check(task["peer"] == p.code and record(p, task["undo_of"])["state"] == "accepted", STALE)
         cfg = owner_revert(p, task)
     else:
-        cfg = rights(p, task["peer"], names)
+        cfg = rights(p, task["peer"], names, task.get("area"))
         if task["scope"] == "edit":
             changes.verify_queue(p, task)
+        if task["scope"] == "agent":
+            from . import git_edits
+
+            git_edits.validate(p, task)
     check(task["revision"] == p.doc["revision"] and task["epoch"] == p.grant_epoch()
           and cfg.get("branch") == task["source"]
           and cfg.get("base") == task.get("reference_base", task["base"]), STALE)
@@ -227,7 +234,7 @@ def _start(p, to, destination, files, text, full_history, parallel, key, deliver
     for path, holders in busy.items():
         for holder in holders:
             prior = p.get(PREFIX + holder["id"])
-            check(prior and prior["scope"] != "edit"
+            check(prior and prior["scope"] not in ("edit", "agent")
                   and (not prior.get("sent") or path in prior["sent"].get("overlap", [])),
                   "Исполнитель не согласовал параллельную работу. Сначала завершите его задачу")
     check(isinstance(key, str) and MSG_ID.fullmatch(key) and not p.get(PREFIX + key),
@@ -315,7 +322,18 @@ def checkout(p, task):
                          "--name-only", "-z", task["base"], "HEAD")
         status = data.git(folder, "status", "--porcelain=v1", "--no-renames", "-z",
                           "--untracked-files=all", "--ignored=matching")
-        touched = {row[3:] for row in status.split(b"\0") if row}
+        # A Unity editor may be open on the trusted worktree. Only its ignored
+        # root cache directories are disposable. No tracked/untracked edits qualify.
+        generated = {b"!! " + name + b"/" for name in (
+            b"Library", b"Logs", b"Temp", b"UserSettings", b"obj", b"Obj",
+        )}
+        entries = set(status.split(b"\0")) - {b""}
+        if entries & generated:
+            marker = data.git(p.root, "ls-tree", "--name-only", "-z", task["base"], "--",
+                              "ProjectSettings/ProjectVersion.txt", "Assets")
+            if set(marker.split(b"\0")) == {b"Assets", b"ProjectSettings/ProjectVersion.txt", b""}:
+                entries -= generated
+        touched = {row[3:] for row in entries}
         touched.update(row for row in extra.split(b"\0") if row)
         check(touched <= {name.encode() for name in task["files"]}, "Есть изменения за пределами задачи")
     return folder

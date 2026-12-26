@@ -80,6 +80,15 @@ def exercise_git(window, invoke):
     invoke(dialog, "Проверить эталон…")
     op, fields = captured.pop()
     assert op == "preview_reference" and fields["delivery"] == "iroh"
+    desktop.dialogs.compose(window, state, request, "edit")
+    dialog = window.grab_current()
+    box = next(w for w in widgets(dialog) if w.winfo_class() == "Listbox")
+    box.selection_set(0, "end")
+    next(w for w in widgets(dialog) if w.winfo_class() == "Text").insert("1.0", "Adjust both")
+    invoke(dialog, "Проверить отправку…")
+    op, fields = captured.pop()
+    assert op == "preview_dispatch" and fields["action"] == "edit"
+    assert [fields["args"]["file"], *fields["args"]["also"]] == files
     desktop.git_dialogs.create(window, state, request)
     dialog = window.grab_current()
     dialog.update_idletasks()

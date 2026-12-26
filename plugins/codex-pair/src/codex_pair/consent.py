@@ -58,6 +58,8 @@ def remember(p, op, result):
             for row in result["parts"]
             if row["answer"] and not row.get("redacted")
         ]
+    elif op == "review" and "answer" in result:
+        ids = [result["answer"]]
     elif op == "review":
         ids = [
             row[0]

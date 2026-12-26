@@ -252,7 +252,7 @@ def manage(window, state, request, task, *, compare=False):
         add("merge", tr("Слияние…"))
     if phase == "accepted" and not task["undone"]:
         add("revert", tr("Подготовить откат…"))
-    if phase in ("working", "opening", "review"):
+    if phase in ("working", "opening", "pending", "review"):
         add("cancel", tr("Снять резерв…"))
     ttk.Button(buttons, text=tr("Закрыть"), command=dialog.destroy).pack(side="right")
 

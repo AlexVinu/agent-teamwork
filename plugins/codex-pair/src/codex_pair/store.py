@@ -45,8 +45,12 @@ def task_text(value):
 def check_payload(packet, key=None):
     secret_check(packet["text"], key=key)
     if "file" in packet:
-        secret_check(packet["file"]["name"], key=key)
-        secret_check(packet["file"]["content"], key=key)
+        from . import git_edits
+
+        files = git_edits.parts(packet) if "related" in packet["file"] else [packet["file"]]
+        for file in files:
+            secret_check(file["name"], key=key)
+            secret_check(file["content"], key=key)
 
 
 class Project:
@@ -292,6 +296,13 @@ class Project:
         WHEN NEW.side='out' AND NEW.kind='task' AND NEW.status IN ('cancelled','revoked','rejected')
         BEGIN
             UPDATE edits SET state='cancelled',detail=NEW.status WHERE id=NEW.id AND state='pending';
+        END;
+        CREATE TRIGGER IF NOT EXISTS stop_git_assignment AFTER UPDATE OF status ON q
+        WHEN NEW.side='out' AND NEW.kind='task' AND NEW.status IN ('cancelled','revoked','rejected','blocked')
+        BEGIN
+            UPDATE state SET v=CAST(json_set(CAST(v AS TEXT),'$.state','cancelled') AS BLOB)
+            WHERE k='git-task/' || NEW.id AND json_extract(CAST(v AS TEXT),'$.scope')='agent'
+                AND json_extract(CAST(v AS TEXT),'$.state')='pending';
         END;
         CREATE TRIGGER IF NOT EXISTS stop_delivery AFTER UPDATE OF state ON edits
         WHEN NEW.state IN ('cancelled','released')
@@ -743,6 +754,10 @@ class Project:
             check("parent" not in d, "Лишняя ссылка")
         if "file" in d:
             f = d["file"]
+            from . import git_edits
+
+            if "related" in f or d["text"].startswith(git_edits.PREFIX):
+                return git_edits.authorize(self, d, peer, side)
             check(
                 set(f) == {"name", "content"}
                 and isinstance(f["content"], str)
@@ -1010,6 +1025,10 @@ class Project:
                 if not self.confirmed(peer):
                     return None
                 self.authorize(self.code, peer, data)
+                if "related" in data.get("file", {}):
+                    from . import git_edits
+
+                    git_edits.delivery(self, data)
                 # Recheck packets persisted before an upgrade or a filter change.
                 check_payload(data, self.key)
             except (ValueError, KeyError, TypeError):

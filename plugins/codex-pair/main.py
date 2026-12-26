@@ -226,6 +226,11 @@ def parse():
     edit.add_argument("text")
     edit.add_argument("--area")
     edit.add_argument("--to")
+    batch = edit.add_mutually_exclusive_group()
+    batch.add_argument("--also", action="append", metavar="FILE",
+                       help="Дополнительный разрешённый файл в той же правке Git. Можно повторять.")
+    batch.add_argument("--patch", action="store_const", const=[], dest="also",
+                       help="Разрешить ответ в виде diff Git для одного файла до 64 КиБ")
     sub.add_parser("cancel-move")
     for name in ("backup", "restore", "move", "import-move"):
         sub.add_parser(name).add_argument("path", type=Path)

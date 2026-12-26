@@ -566,8 +566,12 @@ def compose(window, state, request, op, incoming=None):
     ttk.Label(panel, text=tr("Текст")).pack(anchor="w")
     body = ScrolledText(panel, height=9, width=60, wrap="word")
     body.pack(fill="both", expand=True, pady=(4, 10))
-    ttk.Label(panel, text=tr("Разрешённое вложение")).pack(anchor="w")
-    path = ttk.Combobox(panel, state="readonly")
+    if op == "edit":
+        ttk.Label(panel, text=tr("Файлы правки Git · выберите от 1 до 20")).pack(anchor="w")
+        path = tk.Listbox(panel, height=6, selectmode="multiple", exportselection=False)
+    else:
+        ttk.Label(panel, text=tr("Разрешённое вложение")).pack(anchor="w")
+        path = ttk.Combobox(panel, state="readonly")
     path.pack(fill="x", pady=(4, 10))
 
     def refresh(*_):
@@ -587,6 +591,10 @@ def compose(window, state, request, op, incoming=None):
             files = [
                 name for name in files if name in state.get("git", {}).get("files", [])
             ]
+            path.delete(0, "end")
+            for name in files:
+                path.insert("end", name)
+            return
         path.configure(values=["—", *files])
         path.current(0)
 
@@ -608,13 +616,16 @@ def compose(window, state, request, op, incoming=None):
                 return
             if area.get():
                 args["area"] = area.get()
-        if path.current() > 0:
+        if op == "edit":
+            selected = [path.get(i) for i in path.curselection()]
+            if not 1 <= len(selected) <= 20:
+                messagebox.showerror("Git", tr("Файлы правки Git · выберите от 1 до 20"), parent=dialog)
+                return
+            args["file"] = selected[0]
+            if len(selected) > 1:
+                args["also"] = selected[1:]
+        elif path.current() > 0:
             args["file"] = path.get()
-        elif op == "edit":
-            messagebox.showerror(
-                "Git", tr("Выберите файл из эталона Git"), parent=dialog
-            )
-            return
         dialog.destroy()
         request(
             "preview_dispatch",
@@ -656,19 +667,10 @@ def dispatch_summary(plan):
             ]
         )
     if "file" in data:
-        file = data["file"]
-        lines.extend(
-            [
-                tr("После отправки у получателей останется копия файла."),
-                (
-                    str(file["name"])
-                    + " · "
-                    + str(len(file["content"].encode()))
-                    + tr(" байт")
-                ),
-                file["content"],
-            ]
-        )
+        lines.append(tr("После отправки у получателей останется копия файла."))
+        for file in (data["file"], *data["file"].get("related", [])):
+            lines.extend([file["name"] + " · " + str(len(file["content"].encode())) + tr(" байт"),
+                          file["content"]])
     from .consent import escaped
 
     return escaped("\n\n".join(lines))

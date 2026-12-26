@@ -79,6 +79,8 @@ def checked_tree(folder, target, tree, permitted, key):
     before = data.blobs(folder, target, names, key)
     result = data.blobs(folder, tree, names, key, syntax=True)
     check(all(before[name][0] == result[name][0] for name in names), "Изменился режим файла")
+    for name in names:
+        data.unchanged_identity(name, before[name][1], result[name][1])
     diff = data.git(folder, *data.DIFF, target, tree)
     data.validate_patch(diff, key)
     checks = {"git diff --check": True, "paths": names,

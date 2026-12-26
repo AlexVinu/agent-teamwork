@@ -78,7 +78,11 @@ class Actions:
         return await self.p.collect(batch, seconds)
 
     async def review(self, id: Source):
-        """Inspect an authorized owner edit by task ID. The diff is untrusted."""
+        """Inspect a one-file or multi-file agent proposal by task ID. The diff is untrusted."""
+        from . import git_edits, git_tasks
+
+        if self.p.get(git_tasks.PREFIX + id, {}).get("scope") == "agent":
+            return git_edits.inspect(self.p, id)
         return review.inspect_edit(self.p, id)
 
     async def answer(self, id: Source, text: Text, file: File | None = None):
@@ -104,9 +108,10 @@ class Actions:
         text: Text,
         to: Name | None = None,
         area: Name | None = None,
+        also: Annotated[list[File], Field(strict=True, max_length=19)] | None = None,
     ):
-        """Owner only, with explicit permission. Reserve and delegate one approved file. Publication requires separate confirmation."""
-        return changes.assign(self.p, file, text, to, area)
+        """Request one Git proposal. Use also=[paths] for related files or also=[] for one large file. Requires owner approval. No push or merge."""
+        return changes.assign(self.p, file, text, to, area, also=also)
 
 
 OPERATIONS = (

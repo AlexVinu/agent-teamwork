@@ -219,12 +219,7 @@ def verify_diff(p, files, raw):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         data.git(root, "init", "-q", "--template=", "-b", "unborn")
-        summary = data.git(root, "apply", "--numstat", "-z", data=raw)
-    names = [entry.split(b"\t", 2)[-1].decode() for entry in summary.split(b"\0") if entry]
-    expected = [f"diff --git a/{name} b/{name}".encode() for name in files]
-    check(sorted(names) == files and sorted(line for line in raw.split(b"\n")
-                                           if line.startswith(b"diff --git ")) == sorted(expected),
-          "Пути в diff не совпадают с заявленными файлами")
+        data.verify_diff_paths(root, raw, files)
 
 
 def persist(p, plan, header, raw):

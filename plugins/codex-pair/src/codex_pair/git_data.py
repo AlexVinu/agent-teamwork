@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from .account import child_env
@@ -87,7 +88,7 @@ def run(root, *args, data=b"", index=None, date=None, codes=(0,), limit=MAX_WIRE
         env.update(github_env(), GIT_ALLOW_PROTOCOL="https")
     command = [
         executable, "--no-pager", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
-        "-c", "core.attributesFile=" + os.devnull, "-c", "core.autocrlf=false",
+        "-c", "core.attributesFile=" + os.devnull, "-c", "core.autocrlf=false", "-c", "core.quotePath=false",
         "-c", "submodule.recurse=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
         "-c", "commit.gpgSign=false", "-c", "protocol.allow=never", *transport, *args,
     ]
@@ -127,8 +128,10 @@ def paths(values):
     check(isinstance(values, list) and 1 <= len(values) <= 20, "Выберите от 1 до 20 файлов")
     for name in values:
         safe_name(name)
-        check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", name), "Неподдерживаемый путь Git")
-    check(len({name.casefold() for name in values}) == len(values), "Пути повторяются")
+        check(re.fullmatch(r"[\w][\w ./()\-]*", name) and all(not part.startswith(" ") for part in name.split("/")),
+              "Неподдерживаемый путь Git")
+    check(len({unicodedata.normalize("NFC", name).casefold() for name in values}) == len(values),
+          "Пути повторяются")
     return sorted(values)
 
 
@@ -150,6 +153,21 @@ def file_content(name, data, key, *, syntax=False):
         except (SyntaxError, ValueError, RecursionError):
             raise ValueError("Ошибка синтаксиса изменения") from None
     return data
+
+
+def unchanged_identity(name, before, after):
+    """Keep Unity references and LFS assets out of text-only substitutions."""
+    for contents in (before, after):
+        check(not contents.startswith(b"version https://git-lfs.github.com/spec/"),
+              "Объект Git LFS нельзя изменять как обычный текст")
+    if name.startswith(("Assets/", "Packages/")) and name.casefold().endswith(".meta"):
+        def guid(raw):
+            ids = re.findall(rb"(?m)^guid:[ \t]*([a-fA-F0-9]{32})[ \t]*\r?$", raw)
+            check(len(ids) == 1 and len(re.findall(rb"(?m)^guid[ \t]*:", raw)) == 1,
+                  "Проверьте GUID файла Unity .meta")
+            return ids[0]
+
+        check(guid(before) == guid(after), "Нельзя менять GUID существующего ресурса Unity")
 
 
 def blobs(root, version, names, key, *, syntax=False):
@@ -282,7 +300,21 @@ def read_packet(path, limit):
         return patch
 
 
+def verify_diff_paths(folder, patch, names):
+    """Check all declared file headers against Git's own parser, including spaces in paths."""
+    summary = git(folder, "apply", "--numstat", "-z", data=patch)
+    parsed = [entry.split(b"\t", 2)[-1].decode() for entry in summary.split(b"\0") if entry]
+    expected = [f"diff --git a/{name} b/{name}".encode() for name in names]
+    check(sorted(parsed) == sorted(names) and sorted(line for line in patch.split(b"\n")
+                                                     if line.startswith(b"diff --git ")) == sorted(expected),
+          "Пути в diff не совпадают с заявленными файлами")
+
+
 def apply_patch(original, patch, key):
+    return checked_patch(original, patch, key)[0]
+
+
+def checked_patch(original, patch, key, *, agent=False):
     """Give git apply an isolated index containing only the approved snapshot."""
     validate_patch(patch, key)
     with tempfile.TemporaryDirectory() as work:
@@ -293,10 +325,18 @@ def apply_patch(original, patch, key):
         names = git(work, "diff", "--no-renames", "--name-only", "-z", base, tree)
         changed = [path.decode("utf-8") for path in names.split(b"\0") if path]
         check(changed and set(changed) <= original.keys(), "Патч затрагивает посторонние пути")
-        # Reject ignored hunks, renames, appended metadata and noncanonical input.
-        check(git(work, *DIFF, base, tree) == patch, "Проверьте точный патч от исходного снимка")
+        # A text answer may have no index or function headers. Never relax the
+        # canonical representation of a patch arriving via Git file transfer.
+        canonical = git(work, *DIFF, base, tree)
+        if agent:
+            verify_diff_paths(work, patch, changed)
+            validate_patch(canonical, key)
+        else:
+            check(canonical == patch, "Проверьте точный патч от исходного снимка")
         git(work, "diff", "--check", base, tree)
         result = blobs(work, tree, changed, key, syntax=True)
         check(all(value[0] == original[name][0] for name, value in result.items()),
               "Удаление или смена режима запрещены")
-        return result
+        for name, (_, body) in result.items():
+            unchanged_identity(name, original[name][1], body)
+        return result, canonical
